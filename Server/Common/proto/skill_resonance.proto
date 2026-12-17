@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package SkillResonanceService;
+
+service SkillResonanceService {
+    rpc CheckResonance (CheckResonanceRequest) returns (CheckResonanceResponse);
+    rpc GetResonanceList (GetResonanceListRequest) returns (GetResonanceListResponse);
+    rpc GetResonanceBonus (GetResonanceBonusRequest) returns (GetResonanceBonusResponse);
+}
+
+message CheckResonanceRequest {
+    uint64 steam_id = 1;
+    repeated string equipped_tags = 2;
+    uint32 skill_level = 3;
+}
+
+message CheckResonanceResponse {
+    int32 error_code = 1;
+    uint32 resonance_type = 2;
+    float bonus_effect = 3;
+}
+
+message GetResonanceListRequest {
+    uint64 steam_id = 1;
+}
+
+message GetResonanceListResponse {
+    int32 error_code = 1;
+    repeated ResonanceInfo resonances = 2;
+}
+
+message ResonanceInfo {
+    uint32 resonance_id = 1;
+    uint32 resonance_type = 2;
+    bool unlocked = 3;
+}
+
+message GetResonanceBonusRequest {
+    uint64 steam_id = 1;
+    repeated string equipped_tags = 2;
+    uint32 skill_level = 3;
+}
+
+message GetResonanceBonusResponse {
+    int32 error_code = 1;
+    float total_bonus = 2;
+}

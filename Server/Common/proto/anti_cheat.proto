@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package AntiCheatService;
+
+service AntiCheatService {
+    rpc ReportPlayerAction (ReportPlayerActionRequest) returns (ReportPlayerActionResponse);
+    rpc CheckPlayerStatus (CheckPlayerStatusRequest) returns (CheckPlayerStatusResponse);
+    rpc ReportCheater (ReportCheaterRequest) returns (ReportCheaterResponse);
+    rpc GetViolationRecords (GetViolationRecordsRequest) returns (GetViolationRecordsResponse);
+}
+
+message ReportPlayerActionRequest {
+    uint64 steam_id = 1;
+    string action_type = 2;
+    uint32 value = 3;
+}
+
+message ReportPlayerActionResponse {
+    int32 error_code = 1;
+    bool suspicious = 2;
+}
+
+message CheckPlayerStatusRequest {
+    uint64 steam_id = 1;
+}
+
+message CheckPlayerStatusResponse {
+    int32 error_code = 1;
+    uint64 steam_id = 2;
+    bool is_suspicious = 3;
+    uint32 violation_count = 4;
+    bool banned = 5;
+}
+
+message ReportCheaterRequest {
+    uint64 reporter_id = 1;
+    uint64 suspect_id = 2;
+    uint32 violation_type = 3;
+    string reason = 4;
+}
+
+message ReportCheaterResponse {
+    int32 error_code = 1;
+}
+
+message GetViolationRecordsRequest {
+    uint64 steam_id = 1;
+}
+
+message GetViolationRecordsResponse {
+    int32 error_code = 1;
+    repeated ViolationRecordInfo records = 2;
+}
+
+message ViolationRecordInfo {
+    uint64 steam_id = 1;
+    uint32 violation_type = 2;
+    uint32 severity = 3;
+    string evidence = 4;
+    bool confirmed = 5;
+}

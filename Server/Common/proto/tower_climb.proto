@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+package TowerClimbService;
+
+service TowerClimbService {
+    rpc GetTowerProgress (GetTowerProgressRequest) returns (GetTowerProgressResponse);
+    rpc GenerateFloor (GenerateFloorRequest) returns (GenerateFloorResponse);
+    rpc CompleteFloor (CompleteFloorRequest) returns (CompleteFloorResponse);
+    rpc SaveProgress (SaveProgressRequest) returns (SaveProgressResponse);
+    rpc GetFloorReward (GetFloorRewardRequest) returns (GetFloorRewardResponse);
+}
+
+message GetTowerProgressRequest {
+    uint64 steam_id = 1;
+}
+
+message GetTowerProgressResponse {
+    int32 error_code = 1;
+    uint32 current_floor = 2;
+    uint32 highest_floor = 3;
+    uint64 total_play_time = 4;
+    uint32 total_defeats = 5;
+    bool in_progress = 6;
+}
+
+message GenerateFloorRequest {
+    uint64 steam_id = 1;
+    uint32 floor_number = 2;
+    repeated string player_tags = 3;
+}
+
+message GenerateFloorResponse {
+    int32 error_code = 1;
+    uint32 floor_number = 2;
+    uint32 floor_type = 3;
+    uint32 room_count = 4;
+    uint32 difficulty = 5;
+    uint32 recommended_power = 6;
+    repeated uint32 monster_ids = 7;
+    repeated uint32 item_ids = 8;
+}
+
+message CompleteFloorRequest {
+    uint64 steam_id = 1;
+    uint32 floor_number = 2;
+    bool victory = 3;
+}
+
+message CompleteFloorResponse {
+    int32 error_code = 1;
+    uint32 new_floor = 2;
+    uint32 exp_gained = 3;
+    uint32 items_gained_count = 4;
+}
+
+message SaveProgressRequest {
+    uint64 steam_id = 1;
+    uint32 current_floor = 2;
+}
+
+message SaveProgressResponse {
+    int32 error_code = 1;
+}
+
+message GetFloorRewardRequest {
+    uint64 steam_id = 1;
+    uint32 floor_number = 2;
+}
+
+message GetFloorRewardResponse {
+    int32 error_code = 1;
+    uint32 floor_type = 2;
+    uint32 exp_reward = 3;
+    uint32 gold_reward = 4;
+    uint32 item_drop_chance = 5;
+}

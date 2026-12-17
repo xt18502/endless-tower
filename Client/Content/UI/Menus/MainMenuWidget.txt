@@ -1,0 +1,16 @@
+// MainMenuWidget.uasset
+// This is a placeholder for the main menu widget
+// In UE5, you would create this as a Blueprint Widget
+
+[WidgetTree]
+Root: CanvasPanel
+  Background: Image
+  Title: TextBlock
+  PlayButton: Button
+  CharacterButton: Button
+  SkillsButton: Button
+  TowerButton: Button
+  TradeButton: Button
+  SeasonButton: Button
+  SettingsButton: Button
+  ExitButton: Button

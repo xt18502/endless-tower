@@ -1,0 +1,109 @@
+#include "AntiCheatServiceImpl.h"
+#include "AntiCheatManager.h"
+#include "BehaviorAnalyzer.h"
+#include "../../../Common/include/Logger.h"
+#include "../../../Common/include/ErrorCode.h"
+
+AntiCheatServiceImpl::AntiCheatServiceImpl()
+{
+}
+
+AntiCheatServiceImpl::~AntiCheatServiceImpl()
+{
+}
+
+grpc::Status AntiCheatServiceImpl::ReportPlayerAction(
+    grpc::ServerContext* context,
+    const ::ReportPlayerActionRequest* request,
+    ::ReportPlayerActionResponse* response)
+{
+    uint64_t steam_id = request->steam_id();
+    const std::string& action_type = request->action_type();
+    uint32_t value = request->value();
+
+    LOG_INFO("ReportPlayerAction request: steam_id={}, action={}, value={}",
+             steam_id, action_type, value);
+
+    bool suspicious = BehaviorAnalyzer::Instance().AnalyzePlayerBehavior(steam_id, action_type, value);
+
+    response->set_error_code(ErrorCode::SUCCESS);
+    response->set_suspicious(suspicious);
+
+    return grpc::Status::OK;
+}
+
+grpc::Status AntiCheatServiceImpl::CheckPlayerStatus(
+    grpc::ServerContext* context,
+    const ::CheckPlayerStatusRequest* request,
+    ::CheckPlayerStatusResponse* response)
+{
+    uint64_t steam_id = request->steam_id();
+
+    LOG_INFO("CheckPlayerStatus request: steam_id={}", steam_id);
+
+    auto status = AntiCheatManager::Instance().GetPlayerStatus(steam_id);
+    if (!status)
+    {
+        response->set_error_code(ErrorCode::DATABASE_ERROR);
+        return grpc::Status::OK;
+    }
+
+    response->set_error_code(ErrorCode::SUCCESS);
+    response->set_steam_id(status->steam_id);
+    response->set_is_suspicious(status->is_suspicious);
+    response->set_violation_count(status->violation_count);
+    response->set_banned(status->banned);
+
+    return grpc::Status::OK;
+}
+
+grpc::Status AntiCheatServiceImpl::ReportCheater(
+    grpc::ServerContext* context,
+    const ::ReportCheaterRequest* request,
+    ::ReportCheaterResponse* response)
+{
+    uint64_t reporter_id = request->reporter_id();
+    uint64_t suspect_id = request->suspect_id();
+    const std::string& reason = request->reason();
+
+    LOG_INFO("ReportCheater request: reporter={}, suspect={}, reason={}",
+             reporter_id, suspect_id, reason);
+
+    auto violation_type = static_cast<ViolationType>(request->violation_type());
+
+    if (AntiCheatManager::Instance().ReportViolation(suspect_id, violation_type, reason))
+    {
+        response->set_error_code(ErrorCode::SUCCESS);
+    }
+    else
+    {
+        response->set_error_code(ErrorCode::FAILED);
+    }
+
+    return grpc::Status::OK;
+}
+
+grpc::Status AntiCheatServiceImpl::GetViolationRecords(
+    grpc::ServerContext* context,
+    const ::GetViolationRecordsRequest* request,
+    ::GetViolationRecordsResponse* response)
+{
+    uint64_t steam_id = request->steam_id();
+
+    LOG_INFO("GetViolationRecords request: steam_id={}", steam_id);
+
+    auto records = AntiCheatManager::Instance().GetPlayerRecords(steam_id);
+
+    response->set_error_code(ErrorCode::SUCCESS);
+    for (const auto& record : records)
+    {
+        auto* r = response->add_records();
+        r->set_steam_id(record->steam_id);
+        r->set_violation_type(static_cast<uint32_t>(record->type));
+        r->set_severity(record->severity);
+        r->set_evidence(record->evidence);
+        r->set_confirmed(record->confirmed);
+    }
+
+    return grpc::Status::OK;
+}

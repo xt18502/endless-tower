@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package CharacterGrowthService;
+
+service CharacterGrowthService {
+    rpc GetPlayerInfo (GetPlayerInfoRequest) returns (GetPlayerInfoResponse);
+    rpc LevelUp (LevelUpRequest) returns (LevelUpResponse);
+    rpc AllocateAttribute (AllocateAttributeRequest) returns (AllocateAttributeResponse);
+    rpc ResetAttribute (ResetAttributeRequest) returns (ResetAttributeResponse);
+    rpc GetSeasonInfo (GetSeasonInfoRequest) returns (GetSeasonInfoResponse);
+}
+
+message GetPlayerInfoRequest {
+    uint64 steam_id = 1;
+}
+
+message GetPlayerInfoResponse {
+    int32 error_code = 1;
+    uint64 steam_id = 2;
+    uint32 base_level = 3;
+    uint32 season_level = 4;
+    uint32 available_points = 5;
+    uint32 strength = 6;
+    uint32 agility = 7;
+    uint32 intelligence = 8;
+    uint32 constitution = 9;
+}
+
+message LevelUpRequest {
+    uint64 steam_id = 1;
+    uint64 current_exp = 2;
+    uint64 add_exp = 3;
+}
+
+message LevelUpResponse {
+    int32 error_code = 1;
+    uint32 new_level = 2;
+    uint32 points_gained = 3;
+}
+
+message AllocateAttributeRequest {
+    uint64 steam_id = 1;
+    string attribute_type = 2;
+    uint32 points = 3;
+}
+
+message AllocateAttributeResponse {
+    int32 error_code = 1;
+}
+
+message ResetAttributeRequest {
+    uint64 steam_id = 1;
+}
+
+message ResetAttributeResponse {
+    int32 error_code = 1;
+}
+
+message GetSeasonInfoRequest {
+    uint64 steam_id = 1;
+}
+
+message GetSeasonInfoResponse {
+    int32 error_code = 1;
+    uint32 season_level = 2;
+}

@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package SteamService;
+
+service SteamService {
+    rpc ValidateSession (ValidateSessionRequest) returns (ValidateSessionResponse);
+    rpc UnlockAchievement (UnlockAchievementRequest) returns (UnlockAchievementResponse);
+    rpc UpdateLeaderboard (UpdateLeaderboardRequest) returns (UpdateLeaderboardResponse);
+    rpc SyncCloudSave (SyncCloudSaveRequest) returns (SyncCloudSaveResponse);
+}
+
+message ValidateSessionRequest {
+    uint64 steam_id = 1;
+    string session_token = 2;
+}
+
+message ValidateSessionResponse {
+    int32 error_code = 1;
+    bool valid = 2;
+}
+
+message UnlockAchievementRequest {
+    uint64 steam_id = 1;
+    string achievement_id = 2;
+}
+
+message UnlockAchievementResponse {
+    int32 error_code = 1;
+}
+
+message UpdateLeaderboardRequest {
+    uint64 steam_id = 1;
+    string leaderboard_name = 2;
+    int32 score = 3;
+}
+
+message UpdateLeaderboardResponse {
+    int32 error_code = 1;
+}
+
+message SyncCloudSaveRequest {
+    uint64 steam_id = 1;
+    string save_data = 2;
+}
+
+message SyncCloudSaveResponse {
+    int32 error_code = 1;
+}

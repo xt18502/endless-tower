@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package SeasonService;
+
+service SeasonService {
+    rpc GetCurrentSeason (GetCurrentSeasonRequest) returns (GetCurrentSeasonResponse);
+    rpc GetSeasonTasks (GetSeasonTasksRequest) returns (GetSeasonTasksResponse);
+    rpc CompleteTask (CompleteTaskRequest) returns (CompleteTaskResponse);
+    rpc GetLeaderboard (GetLeaderboardRequest) returns (GetLeaderboardResponse);
+}
+
+message GetCurrentSeasonRequest {
+}
+
+message GetCurrentSeasonResponse {
+    int32 error_code = 1;
+    uint32 season_id = 2;
+    string season_name = 3;
+    uint64 start_time = 4;
+    uint64 end_time = 5;
+    bool is_active = 6;
+}
+
+message GetSeasonTasksRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+}
+
+message GetSeasonTasksResponse {
+    int32 error_code = 1;
+    repeated SeasonTaskInfo tasks = 2;
+}
+
+message SeasonTaskInfo {
+    uint32 task_id = 1;
+    string task_name = 2;
+    uint32 task_type = 3;
+    uint32 target_value = 4;
+    uint32 progress = 5;
+    bool completed = 6;
+}
+
+message CompleteTaskRequest {
+    uint64 steam_id = 1;
+    uint32 task_id = 2;
+}
+
+message CompleteTaskResponse {
+    int32 error_code = 1;
+}
+
+message GetLeaderboardRequest {
+}
+
+message GetLeaderboardResponse {
+    int32 error_code = 1;
+    repeated LeaderboardEntry entries = 2;
+}
+
+message LeaderboardEntry {
+    uint64 steam_id = 1;
+    string player_name = 2;
+    uint32 rank = 3;
+    uint32 floor_reached = 4;
+    uint32 score = 5;
+}
