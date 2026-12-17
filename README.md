@@ -2,13 +2,13 @@
 
 ## 项目概述
 
-《无尽之塔》是一款基于UE5.3+引擎开发的Steam平台动作角色扮演游戏，采用分布式微服务架构，支持跨平台运行。
+《无尽之塔》是一款基于UE5.3+引擎开发的Steam平台动作角色扮演游戏，采用分布式微服务架构，当前客户端目标平台为 Windows（Win64）。
 
 ## 技术栈
 
 - **客户端**：UE5.3+、C++、UE UMG、FMOD、Steamworks SDK 1.59+
 - **服务器**：C++、分布式微服务架构、GRPC
-- **数据层**：MySQL 8.0+、Redis 6.0+、TcaplusDB
+- **数据层**：MySQL 8.0+、Redis 6.0+（原规划的 TcaplusDB 无客户端与表定义，已裁定不引入，见 `Doc/技术设计/` 数据模型与持久化策略文档）
 - **部署**：Steam Pipe、阿里云/腾讯云
 
 ## 目录结构
@@ -54,15 +54,23 @@
 ├── DataLayer/              # 数据层
 │   ├── MySQL/              # MySQL配置与脚本
 │   ├── Redis/              # Redis配置与脚本
-│   └── TcaplusDB/          # TcaplusDB配置与脚本
-├── Deploy/                 # 部署相关
+│   └── TcaplusDB/          # 原规划目录，当前不存在；已裁定不引入 TcaplusDB（见技术设计-数据模型文档）
+├── Deploy/                 # 部署编排（规划中，当前仓库尚未提交，结构与文件清单见「技术设计-部署方案」）
 │   ├── Docs/               # 部署文档
-│   └── Scripts/            # 部署脚本
+│   ├── Compose/            # docker-compose 编排
+│   ├── Docker/             # 服务端镜像构建
+│   ├── Config/             # 分环境配置模板
+│   ├── Scripts/            # 初始化、启停、冒烟、备份脚本
+│   ├── Systemd/            # Linux 进程托管
+│   └── Windows/            # Windows 服务注册
 └── Doc/                    # 设计文档
     ├── 概要设计/            # 概要设计文档
+    ├── 技术设计/            # 技术落地文档（架构边界、契约、数据、构建、部署、实施计划）
     ├── 详细设计/            # 详细设计文档
     └── 需求说明/            # 需求说明文档
 ```
+
+> 目录说明：`Deploy/` 目前仅存在于本文档的结构描述中，尚未落地；服务端也还没有可构建的进程入口。把骨架打通到可运行所需的依赖、CMake 改造、入口文件与验收标准，见 `Doc/技术设计/《无尽之塔》Steam发布版 - 构建与依赖清单设计文档.md` 与 `Doc/技术设计/《无尽之塔》Steam发布版 - 第一阶段骨架打通实施计划.md`。
 
 ## 开发环境配置
 
@@ -73,10 +81,14 @@
 4. 打开 `Client/EndlessTower.uproject` 文件启动项目
 
 ### 服务器
-1. 安装C++编译器（MSVC 2022+）
-2. 安装CMake 3.20+
-3. 安装MySQL 8.0+、Redis 6.0+
-4. 配置 `Server/Config/service_config.json` 文件
+1. 安装C++编译器（MSVC 2022+，C++20）
+2. 安装CMake 3.24+（proto 生成依赖新版模块）
+3. 安装 vcpkg 并设置 `VCPKG_ROOT`（依赖由 `Server/vcpkg.json` 锁定，含 Protobuf、gRPC、OpenSSL、MySQL 客户端、redis++、spdlog、nlohmann-json）
+4. 安装MySQL 8.0+、Redis 6.0+，并导入 `DataLayer/MySQL/schema.sql`
+5. 配置 `Server/Config/service_config.json` 文件（敏感项用环境变量覆盖）
+6. 构建：`cmake --preset windows-msvc && cmake --build --preset windows-msvc-debug`
+
+> 说明：第 3~6 步是「骨架打通」阶段的目标状态，当前仓库尚未提供 `vcpkg.json`、`CMakePresets.json`、proto 生成规则与各服务 `main.cpp`，因此暂不可构建。完整清单与施工顺序见 `Doc/技术设计/` 下的《构建与依赖清单设计文档》和《第一阶段骨架打通实施计划》。
 
 ## 开发流程
 
