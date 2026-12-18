@@ -12,19 +12,18 @@
 				"Core",
 				"CoreUObject",
 				"Engine",
-				"UMG",
-				"FMODStudio"
+				"UMG"
 			]
 		}
 	],
 	"Plugins": [
 		{
 			"Name": "FMODStudio",
-			"Enabled": true
+			"Enabled": false
 		},
 		{
 			"Name": "Steamworks",
-			"Enabled": true
+			"Enabled": false
 		}
 	],
 	"TargetPlatforms": [

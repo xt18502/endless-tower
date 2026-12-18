@@ -1,10 +1,57 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Templates/Function.h"
 #include "UObject/NoExportTypes.h"
 #include "NetworkManager.generated.h"
 
-class GRPCChannel;
+// Data structures for gRPC responses
+struct FSkillInfo
+{
+    uint32 SkillID;
+    uint32 Level;
+    uint32 Proficiency;
+    bool bIsEquipped;
+    uint32 SlotIndex;
+};
+
+struct FFloorInfo
+{
+    int32 FloorNumber;
+    int32 FloorType;
+    int32 RoomCount;
+    int32 Difficulty;
+    int32 RecommendedPower;
+    TArray<uint32> MonsterIDs;
+    TArray<uint32> ItemIDs;
+};
+
+struct FSeasonInfo
+{
+    int32 SeasonID;
+    FString SeasonName;
+    int64 StartTime;
+    int64 EndTime;
+    bool bIsActive;
+};
+
+struct FLeaderboardEntry
+{
+    uint64 SteamID;
+    FString PlayerName;
+    int32 Rank;
+    int32 FloorReached;
+    int32 Score;
+};
+
+struct FListingInfo
+{
+    uint64 ListingID;
+    uint64 SellerID;
+    uint32 ItemID;
+    uint32 Price;
+    int32 Status;
+};
 
 UCLASS()
 class ENDLESSTOWER_API UNetworkManager : public UObject
@@ -48,57 +95,8 @@ public:
     void ReportPlayerAction(uint64 SteamID, const FString& ActionType, uint32 Value, TFunction<void(bool, bool)> Callback);
 
 protected:
-    TUniquePtr<GRPCChannel> GrpcChannel;
-    bool bConnected;
+    bool bConnected = false;
 
     // Helper functions
     FString GetServiceAddress(const FString& ServiceName);
 };
-
-// Data structures for gRPC responses
-typedef struct FSkillInfo
-{
-    uint32 SkillID;
-    uint32 Level;
-    uint32 Proficiency;
-    bool bIsEquipped;
-    uint32 SlotIndex;
-} FSkillInfo;
-
-typedef struct FFloorInfo
-{
-    int32 FloorNumber;
-    int32 FloorType;
-    int32 RoomCount;
-    int32 Difficulty;
-    int32 RecommendedPower;
-    TArray<uint32> MonsterIDs;
-    TArray<uint32> ItemIDs;
-} FFloorInfo;
-
-typedef struct FSeasonInfo
-{
-    int32 SeasonID;
-    FString SeasonName;
-    int64 StartTime;
-    int64 EndTime;
-    bool bIsActive;
-} FSeasonInfo;
-
-typedef struct FLeaderboardEntry
-{
-    uint64 SteamID;
-    FString PlayerName;
-    int32 Rank;
-    int32 FloorReached;
-    int32 Score;
-} FLeaderboardEntry;
-
-typedef struct FListingInfo
-{
-    uint64 ListingID;
-    uint64 SellerID;
-    uint32 ItemID;
-    uint32 Price;
-    int32 Status;
-} FListingInfo;

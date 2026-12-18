@@ -1,11 +1,12 @@
 using UnrealBuildTool;
+using System.IO;
 
 public class EndlessTower : ModuleRules
 {
     public EndlessTower(ReadOnlyTargetRules Target) : base(Target)
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-        
+
         PublicDependencyModuleNames.AddRange(new string[] {
             "Core",
             "CoreUObject",
@@ -13,37 +14,29 @@ public class EndlessTower : ModuleRules
             "InputCore",
             "UMG",
             "Slate",
-            "SlateCore",
-            "FMODStudio"
+            "SlateCore"
         });
 
         PrivateDependencyModuleNames.AddRange(new string[] {
             "RHI",
             "RenderCore",
-            "ShaderCore",
             "Projects"
         });
 
-        // UE 5.3+ specific modules
-        if (Target.Version >= new Version(5, 3))
+        // Steamworks SDK 1.59：路径可配置，SDK 不存在时跳过链接，保证无 SDK 环境也能构建
+        if (Target.Platform == UnrealTargetPlatform.Win64 && Target.ProjectFile != null)
         {
-            PublicDependencyModuleNames.Add("Niagara");
-            PublicDependencyModuleNames.Add("Lumen");
+            string SteamSdkRoot = Path.Combine(Target.ProjectFile.Directory.FullName, "Plugins", "Steamworks SDK");
+            string SteamLibPath = Path.Combine(SteamSdkRoot, "lib", "win64", "steam_api64.lib");
+            if (File.Exists(SteamLibPath))
+            {
+                PublicAdditionalLibraries.Add(SteamLibPath);
+                PublicIncludePaths.Add(Path.Combine(SteamSdkRoot, "include"));
+            }
         }
-
-        // Steamworks integration
-        if (Target.Platform == UnrealTargetPlatform.Win64)
-        {
-            PublicAdditionalLibraries.Add("$(ProjectDir)/Plugins/Steamworks SDK/lib/win64/steam_api64.lib");
-            PublicIncludePaths.Add("$(ProjectDir)/Plugins/Steamworks SDK/include");
-        }
-
-        // FMOD Studio
-        PublicDependencyModuleNames.Add("FMODStudio");
 
         // Enable C++20 features
         CppStandard = CppStandardVersion.Cpp20;
         bUseRTTI = true;
-        bUseStaticCRT = true;
     }
 }
