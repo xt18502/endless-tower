@@ -438,4 +438,11 @@
 | player_character      | CharacterGrowthService | 巅峰数据由角色成长服务重置，本服务只发起调用   |
 | item_instance / player_currency | ItemService（8009） | 赛季道具与赛季币由道具服务处理，本服务不直写   |
 
+## 4.4 积分与领奖追溯约束（沿用原型稿的产品要求）
+
+- 积分可追溯：每一笔积分变动都要能按「玩家 + 赛季」查到来源、变动值、变动后余额与发生时间；账户快照落 `season_points`（points / daily_points / weekly_points / rank_no / reset_state），逐笔变动写入赛季操作日志（含 `source_type`、`source_ref`、变动值与变动后余额，留存 90 天），不额外新建积分流水表，保持 8 张新表口径不变；
+- 领奖可追溯：`season_reward_claims` 按 `(steam_id, season_id, reward_id)` 唯一，记录 `reward_type`、`claim_state`（待领取/领取中/已领取/补发中/已补发/失败）、`claim_time` 与道具服务的发放单号 `delivery_ref`，发放失败进入补发流程，不直接改玩家背包；
+- 口径不变：积分上限、兑换比例、排名档位与税率沿用现有配置，本次合并只补契约与追溯字段，不调整任何数值；
+- 对外展示：`season.getPoints` 返回按 `source_type` 聚合的积分明细（来源取操作日志），`season.getClaimState` 返回每条领奖记录的状态与发放单号，客户端据此展示"待领/已领/补发中"。
+
 

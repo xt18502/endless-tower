@@ -6,6 +6,8 @@ service SkillResonanceService {
     rpc CheckResonance (CheckResonanceRequest) returns (CheckResonanceResponse);
     rpc GetResonanceList (GetResonanceListRequest) returns (GetResonanceListResponse);
     rpc GetResonanceBonus (GetResonanceBonusRequest) returns (GetResonanceBonusResponse);
+    // 赛季重置同步编排第 7 步：由 SeasonService 同步调用，只清赛季标记、图鉴解锁状态保留
+    rpc ResetSeasonCodex (ResetSeasonCodexRequest) returns (ResetSeasonCodexResponse);
 }
 
 message CheckResonanceRequest {
@@ -44,4 +46,15 @@ message GetResonanceBonusRequest {
 message GetResonanceBonusResponse {
     int32 error_code = 1;
     float total_bonus = 2;
+}
+
+message ResetSeasonCodexRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+    uint32 step = 3;
+}
+
+message ResetSeasonCodexResponse {
+    int32 error_code = 1;
+    uint32 reset_state = 2;     // 0 已重置（仅清 season_id 标记）；1 已跳过（幂等命中）
 }

@@ -1,5 +1,9 @@
 syntax = "proto3";
 
+// 赛季契约（D-07：赛季重置采用同步编排，由 SeasonService 作为唯一编排者）
+// 本服务负责编排的第 1/2/3/9 步（冻结、排名快照、生成领奖单、开启新赛季），
+// 第 4~8 步分别调用 CharacterGrowth / SkillSystem / ItemService / SkillResonance / TowerClimb 的重置接口。
+// 每一步的幂等键为 season:reset:{season_id}:{step}（Redis，TTL 7 天）。
 package SeasonService;
 
 service SeasonService {
@@ -7,6 +11,15 @@ service SeasonService {
     rpc GetSeasonTasks (GetSeasonTasksRequest) returns (GetSeasonTasksResponse);
     rpc CompleteTask (CompleteTaskRequest) returns (CompleteTaskResponse);
     rpc GetLeaderboard (GetLeaderboardRequest) returns (GetLeaderboardResponse);
+    rpc AddSeasonPoints (AddSeasonPointsRequest) returns (AddSeasonPointsResponse);
+    rpc GetSeasonSnapshot (GetSeasonSnapshotRequest) returns (GetSeasonSnapshotResponse);
+    rpc ClaimReward (ClaimRewardRequest) returns (ClaimRewardResponse);
+    rpc GetClaimState (GetClaimStateRequest) returns (GetClaimStateResponse);
+    // 同步编排自身的步骤（第 1/2/3/9 步）
+    rpc FreezeSeason (FreezeSeasonRequest) returns (FreezeSeasonResponse);
+    rpc SnapshotRanking (SnapshotRankingRequest) returns (SnapshotRankingResponse);
+    rpc GenerateRewardClaims (GenerateRewardClaimsRequest) returns (GenerateRewardClaimsResponse);
+    rpc OpenNextSeason (OpenNextSeasonRequest) returns (OpenNextSeasonResponse);
 }
 
 message GetCurrentSeasonRequest {
@@ -19,6 +32,7 @@ message GetCurrentSeasonResponse {
     uint64 start_time = 4;
     uint64 end_time = 5;
     bool is_active = 6;
+    uint32 season_state = 7;      // 0 未开启；1 运行中；2 已结束；3 结算中；4 已重置
 }
 
 message GetSeasonTasksRequest {
@@ -63,4 +77,115 @@ message LeaderboardEntry {
     uint32 rank = 3;
     uint32 floor_reached = 4;
     uint32 score = 5;
+}
+
+// 积分增加：受每日/每周上限约束，业务单号幂等
+message AddSeasonPointsRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+    int32 change_amount = 3;       // 正为获取、负为扣减
+    string source_type = 4;        // 爬塔/任务/活动/排名
+    string source_ref = 5;         // 业务单号（settlement_id / task_id / rank_no）
+}
+
+message AddSeasonPointsResponse {
+    int32 error_code = 1;          // 0 成功；4111 赛季积分已达上限；4109 赛季结算中
+    uint32 current_points = 2;
+    uint32 daily_points = 3;
+    uint32 weekly_points = 4;
+    uint32 rank_no = 5;
+}
+
+message GetSeasonSnapshotRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+}
+
+message GetSeasonSnapshotResponse {
+    int32 error_code = 1;
+    uint32 season_id = 2;
+    uint32 points = 3;
+    uint32 rank_no = 4;
+    uint32 peak_level = 5;
+    uint32 highest_floor = 6;
+    uint32 reset_state = 7;
+}
+
+// 领奖：以 (steam_id, season_id, reward_id) 唯一，幂等
+message ClaimRewardRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+    uint32 reward_id = 3;
+    string claim_id = 4;           // 幂等键，同时作为道具服务发奖的 business id
+}
+
+message ClaimRewardResponse {
+    int32 error_code = 1;          // 0 成功；4113 奖励不存在或已过期；4114 不满足领取条件
+    uint32 claim_state = 2;        // 0 待领取；1 领取中；2 已领取；3 补发中；4 已补发；5 失败
+    string delivery_ref = 3;       // 道具服务的发放单号
+}
+
+message GetClaimStateRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+}
+
+message GetClaimStateResponse {
+    int32 error_code = 1;
+    repeated ClaimRecord claims = 2;
+}
+
+message ClaimRecord {
+    uint32 reward_id = 1;
+    uint32 reward_type = 2;
+    uint32 claim_state = 3;
+    uint64 claim_time = 4;
+    string delivery_ref = 5;
+}
+
+// 编排第 1 步：冻结赛季写入口，赛季状态置为「结算中」
+message FreezeSeasonRequest {
+    uint32 season_id = 1;
+    uint32 step = 2;
+}
+
+message FreezeSeasonResponse {
+    int32 error_code = 1;
+    uint32 reset_state = 2;        // 0 已冻结；1 已跳过（幂等命中）
+}
+
+// 编排第 2 步：排名快照，写入 rank_no
+message SnapshotRankingRequest {
+    uint32 season_id = 1;
+    uint32 step = 2;
+}
+
+message SnapshotRankingResponse {
+    int32 error_code = 1;
+    uint32 reset_state = 2;
+    uint32 participant_count = 3;
+}
+
+// 编排第 3 步：按排名与积分生成领奖单
+message GenerateRewardClaimsRequest {
+    uint32 season_id = 1;
+    uint32 step = 2;
+}
+
+message GenerateRewardClaimsResponse {
+    int32 error_code = 1;
+    uint32 reset_state = 2;
+    uint32 claim_count = 3;
+}
+
+// 编排第 9 步：开启新赛季并发放初始积分
+message OpenNextSeasonRequest {
+    uint32 season_id = 1;
+    uint32 step = 2;
+}
+
+message OpenNextSeasonResponse {
+    int32 error_code = 1;
+    uint32 reset_state = 2;
+    uint32 new_season_id = 3;
 }

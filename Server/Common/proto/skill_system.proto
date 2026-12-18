@@ -8,6 +8,9 @@ service SkillSystemService {
     rpc UpgradeSkill (UpgradeSkillRequest) returns (UpgradeSkillResponse);
     rpc UpdateProficiency (UpdateProficiencyRequest) returns (UpdateProficiencyResponse);
     rpc GetSkillInfo (GetSkillInfoRequest) returns (GetSkillInfoResponse);
+    rpc GetSkillTags (GetSkillTagsRequest) returns (GetSkillTagsResponse);
+    // 赛季重置同步编排第 5 步：由 SeasonService 同步调用，按 season:reset:{season_id}:{step} 幂等
+    rpc ResetSeasonSkills (ResetSeasonSkillsRequest) returns (ResetSeasonSkillsResponse);
 }
 
 message GetPlayerSkillsRequest {
@@ -71,4 +74,24 @@ message GetSkillInfoResponse {
     string skill_name = 3;
     uint32 rarity = 4;
     float base_effect = 5;
+}
+
+message GetSkillTagsRequest {
+    uint64 steam_id = 1;
+}
+
+message GetSkillTagsResponse {
+    int32 error_code = 1;
+    repeated string equipped_tags = 2;   // 已装备技能的标签集合，供共鸣判定与塔层参数生成使用
+}
+
+message ResetSeasonSkillsRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+    uint32 step = 3;
+}
+
+message ResetSeasonSkillsResponse {
+    int32 error_code = 1;
+    uint32 reset_state = 2;     // 0 已重置；1 已跳过（幂等命中）
 }

@@ -348,7 +348,7 @@ public class AttrSetEffectData {
 - 上表接口对外一律以网关（8000）的 WebSocket 消息号暴露，参数中的 `playerSteamId` 由网关从会话令牌解析后注入，客户端不再自报；服务间调用使用 `character_growth.proto` 的 gRPC 方法；
 - `SeasonResetGrowthData` 更名为 `ResetSeasonData`，请求体精简为 `{season_id, reset_step}`，作为赛季同步编排的一环被 `SeasonService` 调用，按 `season_id` 幂等，返回 `{reset_state, level_preservation_bonus}`；
 - 涉及资源扣减的接口（`BaseLevelUp`、`AttrReset`）必须先调用道具服务完成扣减或冻结，扣减失败直接返回业务错误码，不做"先升级后补扣"；
-- 错误码沿用 `Server/Common/include/ErrorCode.h`，不再在接口层自定义字符串错误。
+- 错误码沿用 `Server/Common/include/ErrorCode.h` 与 `CommonDef.h` 的 `ErrorCode` 命名空间（通用码 + 完整版 3.11 的业务码），不再在接口层自定义字符串错误。
 
 ## 2.5 异常处理设计
 

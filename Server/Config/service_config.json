@@ -1,6 +1,12 @@
 {
   "services": [
     {
+      "name": "Gateway",
+      "port": 8000,
+      "host": "0.0.0.0",
+      "dependencies": ["SteamService", "Redis"]
+    },
+    {
       "name": "CharacterGrowthService",
       "port": 8001,
       "host": "127.0.0.1",
@@ -47,6 +53,12 @@
       "port": 8008,
       "host": "127.0.0.1",
       "dependencies": ["MySQL", "Redis", "TcaplusDB"]
+    },
+    {
+      "name": "ItemService",
+      "port": 8009,
+      "host": "127.0.0.1",
+      "dependencies": ["MySQL", "Redis"]
     }
   ],
   "database": {

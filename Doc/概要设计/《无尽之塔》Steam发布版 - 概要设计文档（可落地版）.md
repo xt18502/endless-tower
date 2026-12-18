@@ -244,7 +244,7 @@
 - 分层协议：**客户端 ↔ 网关用 WebSocket**（单连接、二进制/JSON 帧、消息号路由）；**网关 ↔ 业务服务、以及服务之间用 gRPC**（Protobuf，定义在 `Server/Common/proto`）；客户端**不允许**直连任何业务服务端口；
 - 鉴权：客户端先提交 Steam 会话票据，网关调用 Steam 服务校验后签发 JWT 会话令牌（24 小时，可续期）；网关解析令牌得到 steam_id 并写入 gRPC metadata（`x-steam-id`、`x-session-id`、`x-trace-id`），业务服务只信任 metadata，不接受请求体里的玩家身份字段；
 - 响应时间：网关转发≤20ms，业务服务处理≤100ms，涉及 Steam 外部调用的接口≤500ms；
-- 错误约定：统一错误码（`Server/Common/include/ErrorCode.h`）+ 人类可读 message，业务错误不返回 5xx；
+- 错误约定：统一错误码（通用码见 `Server/Common/include/ErrorCode.h`，业务码 4001–4114 见完整版 3.11，常量落在 `Server/Common/include/CommonDef.h` 的 `ErrorCode` 命名空间）+ 人类可读 message，业务错误不返回 5xx；
 - 幂等：写操作携带业务单号（`settlement_id`、`claim_id`、`trade_id`、`season_id+step`），重复请求返回首次结果。
 
 ## 5.2 内部接口（核心示例）
@@ -295,7 +295,7 @@
 | 4 | `resonance_codex`   | SkillResonanceService（8004） | 共鸣图鉴：PK 自增、uk(steam_id, codex_id)、resonance_level、skill_tag_set、unlocked、season_id、unlock_time                     |
 | 5 | `season_points`     | SeasonService（8005）       | 赛季积分：PK 自增、uk(steam_id, season_id)、points、daily_points、weekly_points、rank_no、peak_level、highest_floor、reset_state     |
 | 6 | `season_reward_claims` | SeasonService（8005）    | 赛季领奖：PK 自增、uk(steam_id, season_id, reward_id)、reward_type、claim_state(待领/已领/过期)、claim_time、create_time            |
-| 7 | `trade_escrow`      | TradingService（8006）      | 交易托管：escrow_id(PK)、listing_id、seller_id、instance_id、item_id、escrow_state(托管/已交付/已退回)、create_time、release_time    |
+| 7 | `trade_escrow`      | TradingService（8006）      | 交易托管：escrow_id(PK)、listing_id、seller_id、buyer_id、instance_id、item_id、quantity、currency_type、currency_amount、escrow_state(托管/待交割/已交付/已退回)、create_time、release_time    |
 | 8 | `trade_tax_detail`  | TradingService（8006）      | 税额明细：PK 自增、trade_id、listing_id、seller_id、buyer_id、gross_price、tax_rate(万分比)、tax_amount、net_amount、currency_type、create_time |
 
 约束与落地顺序：

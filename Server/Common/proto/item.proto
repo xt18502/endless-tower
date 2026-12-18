@@ -1,0 +1,193 @@
+syntax = "proto3";
+
+// 道具与背包契约（D-01：道具、背包、货币由独立服务 ItemService 承载，端口 8009）
+// 红线：item_instance / player_inventory / player_currency 只允许本服务写入，
+// 其他服务一律通过本契约调用，禁止直写数据表。
+// 幂等：所有写接口必须携带 idempotency_key（业务单号），重复调用返回同一结果：
+//   settlement_id（战斗结算发奖）/ claim_id（赛季领奖）/ trade_id（交易交割）
+//   levelup:{steam_id}:{target_level} / attrreset:{steam_id}:{ts} / craft:{steam_id}:{skill_id}
+//   season:reset:{season_id}:{step}（赛季重置）
+package ItemService;
+
+service ItemService {
+    rpc GetInventory (GetInventoryRequest) returns (GetInventoryResponse);
+    rpc GrantItems (GrantItemsRequest) returns (GrantItemsResponse);
+    rpc ConsumeItems (ConsumeItemsRequest) returns (ConsumeItemsResponse);
+    rpc GetCurrency (GetCurrencyRequest) returns (GetCurrencyResponse);
+    rpc AddCurrency (AddCurrencyRequest) returns (AddCurrencyResponse);
+    rpc ConsumeCurrency (ConsumeCurrencyRequest) returns (ConsumeCurrencyResponse);
+    rpc LockInstance (LockInstanceRequest) returns (LockInstanceResponse);
+    rpc UnlockInstance (UnlockInstanceRequest) returns (UnlockInstanceResponse);
+    rpc ResetSeasonInventory (ResetSeasonInventoryRequest) returns (ResetSeasonInventoryResponse);
+}
+
+// 背包/货币快照
+message GetInventoryRequest {
+    uint64 steam_id = 1;
+    uint32 bag_type = 2;           // 0 全部；1 道具；2 材料；3 任务
+}
+
+message GetInventoryResponse {
+    int32 error_code = 1;          // 0 成功；4101 背包不存在
+    repeated CurrencyBalance currencies = 2;
+    repeated ItemInstance items = 3;
+    repeated BagSlot slots = 4;
+    uint64 version = 5;            // 快照版本号，客户端用于增量比对
+}
+
+message CurrencyBalance {
+    string currency_type = 1;      // gold / diamond / heart_core / season_coin
+    uint64 amount = 2;
+    uint64 frozen_amount = 3;
+}
+
+message ItemInstance {
+    string instance_id = 1;        // 道具实例ID（varchar(64)）
+    uint32 item_id = 2;            // 道具模板ID
+    uint32 stack_count = 3;
+    uint32 bind_type = 4;          // 0 非绑定；1 绑定
+    uint32 status = 5;             // 0 背包；1 托管；2 已消耗
+    string source_type = 6;        // 爬塔/赛季/交易/任务/运营
+    string source_ref = 7;         // 来源单号，用于追溯与幂等
+    uint64 acquire_time = 8;
+    uint64 expire_time = 9;        // 0 表示不过期
+}
+
+message BagSlot {
+    uint32 bag_type = 1;
+    uint32 slot_index = 2;
+    string instance_id = 3;        // 空格位为空串
+    uint64 update_time = 4;
+}
+
+// 发奖
+message GrantItemsRequest {
+    uint64 steam_id = 1;
+    string idempotency_key = 2;    // settlement_id / claim_id / trade_id 等业务单号
+    string source_type = 3;        // 爬塔/战斗/赛季/任务/运营
+    string source_ref = 4;
+    repeated ItemGrant items = 5;
+    repeated CurrencyGrant currencies = 6;
+}
+
+message ItemGrant {
+    uint32 item_id = 1;
+    uint32 count = 2;
+    uint32 bind_type = 3;
+    uint64 expire_time = 4;
+}
+
+message CurrencyGrant {
+    string currency_type = 1;
+    uint64 amount = 2;
+}
+
+message GrantItemsResponse {
+    int32 error_code = 1;          // 0 成功；4103 背包已满；4107 幂等键参数不一致
+    string operation_id = 2;       // 发放单号，回写领奖记录 delivery_ref
+    repeated string instance_ids = 3;
+    repeated CurrencyBalance balances = 4;
+}
+
+// 扣道具
+message ConsumeItemsRequest {
+    uint64 steam_id = 1;
+    string idempotency_key = 2;
+    string source_type = 3;
+    string source_ref = 4;
+    repeated ItemCost items = 5;
+    bool consume_bound_first = 6;  // 默认先扣绑定道具
+}
+
+message ItemCost {
+    uint32 item_id = 1;
+    uint32 count = 2;
+}
+
+message ConsumeItemsResponse {
+    int32 error_code = 1;          // 4102 道具不足；4104 实例已锁定；4108 道具不可交易
+    string operation_id = 2;
+    repeated ItemInstance consumed = 3;
+}
+
+// 货币
+message GetCurrencyRequest {
+    uint64 steam_id = 1;
+    repeated string currency_types = 2;   // 空表示全部
+}
+
+message GetCurrencyResponse {
+    int32 error_code = 1;
+    repeated CurrencyBalance balances = 2;
+    uint64 version = 3;
+}
+
+message AddCurrencyRequest {
+    uint64 steam_id = 1;
+    string idempotency_key = 2;
+    string currency_type = 3;
+    uint64 amount = 4;
+    string source_type = 5;
+    string source_ref = 6;
+}
+
+message AddCurrencyResponse {
+    int32 error_code = 1;
+    uint64 balance_after = 2;
+    string operation_id = 3;
+}
+
+message ConsumeCurrencyRequest {
+    uint64 steam_id = 1;
+    string idempotency_key = 2;
+    string currency_type = 3;
+    uint64 amount = 4;
+    string source_type = 5;
+    string source_ref = 6;
+    bool allow_frozen = 7;         // 是否允许动用冻结余额，默认 false
+}
+
+message ConsumeCurrencyResponse {
+    int32 error_code = 1;          // 4105 货币不足；4106 余额版本冲突；4107 幂等键参数不一致
+    uint64 balance_after = 2;
+    string operation_id = 3;
+}
+
+// 交易托管：锁定/释放道具实例
+message LockInstanceRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+    string biz_id = 3;             // 幂等键：listing_id / escrow_id
+    uint32 biz_type = 4;           // 1 交易托管
+}
+
+message LockInstanceResponse {
+    int32 error_code = 1;          // 4104 实例已锁定；4110 实例不属于该玩家
+    uint32 lock_status = 2;        // 0 正常；1 托管冻结
+}
+
+message UnlockInstanceRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+    string biz_id = 3;
+    uint32 biz_type = 4;
+}
+
+message UnlockInstanceResponse {
+    int32 error_code = 1;
+    uint32 lock_status = 2;
+}
+
+// 赛季重置（同步编排第 6 步，由 SeasonService 调用，按 season:reset:{season_id}:{step} 幂等）
+message ResetSeasonInventoryRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+    uint32 step = 3;
+}
+
+message ResetSeasonInventoryResponse {
+    int32 error_code = 1;          // 0 成功；4109 赛季结算中
+    uint32 reset_state = 2;        // 0 已重置；1 已跳过（幂等命中）
+    uint32 reclaimed_item_count = 3;
+    uint64 reclaimed_currency_amount = 4;
+}

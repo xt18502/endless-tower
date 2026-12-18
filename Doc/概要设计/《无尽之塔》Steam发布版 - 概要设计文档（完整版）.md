@@ -38,6 +38,7 @@
 | -- | -------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | V1.0 | 初版       | 概要设计初稿，覆盖 8 个核心模块与辅助功能模块                                                                                | —                                                                     |
 | V1.1 | 2026-12-19 | 依据 8 项已拍板结论修订：道具/背包/货币独立服务、数据表增补、战斗服务端结算契约、塔层 PCG 生成归属、首发平台收敛为 Win64、统一鉴权与网关（对外 WebSocket / 内部 gRPC）、赛季重置同步编排、Steam 服务公网可达 | Doc/详细设计 下 6 篇详细设计（角色成长、技能体系、爬塔玩法、赛季制、战斗、Steam 平台适配）、README.md |
+| V1.2 | 2026-12-19 | 合并原型设计师的 17 份文档：统一新服务命名为 ItemService、端口 8009；新增 `combat.proto`、`item.proto`，修正 `tower_climb.proto`、`season.proto`；8 张新表 DDL 落地 schema.sql；新增 3.11 统一错误码与幂等键口径 | Doc 下 17 份文档、`Server/Common/proto`、`DataLayer/MySQL/schema.sql`、`Server/Config/service_config.json` |
 
 ### 1.5.2 决策索引（D-01 ~ D-08）
 
@@ -350,7 +351,7 @@ message BeginCombatRequest {
   string params_digest = 4;     // PCG 参数摘要
   uint32 difficulty = 5;
   repeated uint32 skill_ids = 6;
-  string pcg_version = 7;
+  uint32 pcg_version = 7;
 }
 
 message BeginCombatResponse {
@@ -440,6 +441,18 @@ message GetCombatSettlementResponse { int32 error_code = 1; SubmitCombatResultRe
 | GetCurrency / AddCurrency / ConsumeCurrency | 货币查询与增减                | 业务单号           |
 | LockInstance / UnlockInstance | 交易托管时锁定/释放实例               | listing_id     |
 | ResetSeasonInventory      | 赛季重置：回收赛季道具、解绑赛季货币（同步编排的一步）   | season_id      |
+
+### 3.11 统一错误码与幂等键（契约口径）
+
+`Server/Common/include/ErrorCode.h` / `CommonDef.h` 中的通用码（`SUCCESS=0`、负数码）用于框架级失败；业务错误统一使用以下正整数码，落在各 proto 的 `error_code` 字段，业务错误不返回 HTTP/gRPC 5xx：
+
+| 码段 | 归属 | 错误码 |
+| --- | --- | --- |
+| 4000 段 | 战斗/爬塔链路（`combat.proto`、`tower_climb.proto`） | 4001 参数与下发不一致；4002 存在未结算战斗；4003 布局摘要不一致；4004 时长低于下限；4005 伤害超上限；4006 道具未冻结；4007 前置塔层未通关；4008 种子或参数已失效；4009 待反作弊复核；4010 结算凭据无效或未结算 |
+| 4100 段 | 道具服务（`item.proto`）及赛季重置被调方 | 4101 背包不存在；4102 道具不足；4103 背包已满；4104 实例已锁定；4105 货币不足；4106 余额版本冲突；4107 幂等键参数不一致；4108 道具不可交易或绑定限制；4109 赛季结算中；4110 实例不属于该玩家 |
+| 4111–4114 | 赛季服务（`season.proto`） | 4111 赛季积分已达上限；4113 奖励不存在或已过期；4114 不满足领取条件（赛季结算中统一用 4109） |
+
+幂等键口径（全仓一致）：战斗结算 `combat_id` / `settlement_id`；发奖 `settlement_id` / `claim_id` / `trade_id`；升级 `levelup:{steam_id}:{target_level}`；属性重置 `attrreset:{steam_id}:{ts}`；碎片合成 `craft:{steam_id}:{skill_id}`；赛季重置 `season:reset:{season_id}:{step}`（Redis，TTL 7 天）。`steam_id` 一律为 `uint64`，由网关从会话令牌解析后写入 gRPC metadata（`x-steam-id` / `x-session-id` / `x-trace-id`），客户端不得自报。
 
 
 

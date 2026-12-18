@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+// 战斗结算契约（D-03：客户端表现 + 服务端结算）
+// 部署形态：CombatService 注册在 TowerClimb 进程（8003），不新增进程。
+// 玩家身份由网关（8000）从会话令牌解析后写入 gRPC metadata（x-steam-id），
+// 请求体中的 steam_id 仅用于服务端内部调用与日志，客户端不得自报。
+package CombatService;
+
+service CombatService {
+    rpc BeginCombat (BeginCombatRequest) returns (BeginCombatResponse);
+    rpc SubmitCombatResult (SubmitCombatResultRequest) returns (SubmitCombatResultResponse);
+    rpc GetCombatSettlement (GetCombatSettlementRequest) returns (GetCombatSettlementResponse);
+}
+
+message BeginCombatRequest {
+    uint64 steam_id = 1;
+    uint32 floor_number = 2;
+    uint32 floor_seed = 3;         // 必须与 GenerateFloor 下发一致
+    string params_digest = 4;      // PCG 参数摘要
+    uint32 difficulty = 5;
+    repeated uint32 skill_ids = 6;
+    uint32 pcg_version = 7;        // 与 GenerateFloor 下发一致，版本变化则种子失效
+}
+
+message BeginCombatResponse {
+    int32 error_code = 1;          // 0 成功；4001 参数与下发不一致；4002 存在未结算战斗
+    string combat_id = 2;          // 一次性战斗标识（UUIDv4 + 签名）
+    uint64 expire_at = 3;          // 超时未结算则作废（默认 30 分钟）
+    uint64 server_time = 4;
+}
+
+message SubmitCombatResultRequest {
+    uint64 steam_id = 1;
+    string combat_id = 2;
+    uint32 floor_number = 3;
+    uint32 floor_seed = 4;
+    bool victory = 5;
+    bool is_retry = 6;             // 回溯挑战标记，回溯不发首通奖励
+    uint32 duration_ms = 7;
+    uint64 damage_dealt = 8;
+    uint64 damage_taken = 9;
+    repeated uint32 defeated_monster_ids = 10;
+    string layout_digest = 11;     // 客户端生成的布局摘要，与 ReportFloorLayout 一致
+    string client_digest = 12;     // 客户端战斗摘要，服务端只做区间校验
+    repeated uint32 resonance_ids = 13;
+    uint32 revive_count = 14;
+}
+
+message SubmitCombatResultResponse {
+    int32 error_code = 1;          // 4003 布局摘要不一致；4004 时长低于下限；4005 伤害超上限；
+                                   // 4006 道具未冻结；4009 反作弊复核中
+    string settlement_id = 2;      // 结算凭据，CompleteFloor 必须携带
+    uint32 exp_reward = 3;
+    uint32 currency_reward = 4;
+    repeated ItemReward items = 5;
+    bool floor_advanced = 6;
+    uint32 new_floor = 7;
+    bool suspicious = 8;
+}
+
+message ItemReward {
+    uint32 item_id = 1;
+    uint32 count = 2;
+    bool bound = 3;
+}
+
+message GetCombatSettlementRequest {
+    uint64 steam_id = 1;
+    string settlement_id = 2;
+}
+
+message GetCombatSettlementResponse {
+    int32 error_code = 1;
+    SubmitCombatResultResponse settlement = 2;
+    uint32 settle_state = 3;       // 0 已结算；1 待复核；2 已撤销
+}

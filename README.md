@@ -50,7 +50,7 @@
 │   │   ├── Trading/           # 自由交易服务（8006）
 │   │   ├── Steam/             # Steam 平台适配服务（8007，公网可达）
 │   │   ├── AntiCheat/         # 反作弊服务（8008）
-│   │   └── Item/              # 道具/背包/货币服务（8009）
+│   │   └── Item/              # 道具/背包/货币服务 ItemService（8009，唯一账务入口）
 │   ├── Common/             # 公共代码与 proto 契约
 │   └── Config/             # 服务配置（service_config.json）
 ├── DataLayer/              # 数据层

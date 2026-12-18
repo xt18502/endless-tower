@@ -8,6 +8,8 @@ service CharacterGrowthService {
     rpc AllocateAttribute (AllocateAttributeRequest) returns (AllocateAttributeResponse);
     rpc ResetAttribute (ResetAttributeRequest) returns (ResetAttributeResponse);
     rpc GetSeasonInfo (GetSeasonInfoRequest) returns (GetSeasonInfoResponse);
+    // 赛季重置同步编排第 4 步：由 SeasonService 同步调用，按 season:reset:{season_id}:{step} 幂等
+    rpc ResetSeasonData (ResetSeasonDataRequest) returns (ResetSeasonDataResponse);
 }
 
 message GetPlayerInfoRequest {
@@ -63,4 +65,16 @@ message GetSeasonInfoRequest {
 message GetSeasonInfoResponse {
     int32 error_code = 1;
     uint32 season_level = 2;
+}
+
+message ResetSeasonDataRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+    uint32 step = 3;
+}
+
+message ResetSeasonDataResponse {
+    int32 error_code = 1;       // 0 成功；4109 赛季结算中
+    uint32 reset_state = 2;     // 0 已重置；1 已跳过（幂等命中）
+    uint32 level_preservation_bonus = 3;   // 巅峰等级转化的经验加成（%）
 }

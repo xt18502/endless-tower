@@ -1,13 +1,18 @@
 syntax = "proto3";
 
+// 爬塔契约（D-04：服务端只下发生成参数与随机种子，塔层布局由客户端本地 PCG 生成）
+// 凭据链路：GenerateFloor → ReportFloorLayout → BeginCombat → SubmitCombatResult → CompleteFloor(settlement_id)
+// 玩家身份由网关（8000）注入 gRPC metadata（x-steam-id），客户端不得自报。
 package TowerClimbService;
 
 service TowerClimbService {
     rpc GetTowerProgress (GetTowerProgressRequest) returns (GetTowerProgressResponse);
     rpc GenerateFloor (GenerateFloorRequest) returns (GenerateFloorResponse);
+    rpc ReportFloorLayout (ReportFloorLayoutRequest) returns (ReportFloorLayoutResponse);
     rpc CompleteFloor (CompleteFloorRequest) returns (CompleteFloorResponse);
     rpc SaveProgress (SaveProgressRequest) returns (SaveProgressResponse);
     rpc GetFloorReward (GetFloorRewardRequest) returns (GetFloorRewardResponse);
+    rpc ResetSeasonProgress (ResetSeasonProgressRequest) returns (ResetSeasonProgressResponse);
 }
 
 message GetTowerProgressRequest {
@@ -26,28 +31,50 @@ message GetTowerProgressResponse {
 message GenerateFloorRequest {
     uint64 steam_id = 1;
     uint32 floor_number = 2;
-    repeated string player_tags = 3;
+    repeated string player_tags = 3;   // 技能标签，用于怪物池适配
+    uint32 pcg_version = 4;            // 客户端 PCG 规则版本，变化则种子失效
+    string client_version = 5;
 }
 
 message GenerateFloorResponse {
-    int32 error_code = 1;
+    int32 error_code = 1;              // 0 成功；4001 参数非法；4007 前置层未通关
     uint32 floor_number = 2;
-    uint32 floor_type = 3;
-    uint32 room_count = 4;
-    uint32 difficulty = 5;
-    uint32 recommended_power = 6;
-    repeated uint32 monster_ids = 7;
-    repeated uint32 item_ids = 8;
+    uint32 floor_type = 3;             // 1 普通；2 精英；3 BOSS；4 赛季
+    uint32 floor_seed = 4;             // 确定性随机种子
+    uint32 room_count = 5;
+    repeated uint32 monster_pool = 6;  // 怪物池（只给池子，不给站位）
+    uint32 monster_budget = 7;         // 怪物数量上限
+    uint32 elite_count = 8;
+    uint32 boss_id = 9;                // 0 表示本层无 BOSS
+    repeated uint32 item_pool = 10;    // 掉落池
+    uint32 difficulty = 11;
+    uint32 environment_id = 12;
+    uint32 recommended_power = 13;
+    string params_digest = 14;         // 参数摘要，BeginCombat 必须回传
+    uint32 pcg_version = 15;
+}
+
+// 客户端生成完成后登记布局摘要（服务端不保存布局明细，只保存摘要用于结算比对）
+message ReportFloorLayoutRequest {
+    uint64 steam_id = 1;
+    uint32 floor_number = 2;
+    uint32 floor_seed = 3;
+    string layout_digest = 4;
+}
+
+message ReportFloorLayoutResponse {
+    int32 error_code = 1;              // 0 成功；4008 种子或参数已失效
 }
 
 message CompleteFloorRequest {
     uint64 steam_id = 1;
     uint32 floor_number = 2;
-    bool victory = 3;
+    string settlement_id = 3;          // 战斗结算凭据，缺失一律拒绝推进
+    bool is_retry = 4;                 // 回溯挑战，不发放首通奖励
 }
 
 message CompleteFloorResponse {
-    int32 error_code = 1;
+    int32 error_code = 1;              // 0 成功；4010 结算凭据无效或未结算
     uint32 new_floor = 2;
     uint32 exp_gained = 3;
     uint32 items_gained_count = 4;
@@ -73,4 +100,16 @@ message GetFloorRewardResponse {
     uint32 exp_reward = 3;
     uint32 gold_reward = 4;
     uint32 item_drop_chance = 5;
+}
+
+// 赛季重置（同步编排第 8 步，由 SeasonService 调用，按 season:reset:{season_id}:{step} 幂等）
+message ResetSeasonProgressRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+    uint32 step = 3;
+}
+
+message ResetSeasonProgressResponse {
+    int32 error_code = 1;
+    uint32 reset_state = 2;            // 0 已重置；1 已跳过（幂等命中）
 }
