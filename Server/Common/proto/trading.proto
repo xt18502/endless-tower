@@ -10,7 +10,7 @@ service TradingService {
 }
 
 message CreateListingRequest {
-    uint64 seller_id = 1;
+    uint64 seller_steam_id = 1;
     uint32 item_id = 2;
     uint32 price = 3;
 }
@@ -22,7 +22,7 @@ message CreateListingResponse {
 
 message CancelListingRequest {
     uint64 listing_id = 1;
-    uint64 seller_id = 2;
+    uint64 seller_steam_id = 2;
 }
 
 message CancelListingResponse {
@@ -39,7 +39,7 @@ message GetListingsResponse {
 
 message ListingInfo {
     uint64 listing_id = 1;
-    uint64 seller_id = 2;
+    uint64 seller_steam_id = 2;
     uint32 item_id = 3;
     uint32 price = 4;
     uint32 status = 5;
@@ -47,7 +47,7 @@ message ListingInfo {
 
 message PurchaseItemRequest {
     uint64 listing_id = 1;
-    uint64 buyer_id = 2;
+    uint64 buyer_steam_id = 2;
     uint32 price = 3;
 }
 
