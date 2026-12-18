@@ -28,9 +28,35 @@
 
 ## 1.4 模块定位
 
-战斗模块是《无尽之塔》Steam发布版的核心玩法模块，隶属于业务逻辑层，核心定位是“承载爬塔核心战斗交互、实现多元化战斗机制、适配Steam平台特性、联动各核心模块，打造沉浸式、高可玩性的战斗体验”。作为新增核心模块，其直接决定爬塔玩法的核心体验，直接关联爬塔玩法模块（战斗场景、爬塔层数关联）、赛季制模块（战斗成绩、赛季排名）、辅助功能模块（操作、视觉、音效辅助）、Steam适配模块（手柄战斗、云同步），间接联动道具模块（装备、技能道具）、账号管理模块（战斗数据存档）。核心承载战斗基础机制、角色战斗、怪物战斗、战斗交互、Steam专属战斗适配、战斗数据统计与同步、战斗异常处理等功能，为玩家提供差异化、有挑战性的战斗体验，同时适配Steam平台玩家操作习惯，弥补原有游戏无核心战斗模块的短板，助力Steam发布版提升核心竞争力。
+战斗模块是《无尽之塔》Steam发布版的核心玩法模块，隶属于业务逻辑层，核心定位是“承载爬塔核心战斗交互、实现多元化战斗机制、适配Steam平台特性、联动各核心模块，打造沉浸式、高可玩性的战斗体验”。作为新增核心模块，其直接决定爬塔玩法的核心体验，直接关联爬塔玩法模块（战斗场景、爬塔层数关联）、赛季制模块（战斗成绩、赛季排名）、辅助功能模块（操作、视觉、音效辅助）、Steam适配模块（手柄战斗、云同步），间接联动道具服务（装备、消耗品）、角色成长模块（属性与战力）、反作弊服务（结算校验）。核心承载战斗基础机制、角色战斗、怪物战斗、战斗交互、Steam专属战斗适配、战斗数据统计与同步、战斗异常处理等功能，为玩家提供差异化、有挑战性的战斗体验，同时适配Steam平台玩家操作习惯（首发仅 Win64），弥补原有游戏无核心战斗模块的短板，助力Steam发布版提升核心竞争力。
 
-## 1.5 模块新增说明
+## 1.5 架构原则：客户端表现 + 服务端结算（本次修订，D-03）
+
+本模块的落地方式已在架构层拍板为“**客户端表现 + 服务端结算**”，本文所有功能单元必须按此原则拆分职责，不得把逐帧战斗模拟放到服务端：
+
+| 职责        | 归属         | 说明                                                             |
+| --------- | ---------- | -------------------------------------------------------------- |
+| 战斗演算与表现   | 客户端        | 伤害计算、命中/闪避、状态、AI 行为、技能与特效、音效、镜头，全部在客户端实时完成，保证手感与帧率     |
+| 开战登记      | 服务端        | `BeginCombat` 校验本层参数确为本人下发、未重复开战，发放一次性 `combat_id`               |
+| 结算与发奖     | 服务端        | `SubmitCombatResult` 校验时长/伤害/布局摘要/道具冻结状态，产出 `settlement_id` 与奖励明细 |
+| 奖励落库      | 道具服务（8009） | 按 `settlement_id` 幂等发道具与货币，战斗模块不直写背包表                            |
+| 塔层推进      | 爬塔服务（8003） | `CompleteFloor(settlement_id)`，无凭据拒绝推进与发奖                         |
+| 反作弊       | 反作弊服务（8008） | 按结算数据做规则与统计检测，可疑结算进入待复核                                  |
+
+由此带来的两条硬约束：①客户端上报的任何战斗数据都只作为"输入"，服务端只接受可校验的部分；②客户端不得因服务端未实时在线而阻塞战斗表现，断线后以结算单补偿。
+
+服务归属与契约：
+
+| 项     | 内容                                                                                |
+| ----- | --------------------------------------------------------------------------------- |
+| 承载服务  | `CombatService`，注册在 `TowerClimb` 进程（端口 8003），不新增进程；后续可拆为 8010                        |
+| 契约文件  | `Server/Common/proto/combat.proto`（本次新增）                                          |
+| 对外入口  | 客户端只连网关（8000）WebSocket，`combat.begin` / `combat.submit` 由网关鉴权后转发                    |
+| 数据归属  | 战斗过程不落明细表，只落结算单（可存 MySQL 归档表或日志）；奖励与货币归道具服务                                    |
+
+
+
+## 1.6 模块新增说明
 
 结合《无尽之塔》Steam发布版概要设计文档要求，原有游戏框架中未设置独立的战斗核心模块，战斗相关功能零散分布于爬塔玩法中，存在“战斗机制模糊、交互不流畅、适配性差、缺乏Steam平台专属战斗体验、无法支撑多元化爬塔战斗需求”等问题。本次新增战斗模块，遵循“核心聚焦、适配Steam、联动协同、可扩展”的原则，整合原有零散战斗功能，补充全新战斗机制与Steam专属适配功能，打造独立的核心战斗模块，具体新增及整合方案如下：
 
@@ -174,7 +200,7 @@
 
 #### 3.2.2.1 核心逻辑
 
-基于角色基础数据，联动道具模块（装备），实时计算角色战斗属性，构建多元化技能体系，支持技能升级与解锁，实现角色战斗状态的实时管理与切换，适配Steam键盘、鼠标、手柄操作，确保角色操作流畅、策略性强，满足不同玩家的战斗习惯。
+基于角色基础数据，联动道具服务（装备），实时计算角色战斗属性，构建多元化技能体系，支持技能升级与解锁，实现角色战斗状态的实时管理与切换，适配Steam键盘、鼠标、手柄操作，确保角色操作流畅、策略性强，满足不同玩家的战斗习惯。
 
 #### 3.2.2.2 详细功能设计
 
@@ -362,4 +388,114 @@
 
 - 视觉适配：优化Steam大屏模式下的战斗界面，放大UI元素（技能图标、血量条、伤害数值），调整界面布局，避免大屏显示时UI过小、难以操作；
 - 操作适配：优先适配Steam手柄操作，优化大屏模式下的手柄按键响应逻辑，扩大按键响应范围，避免远距离操作时误触；简化大屏操作流程，将常用战斗操作（如技能释放、闪避、暂停）集中映射至手柄核心按键，减少操作步骤，适配大屏场景下玩家远距离操作的需求；支持大屏模式专属手柄配置保存，玩家可针对大屏场景自定义按键布局，切换至大屏模式时自动加载对应配置；新增大屏操作提示，在首次进入大屏模式时，显示简洁的操作指引（如手柄按键功能说明），指引玩家快速适应大屏操作；同时适配大屏模式下的键鼠操作，优化键鼠操作灵敏度，确保键鼠玩家在大屏场景下也能获得流畅的战斗操作体验，实现手柄与键鼠操作的无缝切换。
+
+## 3.3 服务端结算单元与 combat.proto 契约（本次新增，D-03）
+
+### 3.3.1 功能单元
+
+- 开战登记单元：客户端拿到 `GenerateFloor` 参数并完成布局生成后，调 `BeginCombat` 登记；服务端校验 `floor_seed + params_digest` 与本层下发一致、该玩家当前无未结算战斗，返回 `combat_id`（默认 30 分钟有效）。
+- 结果上报单元：战斗结束（胜利/失败/放弃/复活次数耗尽）后，客户端提交 `SubmitCombatResult`，携带时长、伤害、战败怪物、`layout_digest`、`client_digest`、复活次数、触发的共鸣。
+- 结算校验单元：服务端按 `Server/Config` 与塔层配置做区间校验——时长不低于该层理论最短时长的 80%、伤害不超过理论上限、`layout_digest` 与开战登记一致、消耗类道具已由道具服务冻结、`combat_id` 未结算。
+- 结算出单单元：校验通过后生成 `settlement_id`，按「首通/回溯」区分奖励（回溯无首通奖励），把奖励明细写入结算单，并调用道具服务发奖（幂等键 = `settlement_id`）。
+- 异常与复核单元：命中校验规则异常（4003/4004/4005）直接判失败并上报反作弊；`suspicious=true` 时奖励挂起待复核，24 小时内出结论，复核通过后补发。
+
+### 3.3.2 契约定义（`Server/Common/proto/combat.proto`）
+
+```proto
+syntax = "proto3";
+
+package CombatService;
+
+service CombatService {
+  rpc BeginCombat         (BeginCombatRequest)         returns (BeginCombatResponse);
+  rpc SubmitCombatResult  (SubmitCombatResultRequest)  returns (SubmitCombatResultResponse);
+  rpc GetCombatSettlement (GetCombatSettlementRequest) returns (GetCombatSettlementResponse);
+}
+
+message BeginCombatRequest {
+  uint64 steam_id = 1;              // 网关注入
+  uint32 floor_number = 2;
+  uint32 floor_seed = 3;
+  string params_digest = 4;
+  uint32 difficulty = 5;
+  repeated uint32 skill_ids = 6;
+  uint32 pcg_version = 7;
+}
+
+message BeginCombatResponse {
+  int32  error_code = 1;            // 0 成功；4001 参数不一致；4002 存在未结算战斗
+  string combat_id = 2;
+  uint64 expire_at = 3;
+  uint64 server_time = 4;
+}
+
+message SubmitCombatResultRequest {
+  uint64 steam_id = 1;
+  string combat_id = 2;
+  uint32 floor_number = 3;
+  uint32 floor_seed = 4;
+  bool   victory = 5;
+  bool   is_retry = 6;
+  uint32 duration_ms = 7;
+  uint64 damage_dealt = 8;
+  uint64 damage_taken = 9;
+  repeated uint32 defeated_monster_ids = 10;
+  string layout_digest = 11;
+  string client_digest = 12;
+  repeated uint32 resonance_ids = 13;
+  uint32 revive_count = 14;
+}
+
+message SubmitCombatResultResponse {
+  int32  error_code = 1;            // 4003 布局摘要不一致；4004 时长异常；4005 伤害异常；4006 道具未冻结；4009 待复核
+  string settlement_id = 2;
+  uint32 exp_reward = 3;
+  uint32 currency_reward = 4;
+  repeated ItemReward items = 5;
+  bool   floor_advanced = 6;
+  uint32 new_floor = 7;
+  bool   suspicious = 8;
+}
+
+message ItemReward {
+  uint32 item_id = 1;
+  uint32 count = 2;
+  bool   bound = 3;
+}
+
+message GetCombatSettlementRequest {
+  uint64 steam_id = 1;
+  string settlement_id = 2;
+}
+
+message GetCombatSettlementResponse {
+  int32 error_code = 1;
+  SubmitCombatResultResponse settlement = 2;
+  uint32 settle_state = 3;          // 0 已结算；1 待复核；2 已撤销
+}
+```
+
+### 3.3.3 时序（通关一次塔层）
+
+```
+客户端                                 网关(8000)        爬塔/战斗(8003)        道具(8009)     反作弊(8008)
+  |  tower.generateFloor  ------------->|  gRPC  ->  GenerateFloor  -------------------->|              |
+  |<-- floor_seed / monster_pool / ... -|<- 参数 -------------------------------------- |              |
+  |  本地 PCG 生成布局，计算 layout_digest
+  |  tower.reportLayout   ------------->|  ReportFloorLayout  -> 保存摘要(Redis 24h)     |              |
+  |  combat.begin         ------------->|  BeginCombat -> 校验参数、发 combat_id         |              |
+  |  本地战斗演算（伤害/AI/表现）
+  |  combat.submit        ------------->|  SubmitCombatResult -> 校验 -> 发奖 --------->| GrantItems   |
+  |<-- settlement_id / 奖励明细 ---------|<- 结算单 ------------------------------------ |              |
+  |  tower.completeFloor  ------------->|  CompleteFloor(settlement_id) -> 进度推进      |              |
+  |                                     |            ---- 异常结算摘要 ----------------------------->| 规则检测
+```
+
+### 3.3.4 落地要点
+
+- 战斗过程数据不上传逐帧日志，只上传结算所需字段，单次结算包体控制在 2KB 以内；
+- `combat_id` 与 `settlement_id` 均为服务端生成的不可猜测字符串（UUIDv4 + 签名），客户端无法伪造；
+- 断线重连：`GetCombatSettlement` 用于对账，客户端重连后先查结算单再决定是否重打，避免重复发奖；
+- 结算链路埋点：开战数、结算数、校验失败数、待复核数四个指标必须进监控，异常比例超 1% 触发告警；
+- 反作弊只读取结算摘要（不含玩家隐私字段），证据落库保留 30 天。
 
