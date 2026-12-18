@@ -14,8 +14,8 @@ SkillSystemServiceImpl::~SkillSystemServiceImpl()
 
 grpc::Status SkillSystemServiceImpl::GetPlayerSkills(
     grpc::ServerContext* context,
-    const ::GetPlayerSkillsRequest* request,
-    ::GetPlayerSkillsResponse* response)
+    const ::SkillSystemService::GetPlayerSkillsRequest* request,
+    ::SkillSystemService::GetPlayerSkillsResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -39,8 +39,8 @@ grpc::Status SkillSystemServiceImpl::GetPlayerSkills(
 
 grpc::Status SkillSystemServiceImpl::EquipSkill(
     grpc::ServerContext* context,
-    const ::EquipSkillRequest* request,
-    ::EquipSkillResponse* response)
+    const ::SkillSystemService::EquipSkillRequest* request,
+    ::SkillSystemService::EquipSkillResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t skill_id = request->skill_id();
@@ -62,8 +62,8 @@ grpc::Status SkillSystemServiceImpl::EquipSkill(
 
 grpc::Status SkillSystemServiceImpl::UpgradeSkill(
     grpc::ServerContext* context,
-    const ::UpgradeSkillRequest* request,
-    ::UpgradeSkillResponse* response)
+    const ::SkillSystemService::UpgradeSkillRequest* request,
+    ::SkillSystemService::UpgradeSkillResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t skill_id = request->skill_id();
@@ -78,8 +78,8 @@ grpc::Status SkillSystemServiceImpl::UpgradeSkill(
 
 grpc::Status SkillSystemServiceImpl::UpdateProficiency(
     grpc::ServerContext* context,
-    const ::UpdateProficiencyRequest* request,
-    ::UpdateProficiencyResponse* response)
+    const ::SkillSystemService::UpdateProficiencyRequest* request,
+    ::SkillSystemService::UpdateProficiencyResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t skill_id = request->skill_id();
@@ -108,8 +108,8 @@ grpc::Status SkillSystemServiceImpl::UpdateProficiency(
 
 grpc::Status SkillSystemServiceImpl::GetSkillInfo(
     grpc::ServerContext* context,
-    const ::GetSkillInfoRequest* request,
-    ::GetSkillInfoResponse* response)
+    const ::SkillSystemService::GetSkillInfoRequest* request,
+    ::SkillSystemService::GetSkillInfoResponse* response)
 {
     uint32_t skill_id = request->skill_id();
 

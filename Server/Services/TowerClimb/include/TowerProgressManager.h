@@ -2,6 +2,7 @@
 
 #include "TowerGenerator.h"
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 
 struct PlayerTowerProgress

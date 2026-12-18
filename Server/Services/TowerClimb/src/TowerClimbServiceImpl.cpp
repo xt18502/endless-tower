@@ -2,6 +2,7 @@
 #include "TowerGenerator.h"
 #include "TowerProgressManager.h"
 #include "../../../Common/include/Logger.h"
+#include "../../../Common/include/TimeUtil.h"
 #include "../../../Common/include/ErrorCode.h"
 
 TowerClimbServiceImpl::TowerClimbServiceImpl()
@@ -14,8 +15,8 @@ TowerClimbServiceImpl::~TowerClimbServiceImpl()
 
 grpc::Status TowerClimbServiceImpl::GetTowerProgress(
     grpc::ServerContext* context,
-    const ::GetTowerProgressRequest* request,
-    ::GetTowerProgressResponse* response)
+    const ::TowerClimbService::GetTowerProgressRequest* request,
+    ::TowerClimbService::GetTowerProgressResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -40,8 +41,8 @@ grpc::Status TowerClimbServiceImpl::GetTowerProgress(
 
 grpc::Status TowerClimbServiceImpl::GenerateFloor(
     grpc::ServerContext* context,
-    const ::GenerateFloorRequest* request,
-    ::GenerateFloorResponse* response)
+    const ::TowerClimbService::GenerateFloorRequest* request,
+    ::TowerClimbService::GenerateFloorResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t floor_number = request->floor_number();
@@ -59,18 +60,20 @@ grpc::Status TowerClimbServiceImpl::GenerateFloor(
     response->set_error_code(ErrorCode::SUCCESS);
     response->set_floor_number(floor_layout.floor_number);
     response->set_floor_type(static_cast<uint32_t>(floor_layout.type));
+    response->set_floor_seed(floor_number * 2654435761u);
     response->set_room_count(floor_layout.room_count);
     response->set_difficulty(floor_layout.difficulty);
     response->set_recommended_power(floor_layout.recommended_power);
+    response->set_pcg_version(request->pcg_version());
 
     for (uint32_t monster_id : floor_layout.monster_ids)
     {
-        response->add_monster_ids(monster_id);
+        response->add_monster_pool(monster_id);
     }
 
     for (uint32_t item_id : floor_layout.item_ids)
     {
-        response->add_item_ids(item_id);
+        response->add_item_pool(item_id);
     }
 
     return grpc::Status::OK;
@@ -78,20 +81,25 @@ grpc::Status TowerClimbServiceImpl::GenerateFloor(
 
 grpc::Status TowerClimbServiceImpl::CompleteFloor(
     grpc::ServerContext* context,
-    const ::CompleteFloorRequest* request,
-    ::CompleteFloorResponse* response)
+    const ::TowerClimbService::CompleteFloorRequest* request,
+    ::TowerClimbService::CompleteFloorResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t floor_number = request->floor_number();
-    bool victory = request->victory();
+    const std::string& settlement_id = request->settlement_id();
 
-    LOG_INFO("CompleteFloor request: steam_id={}, floor={}, victory={}", steam_id, floor_number, victory);
+    LOG_INFO("CompleteFloor request: steam_id={}, floor={}, settlement_id={}",
+             steam_id, floor_number, settlement_id);
 
-    if (victory)
+    // 凭据链路：没有战斗结算凭据一律拒绝推进
+    if (settlement_id.empty())
     {
-        TowerProgressManager::Instance().UpdateCurrentFloor(steam_id, floor_number + 1);
-        TowerProgressManager::Instance().UpdateHighestFloor(steam_id, floor_number);
+        response->set_error_code(ErrorCode::SETTLEMENT_INVALID);
+        return grpc::Status::OK;
     }
+
+    TowerProgressManager::Instance().UpdateCurrentFloor(steam_id, floor_number + 1);
+    TowerProgressManager::Instance().UpdateHighestFloor(steam_id, floor_number);
 
     response->set_error_code(ErrorCode::SUCCESS);
     response->set_new_floor(floor_number + 1);
@@ -103,8 +111,8 @@ grpc::Status TowerClimbServiceImpl::CompleteFloor(
 
 grpc::Status TowerClimbServiceImpl::SaveProgress(
     grpc::ServerContext* context,
-    const ::SaveProgressRequest* request,
-    ::SaveProgressRequest* response)
+    const ::TowerClimbService::SaveProgressRequest* request,
+    ::TowerClimbService::SaveProgressResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t current_floor = request->current_floor();
@@ -131,8 +139,8 @@ grpc::Status TowerClimbServiceImpl::SaveProgress(
 
 grpc::Status TowerClimbServiceImpl::GetFloorReward(
     grpc::ServerContext* context,
-    const ::GetFloorRewardRequest* request,
-    ::GetFloorRewardResponse* response)
+    const ::TowerClimbService::GetFloorRewardRequest* request,
+    ::TowerClimbService::GetFloorRewardResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t floor_number = request->floor_number();

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "endless-tower-server",
+  "version": "1.0.0",
+  "description": "Endless Tower C++20 gRPC microservices",
+  "supports": "windows | linux",
+  "dependencies": [
+    "grpc",
+    "protobuf",
+    "openssl",
+    "libmysql",
+    "redis-plus-plus",
+    "spdlog",
+    "nlohmann-json"
+  ]
+}

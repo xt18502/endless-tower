@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -37,4 +38,5 @@ private:
     SteamManager& operator=(const SteamManager&) = delete;
 
     std::unordered_map<std::string, std::shared_ptr<AchievementInfo>> achievement_definitions_;
+    void LoadAchievementDefinitions();
 };

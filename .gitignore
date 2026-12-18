@@ -22,3 +22,8 @@ $RECYCLE.BIN/
 
 # Windows shortcuts
 *.lnk
+
+# Server build artifacts
+Server/build/
+Server/out/
+Server/logs/

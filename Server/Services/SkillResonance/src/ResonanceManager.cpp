@@ -1,5 +1,6 @@
 #include "ResonanceManager.h"
 #include "../../../Common/include/Logger.h"
+#include "../../../Common/include/TimeUtil.h"
 #include "../../../Common/include/DatabasePool.h"
 #include <algorithm>
 
