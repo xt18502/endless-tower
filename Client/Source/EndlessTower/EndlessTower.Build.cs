@@ -70,7 +70,9 @@ public class EndlessTower : ModuleRules
                 throw new BuildException("[EndlessTower] protobuf 开关已打开，但 Private/ProtoGen 下没有生成的 pb 代码，请先运行 Client/Scripts/generate_proto.ps1");
             }
 
-            PublicIncludePaths.Add(ProtobufInclude);
+            // 走 MSVC 的 /external:I：protobuf 33.x 自带头（micro_string.h 的 C4458、
+            // utf8_validity.h 的 C4800 等）在 UE 的警告等级下会被当错误，外部头可整体压掉
+            PublicSystemIncludePaths.Add(ProtobufInclude);
 
             // protobuf 4+/33.x 把依赖拆到了 absl_* 等静态库，只链 libprotobuf.lib 会报未解析外部符号；
             // 这里链接 lib/win64 下全部 .lib，其中 libprotobuf.lib 放最前。

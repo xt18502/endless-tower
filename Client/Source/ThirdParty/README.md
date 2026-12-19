@@ -13,6 +13,14 @@
 | `grpc/` | 可选：gRPC C++ 库（客户端不直连业务服务，当前不需要） | 否 | 否 |
 | `<Vendor>/` | 其他需静态链接的库，按 `include/`、`lib/win64/` 布局 | 二进制不入库 | 由 Build.cs 条件链接 |
 
+## 与 UE 5.9 的编译兼容（protobuf 33.x）
+
+- protobuf 的 include 走 `PublicSystemIncludePaths`（MSVC `/external:I`），`micro_string.h` 的 C4458、
+  `utf8_validity.h` 的 C4800 不会升级为错误；
+- 业务代码统一包含 `Private/ProtoGenSupport/EndlessTowerProto.h`（内部 `push_macro("verify")` → `#undef` →
+  包含 pb 头 → `pop_macro`），不要直接 `#include "ProtoGen/*.pb.h"`；
+- `generate_proto.ps1` 会给每个 `.pb.h/.pb.cc` 自动加上同样的 verify 包裹（UBT 会强制包含 PCH）。
+
 ## 编译开关：`bEnableProtobuf`
 
 `Client/Source/EndlessTower/EndlessTower.Build.cs` 顶部的 `bool bEnableProtobuf = false;` 控制 protobuf 依赖：
