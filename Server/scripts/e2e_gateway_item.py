@@ -14,7 +14,8 @@
  10. 领奖 ClaimReward 以 claim_id 幂等，重复领取返回同一 delivery_ref；
  11. 角色成长纵切：首次查询自动建档、查询→升级（满级 495 点）→加点→重置，重复请求只生效一次；
  12. 技能系统纵切：列表→装备/卸下→升级→熟练度，重复升级只生效一次；
- 13. 爬塔纵切：进度→生成参数→上报布局→结算（重复结算只发一次奖励）→断点续爬→赛季重置。
+ 13. 爬塔纵切：进度→生成参数→上报布局→结算（重复结算只发一次奖励）→断点续爬→赛季重置；
+ 14. 共鸣纵切：列表→解锁（幂等）→装备（3 组上限/重复幂等）→基础/进阶/终极匹配→图鉴。
 
 依赖：MySQL 与 Redis 已启动，且 schema.sql 已导入；需要 mysql / redis-cli 命令。
 凭据可用环境变量覆盖：
@@ -367,6 +368,90 @@ def parse_complete_floor(data):
         "exp_gained": first_uint(fields, 3),
         "items_gained_count": first_uint(fields, 4),
     }
+
+
+def first_float(fields, field):
+    if field not in fields or len(fields[field][0]) != 4:
+        return 0.0
+    return struct.unpack("<f", fields[field][0])[0]
+
+
+def build_resonance_profile_request(steam_id, tags=None, skill_level=0):
+    payload = pb_uint(1, steam_id)
+    for tag in tags or []:
+        payload += pb_str(2, tag)
+    if skill_level:
+        payload += pb_uint(3, skill_level)
+    return payload
+
+
+def parse_check_resonance(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "resonance_type": first_uint(fields, 2),
+        "bonus_effect": first_float(fields, 3),
+    }
+
+
+def parse_resonance_bonus(data):
+    fields = pb_parse(data)
+    return {"error_code": first_uint(fields, 1), "total_bonus": first_float(fields, 2)}
+
+
+def build_unlock_resonance_request(steam_id, resonance_id, idempotency_key=""):
+    payload = pb_uint(1, steam_id) + pb_uint(2, resonance_id)
+    if idempotency_key:
+        payload += pb_str(3, idempotency_key)
+    return payload
+
+
+def parse_unlock_resonance(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "resonance_id": first_uint(fields, 2),
+        "unlocked": first_uint(fields, 3) == 1,
+        "reset_state": first_uint(fields, 4),
+    }
+
+
+def build_equip_resonance_request(steam_id, resonance_id, slot_index, priority, equip=True):
+    return (pb_uint(1, steam_id) + pb_uint(2, resonance_id) + pb_uint(3, slot_index)
+            + pb_uint(4, priority) + pb_uint(5, 1 if equip else 0))
+
+
+def parse_equip_resonance(data):
+    fields = pb_parse(data)
+    return {"error_code": first_uint(fields, 1), "equipped_count": first_uint(fields, 2)}
+
+
+def parse_resonance_list(data):
+    fields = pb_parse(data)
+    entries = []
+    for entry in fields.get(2, []):
+        info = pb_parse(entry)
+        entries.append({
+            "resonance_id": first_uint(info, 1),
+            "resonance_type": first_uint(info, 2),
+            "unlocked": first_uint(info, 3) == 1,
+        })
+    return {"error_code": first_uint(fields, 1), "resonances": entries}
+
+
+def parse_resonance_codex(data):
+    fields = pb_parse(data)
+    entries = []
+    for entry in fields.get(2, []):
+        info = pb_parse(entry)
+        entries.append({
+            "codex_id": first_uint(info, 1),
+            "resonance_level": first_uint(info, 2),
+            "unlocked": first_uint(info, 3) == 1,
+            "tags": text_list(info, 4),
+            "season_id": first_uint(info, 5),
+        })
+    return {"error_code": first_uint(fields, 1), "entries": entries}
 
 
 def build_season_request(steam_id, season_id):
@@ -1397,6 +1482,134 @@ def main():
             redis_delete("season:state:*")
             redis_delete("season:current_id")
             tower_client.close()
+
+            print("== 19. 技能共鸣纵切：列表→解锁→装备→基础/进阶/终极→槽位上限→幂等 ==")
+            resonance_steam = args.steam_id + 6
+            resonance_client = WebSocketClient(host, port)
+            json.loads(resonance_client.recv_text())
+            resonance_client.send_text(json.dumps({"type": "auth", "ticket": "mock:{}".format(
+                resonance_steam)}))
+            resonance_auth = json.loads(resonance_client.recv_text())
+            checker.check(resonance_auth.get("type") == "auth_ok",
+                          "共鸣用例角色 {} 登录成功".format(resonance_steam), resonance_auth)
+
+            res_now = int(time.time())
+            mysql_exec("DELETE FROM player_resonance WHERE steam_id={}".format(resonance_steam))
+            mysql_exec("DELETE FROM resonance_codex WHERE steam_id={}".format(resonance_steam))
+            mysql_exec("DELETE FROM player_skills WHERE steam_id={}".format(resonance_steam))
+            mysql_exec("DELETE FROM player_proficiency WHERE steam_id={}".format(resonance_steam))
+            mysql_exec(
+                "INSERT INTO player_skills (steam_id, skill_id, level, proficiency, is_equipped,"
+                " slot_index, unlock_time) VALUES"
+                " ({0},1,1,0,1,0,{1}), ({0},2,1,0,0,0,{1}), ({0},3,1,0,0,0,{1}),"
+                " ({0},4,1,0,0,0,{1})".format(resonance_steam, res_now))
+            redis_delete("resonance:*{}*".format(resonance_steam))
+
+            def resonance_call(method, payload):
+                return call(resonance_client, "SkillResonanceService", method, payload)
+
+            def check_resonance_type():
+                return parse_check_resonance(
+                    resonance_call("CheckResonance",
+                                   build_resonance_profile_request(resonance_steam))["payload"])
+
+            listing = parse_resonance_list(
+                resonance_call("GetResonanceList",
+                               build_resonance_profile_request(resonance_steam))["payload"])
+            checker.check(listing["error_code"] == 0 and len(listing["resonances"]) == 4,
+                          "共鸣列表返回 4 个配置条目", listing)
+            checker.check(all(not entry["unlocked"] for entry in listing["resonances"]),
+                          "初始状态全部未解锁", listing["resonances"])
+
+            basic = check_resonance_type()
+            checker.check(basic["error_code"] == 0 and basic["resonance_type"] == 1,
+                          "单技能（双标签）触发基础共鸣", basic)
+
+            early_ultimate = parse_unlock_resonance(
+                resonance_call("UnlockResonance",
+                               build_unlock_resonance_request(resonance_steam, 201))["payload"])
+            checker.check(early_ultimate["error_code"] == 4115,
+                          "条件不满足时解锁终极共鸣被拒(4115)", early_ultimate)
+
+            for skill_id, slot in ((2, 1), (3, 2)):
+                equ = parse_error_code(
+                    call(resonance_client, "SkillSystemService", "EquipSkill",
+                         build_equip_skill_request(resonance_steam, skill_id, slot, True))["payload"])
+                checker.check(equ == 0, "装备技能 {} 用于共鸣".format(skill_id), equ)
+
+            advanced = check_resonance_type()
+            checker.check(advanced["resonance_type"] == 2,
+                          "三技能组合触发进阶共鸣", advanced)
+
+            unlock_advanced = parse_unlock_resonance(
+                resonance_call("UnlockResonance",
+                               build_unlock_resonance_request(resonance_steam, 101,
+                                                              "e2e-res-101-{}".format(run_tag)))["payload"])
+            checker.check(unlock_advanced["error_code"] == 0 and unlock_advanced["unlocked"],
+                          "解锁进阶共鸣", unlock_advanced)
+            replay_unlock = parse_unlock_resonance(
+                resonance_call("UnlockResonance",
+                               build_unlock_resonance_request(resonance_steam, 101,
+                                                              "e2e-res-101-{}".format(run_tag)))["payload"])
+            checker.check(replay_unlock["error_code"] == 0 and replay_unlock["reset_state"] == 1,
+                          "重复解锁按幂等键返回 reset_state=1", replay_unlock)
+
+            equ4 = parse_error_code(
+                call(resonance_client, "SkillSystemService", "EquipSkill",
+                     build_equip_skill_request(resonance_steam, 4, 3, True))["payload"])
+            checker.check(equ4 == 0, "装备第四技能凑齐终极标签", equ4)
+
+            ultimate = check_resonance_type()
+            checker.check(ultimate["resonance_type"] == 3,
+                          "三标签一致触发终极共鸣", ultimate)
+
+            for resonance_id in (1, 2, 201):
+                unlocked = parse_unlock_resonance(
+                    resonance_call("UnlockResonance",
+                                   build_unlock_resonance_request(resonance_steam, resonance_id))["payload"])
+                checker.check(unlocked["error_code"] == 0,
+                              "解锁共鸣 {}".format(resonance_id), unlocked)
+
+            for resonance_id, slot, priority in ((101, 0, 1), (201, 1, 2), (1, 2, 3)):
+                equipped = parse_equip_resonance(
+                    resonance_call("EquipResonance",
+                                   build_equip_resonance_request(resonance_steam, resonance_id, slot,
+                                                                 priority))["payload"])
+                checker.check(equipped["error_code"] == 0,
+                              "装备共鸣 {} 到槽位 {}".format(resonance_id, slot), equipped)
+
+            overflow = parse_equip_resonance(
+                resonance_call("EquipResonance",
+                               build_equip_resonance_request(resonance_steam, 2, 3, 4))["payload"])
+            checker.check(overflow["error_code"] == 4117,
+                          "第 4 组共鸣被拒绝(4117)", overflow)
+
+            replay_equip = parse_equip_resonance(
+                resonance_call("EquipResonance",
+                               build_equip_resonance_request(resonance_steam, 101, 0, 1))["payload"])
+            checker.check(replay_equip["error_code"] == 0 and replay_equip["equipped_count"] == 3,
+                          "重复装备幂等，槽位仍为 3 组", replay_equip)
+
+            bonus = parse_resonance_bonus(
+                resonance_call("GetResonanceBonus",
+                               build_resonance_profile_request(resonance_steam))["payload"])
+            checker.check(bonus["error_code"] == 0 and abs(bonus["total_bonus"] - 0.86) < 0.001,
+                          "常驻增益=0.10+0.25+0.50+等级加成(0.01)", bonus)
+            checker.check(redis_get("resonance:buff:{}".format(resonance_steam)) != "",
+                          "常驻增益已落 Redis（属性表接入前作为接口）")
+
+            codex = parse_resonance_codex(
+                resonance_call("GetResonanceCodex",
+                               build_resonance_profile_request(resonance_steam))["payload"])
+            codex_ids = {entry["codex_id"] for entry in codex["entries"]}
+            checker.check(codex["error_code"] == 0 and {1, 2, 101, 201}.issubset(codex_ids),
+                          "图鉴登记全部已解锁共鸣", sorted(codex_ids))
+            checker.check(all(entry["unlocked"] and entry["tags"] for entry in codex["entries"]),
+                          "图鉴条目带标签快照且未锁定", codex["entries"])
+            checker.check(all(entry["season_id"] == 1 for entry in codex["entries"]),
+                          "图鉴记录解锁赛季", codex["entries"])
+
+            resonance_client.close()
 
         client.close()
     finally:

@@ -66,6 +66,20 @@ void SkillManager::LoadSkillData()
     skill3->effect_growth = 0.5f;
     skill3->proficiency_limit = 10;
     skills_[3] = skill3;
+
+    auto skill4 = std::make_shared<SkillData>();
+    skill4->skill_id = 4;
+    skill4->skill_name = "Storm Call";
+    skill4->type = SkillType::Active;
+    skill4->rarity = SkillRarity::Epic;
+    skill4->function_tag = "damage";
+    skill4->damage_tag = "magic";
+    skill4->base_level = 1;
+    skill4->max_level = 10;
+    skill4->base_effect = 180.0f;
+    skill4->effect_growth = 12.0f;
+    skill4->proficiency_limit = 10;
+    skills_[4] = skill4;
 }
 
 std::shared_ptr<SkillData> SkillManager::GetSkillData(uint32_t skill_id)

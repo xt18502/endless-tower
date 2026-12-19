@@ -141,13 +141,40 @@
     "gold_per_floor": 50,
     "exp_per_floor": 100
   },
-  "skill_system": {    "season_skill_ids": [5001],
+  "skill_system": {
+    "season_skill_ids": [5001],
     "upgrade_idempotency_ttl_seconds": 604800,
     "skill_tags": {
+      "1": ["damage", "physical"],
+      "2": ["fire", "aoe"],
+      "3": ["swift", "control"],
+      "4": ["lightning", "ice", "shadow"],
       "1001": ["fire", "aoe"],
       "1002": ["ice", "control"],
       "5001": ["season", "frost"]
     }
+  },
+  "resonance": {
+    "max_slots": 3,
+    "skill_level_bonus_per_level": 0.01,
+    "proficiency_bonus_per_level": 0.005,
+    "entries": [
+      { "id": 1, "type": "basic", "tags": ["damage", "physical"], "bonus": 0.10 },
+      { "id": 2, "type": "basic", "tags": ["fire", "aoe"], "bonus": 0.10 },
+      {
+        "id": 101,
+        "type": "advanced",
+        "skill_ids": [1, 2, 3],
+        "tags": ["damage", "fire", "swift"],
+        "bonus": 0.25
+      },
+      {
+        "id": 201,
+        "type": "ultimate",
+        "tags": ["lightning", "ice", "shadow"],
+        "bonus": 0.50
+      }
+    ]
   },
   "character_growth": {
     "cache_ttl_seconds": 7200,

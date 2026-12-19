@@ -34,4 +34,19 @@ public:
         grpc::ServerContext* context,
         const ::SkillResonanceService::ResetSeasonCodexRequest* request,
         ::SkillResonanceService::ResetSeasonCodexResponse* response) override;
+
+    grpc::Status UnlockResonance(
+        grpc::ServerContext* context,
+        const ::SkillResonanceService::UnlockResonanceRequest* request,
+        ::SkillResonanceService::UnlockResonanceResponse* response) override;
+
+    grpc::Status EquipResonance(
+        grpc::ServerContext* context,
+        const ::SkillResonanceService::EquipResonanceRequest* request,
+        ::SkillResonanceService::EquipResonanceResponse* response) override;
+
+    grpc::Status GetResonanceCodex(
+        grpc::ServerContext* context,
+        const ::SkillResonanceService::GetResonanceCodexRequest* request,
+        ::SkillResonanceService::GetResonanceCodexResponse* response) override;
 };
