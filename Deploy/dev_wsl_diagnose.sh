@@ -49,6 +49,39 @@ first_existing() {
     printf '未找到'
 }
 
+available_mem_mb() {
+    if [ -r /proc/meminfo ]; then
+        local kb
+        kb="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+        if [ -n "${kb}" ]; then
+            echo $((kb / 1024))
+            return
+        fi
+    fi
+    echo 0
+}
+
+# 与 dev_wsl_build.sh 一致的并发策略：min(nproc, 可用内存GB/2)
+resolve_jobs() {
+    if [ -n "${JOBS:-}" ]; then
+        case "${JOBS}" in
+            '' | *[!0-9]*) ;;
+            *) echo "${JOBS}"; return ;;
+        esac
+    fi
+    local cpus mem_mb mem_gb mem_jobs
+    cpus="$(nproc)"
+    mem_mb="$(available_mem_mb)"
+    if [ "${mem_mb}" -le 0 ]; then
+        echo "${cpus}"
+        return
+    fi
+    mem_gb=$((mem_mb / 1024))
+    mem_jobs=$((mem_gb / 2))
+    [ "${mem_jobs}" -lt 1 ] && mem_jobs=1
+    if [ "${mem_jobs}" -lt "${cpus}" ]; then echo "${mem_jobs}"; else echo "${cpus}"; fi
+}
+
 FAILED=()
 record_fail() { FAILED+=("$1"); }
 
@@ -67,6 +100,7 @@ item "内核" "$(uname -srm)"
 item "架构" "$(uname -m)"
 item "WSL" "$([ -n "${WSL_DISTRO_NAME:-}" ] && echo "${WSL_DISTRO_NAME}" || echo '否/未在 WSL 内')"
 item "CPU" "$(nproc) 核"
+item "可用内存" "$(available_mem_mb) MB（构建并发默认按 2GB/任务估算）"
 
 section "工具链"
 item "g++" "$(have g++ && version_of g++ --version || echo '缺失：apt install build-essential')"
@@ -99,20 +133,53 @@ fi
 section "MySQL 客户端"
 if have mariadb_config; then
     item "mariadb_config" "$(version_of mariadb_config --version)"
+    item "mariadb_config --include" "$(mariadb_config --include 2>/dev/null || echo '不可用')"
 elif have mysql_config; then
     item "mysql_config" "$(version_of mysql_config --version)"
+    item "mysql_config --include" "$(mysql_config --include 2>/dev/null || echo '不可用')"
 else
     item "mysql_config" "缺失：apt install libmariadb-dev"
 fi
 item "mysql.h" "$(first_existing /usr/include/mysql/mysql.h /usr/include/mariadb/mysql.h)"
 item "libmariadb" "$(first_existing /usr/lib/x86_64-linux-gnu/libmariadb.so /usr/local/lib/libmariadb.so)"
+if [ -f "${SERVER_DIR}/out/build/linux-system/CMakeCache.txt" ]; then
+    item "CMake 选中的头" "$(sed -n 's/^MYSQL_INCLUDE_DIR:PATH=//p' "${SERVER_DIR}/out/build/linux-system/CMakeCache.txt" | head -1)"
+    item "CMake 选中的库" "$(sed -n 's/^MYSQL_CLIENT_LIBRARY:FILEPATH=//p' "${SERVER_DIR}/out/build/linux-system/CMakeCache.txt" | head -1)"
+fi
 
 section "Redis / redis-plus-plus"
 item "redis-server" "$(have redis-server && version_of redis-server --version || echo '缺失：apt install redis-server')"
 item "redis-cli" "$(have redis-cli && version_of redis-cli --version || echo '缺失：apt install redis-tools')"
 REDISPP_HEADER="$(first_existing /usr/include/sw/redis++/redis++.h /usr/local/include/sw/redis++/redis++.h)"
 item "redis++.h" "${REDISPP_HEADER}"
-item "libredis++" "$(first_existing /usr/lib/x86_64-linux-gnu/libredis++.so /usr/local/lib/libredis++.so)"
+REDISPP_LIB="$(first_existing /usr/lib/x86_64-linux-gnu/libredis++.so /usr/local/lib/libredis++.so)"
+item "libredis++" "${REDISPP_LIB}"
+if [ -e "${REDISPP_LIB}" ]; then
+    item "SONAME" "$(readelf -d "${REDISPP_LIB}" 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p' | head -1)"
+    # ABI 探针：redis++ 若用 _GLIBCXX_USE_CXX11_ABI=0 构建，会缺这些符号
+    if nm -D --defined-only "${REDISPP_LIB}" 2>/dev/null | grep -q "_ZN3sw5redis"; then
+        item "C++ ABI" "含 sw::redis 符号（与 GCC 5+ 默认 ABI 匹配）"
+    else
+        item "C++ ABI" "警告：未找到 sw::redis 导出符号，可能是静态库或 ABI 不匹配，建议重跑 dev_wsl_setup.sh"
+    fi
+fi
+
+section "旧构建目录"
+if [ -f "${BUILD_DIR}/CMakeCache.txt" ]; then
+    CACHED_SOURCE="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
+    CACHED_COMPILER="$(sed -n 's/^CMAKE_CXX_COMPILER:FILEPATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
+    item "缓存源码目录" "${CACHED_SOURCE:-未知}"
+    item "缓存编译器" "${CACHED_COMPILER:-未知}"
+    if [ -n "${CACHED_SOURCE}" ] && [ "${CACHED_SOURCE}" != "${SERVER_DIR}" ]; then
+        item "状态" "缓存属于旧路径，建议 --fresh"
+    elif [ -n "${CACHED_COMPILER}" ] && [ ! -x "${CACHED_COMPILER}" ]; then
+        item "状态" "缓存编译器已不存在，建议 --fresh"
+    else
+        item "状态" "与当前仓库/编译器一致"
+    fi
+else
+    item "状态" "无缓存（首次构建）"
+fi
 
 section "配置"
 item "仓库" "${REPO_ROOT}"
@@ -143,15 +210,46 @@ else
 fi
 
 if [ "${DO_BUILD}" -eq 1 ] && [ ${#FAILED[@]} -eq 0 ]; then
-    section "复现：cmake --build --preset linux-system"
-    (cd "${SERVER_DIR}" && cmake --build --preset linux-system -j"$(nproc)") > "${BUILD_LOG}" 2>&1
+    JOBS_RESOLVED="$(resolve_jobs)"
+    section "复现：cmake --build --preset linux-system（并发 ${JOBS_RESOLVED}）"
+    (cd "${SERVER_DIR}" && cmake --build --preset linux-system -j"${JOBS_RESOLVED}") > "${BUILD_LOG}" 2>&1
     RC=$?
     if [ "${RC}" -ne 0 ]; then
         echo "  build 失败（exit ${RC}），失败命令："
-        echo "    cd ${SERVER_DIR} && cmake --build --preset linux-system -j\$(nproc)"
+        echo "    cd ${SERVER_DIR} && cmake --build --preset linux-system -j${JOBS_RESOLVED}"
         echo "  日志：${BUILD_LOG}"
-        echo "  ---- 首个错误 ----"
-        grep -nE "error:|Error" "${BUILD_LOG}" | head -15 || tail -30 "${BUILD_LOG}"
+
+        echo "  ---- 首个编译错误 ----"
+        FIRST_ERROR="$(grep -nE "error:|fatal error:|undefined reference" "${BUILD_LOG}" | head -5)"
+        if [ -n "${FIRST_ERROR}" ]; then
+            echo "${FIRST_ERROR}"
+        else
+            tail -20 "${BUILD_LOG}"
+        fi
+
+        echo "  ---- 内存与 OOM 迹象 ----"
+        if have free; then
+            free -h | sed 's/^/    /'
+        else
+            echo "    $(grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null | tr '\n' ' ')"
+        fi
+        if grep -qiE "Killed signal|internal compiler error: Killed|cc1plus.*Killed|out of memory" "${BUILD_LOG}"; then
+            echo "    发现被杀/OOM 迹象：编译器进程被系统终止，请降低 JOBS（例如 JOBS=4）后重试"
+        fi
+        if [ "${RC}" -eq 137 ] || [ "${RC}" -eq 143 ]; then
+            echo "    退出码 ${RC} 通常是 SIGKILL/SIGTERM（多为 OOM Killer）"
+        fi
+        OOM_LINES="$(dmesg 2>/dev/null | grep -iE 'killed process|out of memory' | tail -5)"
+        if [ -z "${OOM_LINES}" ] && have sudo; then
+            OOM_LINES="$(sudo -n dmesg 2>/dev/null | grep -iE 'killed process|out of memory' | tail -5)"
+        fi
+        if [ -n "${OOM_LINES}" ]; then
+            echo "    dmesg:"
+            echo "${OOM_LINES}" | sed 's/^/      /'
+        else
+            echo "    dmesg 无 OOM 记录（或无权读取；WSL 可执行 dmesg | grep -i killed）"
+        fi
+
         record_fail "build"
     else
         echo "  build 通过，产物：${BUILD_DIR}/bin"
