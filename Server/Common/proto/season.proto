@@ -10,6 +10,8 @@ service SeasonService {
     rpc GetCurrentSeason (GetCurrentSeasonRequest) returns (GetCurrentSeasonResponse);
     rpc GetSeasonTasks (GetSeasonTasksRequest) returns (GetSeasonTasksResponse);
     rpc CompleteTask (CompleteTaskRequest) returns (CompleteTaskResponse);
+    // 任务进度更新：爬塔/日常等来源调用，达到 target 自动完成、发积分并生成领奖单
+    rpc UpdateTaskProgress (UpdateTaskProgressRequest) returns (UpdateTaskProgressResponse);
     rpc GetLeaderboard (GetLeaderboardRequest) returns (GetLeaderboardResponse);
     rpc AddSeasonPoints (AddSeasonPointsRequest) returns (AddSeasonPointsResponse);
     rpc GetSeasonSnapshot (GetSeasonSnapshotRequest) returns (GetSeasonSnapshotResponse);
@@ -23,6 +25,7 @@ service SeasonService {
 }
 
 message GetCurrentSeasonRequest {
+    uint64 steam_id = 1;          // 可选：带玩家身份时返回该玩家的积分/段位
 }
 
 message GetCurrentSeasonResponse {
@@ -33,6 +36,12 @@ message GetCurrentSeasonResponse {
     uint64 end_time = 5;
     bool is_active = 6;
     uint32 season_state = 7;      // 0 未开启；1 运行中；2 已结束；3 结算中；4 已重置
+    uint32 remaining_seconds = 8; // 剩余时间（秒），无结束时间时为 0
+    uint32 current_points = 9;    // 当期赛季积分（未带 steam_id 时为 0）
+    uint32 daily_points = 10;
+    uint32 weekly_points = 11;
+    uint32 rank_no = 12;
+    uint32 tier = 13;             // 段位下标，按 season.tier_thresholds 划分
 }
 
 message GetSeasonTasksRequest {
@@ -64,11 +73,28 @@ message CompleteTaskResponse {
 }
 
 message GetLeaderboardRequest {
+    uint32 leaderboard_type = 1;  // 0/1 赛季积分榜；2 爬塔榜
+    uint32 limit = 2;             // 默认 100，最大 500
 }
 
 message GetLeaderboardResponse {
     int32 error_code = 1;
     repeated LeaderboardEntry entries = 2;
+}
+
+message UpdateTaskProgressRequest {
+    uint64 steam_id = 1;
+    uint32 season_id = 2;
+    uint32 task_id = 3;
+    int32 progress_delta = 4;     // 增量进度，达到 target 自动完成并发奖
+}
+
+message UpdateTaskProgressResponse {
+    int32 error_code = 1;         // 0 成功；0 之外见 CommonDef
+    uint32 task_id = 2;
+    uint32 progress = 3;
+    bool completed = 4;
+    uint32 points_awarded = 5;
 }
 
 message LeaderboardEntry {

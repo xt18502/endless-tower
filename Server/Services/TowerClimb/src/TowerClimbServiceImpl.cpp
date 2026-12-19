@@ -14,6 +14,7 @@
 
 #include "character_growth.grpc.pb.h"
 #include "item.grpc.pb.h"
+#include "season.grpc.pb.h"
 
 #include <nlohmann/json.hpp>
 
@@ -34,6 +35,54 @@ namespace
     std::string ParamsKey(uint64_t steam_id, uint32_t floor_number)
     {
         return "tower:params:" + std::to_string(steam_id) + ":" + std::to_string(floor_number);
+    }
+
+    // 爬塔结算后上报赛季侧：爬塔榜（ZSet，分数=全时段最高层）+ 赛季积分（内部 RPC）
+    void ReportSeasonProgress(uint64_t steam_id, uint32_t highest_floor, const std::string& settlement_id,
+                              bool is_retry)
+    {
+        const uint32_t season_id =
+            ConfigManager::Instance().GetUint32("season", "current_season_id", 1);
+
+        if (RedisPool::Instance().IsInitialized())
+        {
+            RedisPool::Instance().ZAdd("leaderboard:tower:" + std::to_string(season_id),
+                                       static_cast<double>(highest_floor), std::to_string(steam_id));
+        }
+
+        // 回溯挑战不产生赛季积分，避免刷分
+        if (is_retry) return;
+
+        const uint32_t points = ConfigManager::Instance().GetUint32("tower", "points_per_floor", 0);
+        if (points == 0) return;
+
+        auto client = ServiceClient::Instance().GetClient("SeasonService");
+        if (!client)
+        {
+            LOG_WARN("SeasonService 通道不可用，跳过爬塔赛季积分: steam_id={}", steam_id);
+            return;
+        }
+
+        grpc::ClientContext context;
+        SteamIdentity::ApplyInternalMetadata(context, steam_id);
+        context.set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(1000));
+
+        ::SeasonService::AddSeasonPointsRequest request;
+        ::SeasonService::AddSeasonPointsResponse response;
+        request.set_steam_id(steam_id);
+        request.set_season_id(season_id);
+        request.set_change_amount(static_cast<int32_t>(points));
+        request.set_source_type("tower");
+        request.set_source_ref("settle:" + settlement_id);
+
+        const grpc::Status status =
+            ::SeasonService::SeasonService::NewStub(client->GetChannel())
+                ->AddSeasonPoints(&context, request, &response);
+        if (!status.ok() || response.error_code() != ErrorCode::SUCCESS)
+        {
+            LOG_WARN("爬塔赛季积分上报失败: steam_id={} grpc={} code={}", steam_id,
+                     static_cast<int>(status.error_code()), response.error_code());
+        }
     }
 
     std::string SettlementKey(uint64_t steam_id, const std::string& settlement_id)
@@ -476,6 +525,9 @@ grpc::Status TowerClimbServiceImpl::CompleteFloor(
 
     // 断点续爬以层+房间为粒度：结算后指向下一层的 0 号房间
     TowerProgressManager::Instance().SaveCheckpoint(steam_id, progress->current_floor, 0);
+
+    // 赛季积分 + 爬塔榜（失败只告警，不影响结算结果）
+    ReportSeasonProgress(steam_id, progress->highest_floor, settlement_id, request->is_retry());
 
     // 一次性凭据用掉即失效；幂等回放走 settlement key，不依赖这两个 key
     if (RedisPool::Instance().IsInitialized())

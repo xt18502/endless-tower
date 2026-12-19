@@ -15,7 +15,8 @@
  11. 角色成长纵切：首次查询自动建档、查询→升级（满级 495 点）→加点→重置，重复请求只生效一次；
  12. 技能系统纵切：列表→装备/卸下→升级→熟练度，重复升级只生效一次；
  13. 爬塔纵切：进度→生成参数→上报布局→结算（重复结算只发一次奖励）→断点续爬→赛季重置；
- 14. 共鸣纵切：列表→解锁（幂等）→装备（3 组上限/重复幂等）→基础/进阶/终极匹配→图鉴。
+ 14. 共鸣纵切：列表→解锁（幂等）→装备（3 组上限/重复幂等）→基础/进阶/终极匹配→图鉴；
+ 15. 赛季积分与排行榜：加分→每日上限截断→赛季/爬塔榜单排序→任务进度发奖→领奖幂等。
 
 依赖：MySQL 与 Redis 已启动，且 schema.sql 已导入；需要 mysql / redis-cli 命令。
 凭据可用环境变量覆盖：
@@ -452,6 +453,87 @@ def parse_resonance_codex(data):
             "season_id": first_uint(info, 5),
         })
     return {"error_code": first_uint(fields, 1), "entries": entries}
+
+
+def build_add_points_request(steam_id, season_id, amount, source_type, source_ref):
+    payload = pb_uint(1, steam_id) + pb_uint(2, season_id)
+    # int32 负数按补码编码（varint 使用无符号表示）
+    payload += pb_uint(3, amount if amount >= 0 else amount & 0xFFFFFFFFFFFFFFFF)
+    payload += pb_str(4, source_type) + pb_str(5, source_ref)
+    return payload
+
+
+def parse_add_points(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "points": first_uint(fields, 2),
+        "daily": first_uint(fields, 3),
+        "weekly": first_uint(fields, 4),
+        "rank": first_uint(fields, 5),
+    }
+
+
+def build_leaderboard_request(leaderboard_type, limit):
+    return pb_uint(1, leaderboard_type) + pb_uint(2, limit)
+
+
+def parse_leaderboard(data):
+    fields = pb_parse(data)
+    entries = []
+    for entry in fields.get(2, []):
+        info = pb_parse(entry)
+        entries.append({
+            "steam_id": first_uint(info, 1),
+            "rank": first_uint(info, 3),
+            "floor_reached": first_uint(info, 4),
+            "score": first_uint(info, 5),
+        })
+    return {"error_code": first_uint(fields, 1), "entries": entries}
+
+
+def build_update_task_progress_request(steam_id, season_id, task_id, delta):
+    return (pb_uint(1, steam_id) + pb_uint(2, season_id) + pb_uint(3, task_id) + pb_uint(4, delta))
+
+
+def parse_update_task_progress(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "task_id": first_uint(fields, 2),
+        "progress": first_uint(fields, 3),
+        "completed": first_uint(fields, 4) == 1,
+        "points_awarded": first_uint(fields, 5),
+    }
+
+
+def parse_current_season(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "season_id": first_uint(fields, 2),
+        "season_state": first_uint(fields, 7),
+        "remaining_seconds": first_uint(fields, 8),
+        "current_points": first_uint(fields, 9),
+        "daily_points": first_uint(fields, 10),
+        "weekly_points": first_uint(fields, 11),
+        "rank_no": first_uint(fields, 12),
+        "tier": first_uint(fields, 13),
+    }
+
+
+def parse_season_tasks(data):
+    fields = pb_parse(data)
+    tasks = []
+    for entry in fields.get(2, []):
+        info = pb_parse(entry)
+        tasks.append({
+            "task_id": first_uint(info, 1),
+            "target_value": first_uint(info, 4),
+            "progress": first_uint(info, 5),
+            "completed": first_uint(info, 6) == 1,
+        })
+    return {"error_code": first_uint(fields, 1), "tasks": tasks}
 
 
 def build_season_request(steam_id, season_id):
@@ -1610,6 +1692,169 @@ def main():
                           "图鉴记录解锁赛季", codex["entries"])
 
             resonance_client.close()
+
+            print("== 20. 赛季积分与排行榜：加分→上限截断→榜单排序→任务→领奖幂等 ==")
+            # 前面的编排用例结束后 Season 被停掉，这里用常规配置重新拉起（不触发重置）
+            season_entry = start_service(season_binary, config_ok, log_dir)
+            processes.append(season_entry)
+            checker.check(wait_port("127.0.0.1", 8005, 20), "SeasonService 以常规配置启动")
+
+            points_player = args.steam_id + 7
+            task_player = args.steam_id + 8
+            third_player = args.steam_id + 9
+
+            # 复位赛季状态与榜单夹具（前面的编排用例把赛季推进到了结算/已重置）
+            redis_cli("SET", "season:current_id", str(SEASON_ID))
+            redis_cli("SET", "season:state:{}".format(SEASON_ID), "1")
+            redis_cli("DEL", "leaderboard:season:{}".format(SEASON_ID),
+                      "leaderboard:tower:{}".format(SEASON_ID))
+            for pid in (points_player, task_player, third_player):
+                redis_delete("season:points:daily:{}:*".format(pid))
+                redis_delete("season:points:weekly:{}:*".format(pid))
+                redis_delete("season:points:idem:{}:*".format(pid))
+            mysql_exec("DELETE FROM season_points WHERE season_id={}".format(SEASON_ID))
+            mysql_exec("DELETE FROM season_tasks WHERE steam_id IN ({},{},{})".format(
+                points_player, task_player, third_player))
+            mysql_exec(
+                "DELETE FROM season_reward_claims WHERE season_id={} AND steam_id IN ({},{},{})".format(
+                    SEASON_ID, points_player, task_player, third_player))
+
+            pts_now = int(time.time())
+            mysql_exec(
+                "INSERT INTO season_points (steam_id, season_id, points, daily_points, weekly_points,"
+                " rank_no, peak_level, highest_floor, reset_state, update_time) VALUES"
+                " ({0},{3},250,0,0,0,10,40,0,{4}), ({1},{3},100,0,0,0,5,25,0,{4})".format(
+                    task_player, third_player, points_player, SEASON_ID, pts_now))
+            mysql_exec(
+                "INSERT INTO player_tower_progress (steam_id, current_floor, highest_floor,"
+                " total_play_time, total_defeats, last_save_time, in_progress) VALUES"
+                " ({0},11,10,10,0,{3},0), ({1},41,40,10,0,{3},0), ({2},26,25,10,0,{3},0)"
+                " ON DUPLICATE KEY UPDATE highest_floor=VALUES(highest_floor)".format(
+                    points_player, task_player, third_player, pts_now))
+            mysql_exec(
+                "INSERT INTO season_tasks (steam_id, season_id, task_id, task_name, task_type,"
+                " target_value, progress, completed, reward_id) VALUES"
+                " ({0},{1},9001,'赛季爬塔 2 层',1,2,0,0,1003)".format(task_player, SEASON_ID))
+
+            redis_cli("ZADD", "leaderboard:season:{}".format(SEASON_ID), "250", str(task_player))
+            redis_cli("ZADD", "leaderboard:season:{}".format(SEASON_ID), "100", str(third_player))
+            redis_cli("ZADD", "leaderboard:tower:{}".format(SEASON_ID), "40", str(task_player))
+            redis_cli("ZADD", "leaderboard:tower:{}".format(SEASON_ID), "25", str(third_player))
+            redis_cli("ZADD", "leaderboard:tower:{}".format(SEASON_ID), "10", str(points_player))
+
+            points_client = WebSocketClient(host, port)
+            json.loads(points_client.recv_text())
+            points_client.send_text(json.dumps({"type": "auth", "ticket": "mock:{}".format(
+                points_player)}))
+            checker.check(json.loads(points_client.recv_text()).get("type") == "auth_ok",
+                          "积分用例角色 {} 登录成功".format(points_player))
+
+            task_client = WebSocketClient(host, port)
+            json.loads(task_client.recv_text())
+            task_client.send_text(json.dumps({"type": "auth", "ticket": "mock:{}".format(
+                task_player)}))
+            checker.check(json.loads(task_client.recv_text()).get("type") == "auth_ok",
+                          "任务用例角色 {} 登录成功".format(task_player))
+
+            raw_first_add = call(points_client, "SeasonService", "AddSeasonPoints",
+                                 build_add_points_request(points_player, SEASON_ID, 200, "climb",
+                                                          "e2e-pts-a-{}".format(run_tag)))
+            checker.check("payload" in raw_first_add, "AddSeasonPoints 网关链路可用", raw_first_add)
+            first_add = parse_add_points(raw_first_add.get("payload", b""))
+            checker.check(first_add["error_code"] == 0 and first_add["points"] == 200,
+                          "首次加分 200 成功", first_add)
+
+            second_add = parse_add_points(
+                call(points_client, "SeasonService", "AddSeasonPoints",
+                     build_add_points_request(points_player, SEASON_ID, 200, "climb",
+                                              "e2e-pts-b-{}".format(run_tag)))["payload"])
+            checker.check(second_add["error_code"] == 0 and second_add["points"] == 300,
+                          "超出每日上限时截断到 300（只加 100）", second_add)
+
+            third_add = parse_add_points(
+                call(points_client, "SeasonService", "AddSeasonPoints",
+                     build_add_points_request(points_player, SEASON_ID, 100, "climb",
+                                              "e2e-pts-c-{}".format(run_tag)))["payload"])
+            checker.check(third_add["error_code"] == 4111,
+                          "额度用尽返回 4111", third_add)
+
+            season_board = parse_leaderboard(
+                call(points_client, "SeasonService", "GetLeaderboard",
+                     build_leaderboard_request(1, 10))["payload"])
+            season_order = [entry["steam_id"] for entry in season_board["entries"]]
+            checker.check(season_board["error_code"] == 0
+                          and season_order[:3] == [points_player, task_player, third_player],
+                          "赛季积分榜按分数倒序", season_board["entries"])
+            checker.check([entry["rank"] for entry in season_board["entries"][:3]] == [1, 2, 3],
+                          "榜单名次连续", season_board["entries"])
+
+            tower_board = parse_leaderboard(
+                call(points_client, "SeasonService", "GetLeaderboard",
+                     build_leaderboard_request(2, 10))["payload"])
+            tower_order = [entry["steam_id"] for entry in tower_board["entries"]]
+            checker.check(tower_board["error_code"] == 0
+                          and tower_order[:3] == [task_player, third_player, points_player],
+                          "爬塔榜按最高层倒序", tower_board["entries"])
+            checker.check(tower_board["entries"][0]["floor_reached"] == 40,
+                          "爬塔榜带最高层字段", tower_board["entries"][0])
+
+            season_info = parse_current_season(
+                call(points_client, "SeasonService", "GetCurrentSeason",
+                     build_steam_request(points_player))["payload"])
+            checker.check(season_info["current_points"] == 300 and season_info["tier"] == 1,
+                          "GetCurrentSeason 返回当前积分与段位", season_info)
+            checker.check(season_info["daily_points"] == 300, "返回每日已获积分", season_info)
+
+            task_first = parse_update_task_progress(
+                call(task_client, "SeasonService", "UpdateTaskProgress",
+                     build_update_task_progress_request(task_player, SEASON_ID, 9001, 1))["payload"])
+            checker.check(task_first["error_code"] == 0 and task_first["progress"] == 1
+                          and not task_first["completed"], "任务进度 +1 未完成", task_first)
+
+            task_second = parse_update_task_progress(
+                call(task_client, "SeasonService", "UpdateTaskProgress",
+                     build_update_task_progress_request(task_player, SEASON_ID, 9001, 1))["payload"])
+            checker.check(task_second["completed"] and task_second["points_awarded"] == 100,
+                          "任务达成发 100 赛季积分", task_second)
+
+            tasks = parse_season_tasks(
+                call(task_client, "SeasonService", "GetSeasonTasks",
+                     build_season_request(task_player, SEASON_ID))["payload"])
+            target_task = next((t for t in tasks["tasks"] if t["task_id"] == 9001), None)
+            checker.check(target_task is not None and target_task["completed"]
+                          and target_task["progress"] == 2,
+                          "GetSeasonTasks 反映任务已完成", tasks["tasks"])
+
+            board_after = parse_leaderboard(
+                call(task_client, "SeasonService", "GetLeaderboard",
+                     build_leaderboard_request(1, 10))["payload"])
+            checker.check(board_after["entries"][0]["steam_id"] == task_player
+                          and board_after["entries"][0]["score"] == 350,
+                          "任务积分实时进入榜单", board_after["entries"][:2])
+
+            gold_before = int(mysql_scalar(
+                "SELECT COALESCE((SELECT gold FROM player_currency WHERE steam_id={}),0)".format(
+                    task_player)))
+            claim_payload = build_claim_request(task_player, SEASON_ID, 1003,
+                                                "e2e-task-claim-{}".format(run_tag))
+            first_claim = parse_claim_response(
+                call(task_client, "SeasonService", "ClaimReward", claim_payload)["payload"])
+            checker.check(first_claim["error_code"] == 0 and first_claim["claim_state"] == 2
+                          and first_claim["delivery_ref"] != "", "任务领奖成功", first_claim)
+            second_claim = parse_claim_response(
+                call(task_client, "SeasonService", "ClaimReward", claim_payload)["payload"])
+            checker.check(second_claim["error_code"] == 0
+                          and second_claim["delivery_ref"] == first_claim["delivery_ref"],
+                          "重复领奖返回同一 delivery_ref", second_claim)
+
+            gold_after = int(mysql_scalar(
+                "SELECT COALESCE((SELECT gold FROM player_currency WHERE steam_id={}),0)".format(
+                    task_player)))
+            checker.check(gold_after - gold_before == 200, "奖励只发放一次（金币 +200）",
+                          (gold_before, gold_after))
+
+            points_client.close()
+            task_client.close()
 
         client.close()
     finally:

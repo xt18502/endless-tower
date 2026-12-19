@@ -28,6 +28,11 @@ public:
         const ::SeasonService::CompleteTaskRequest* request,
         ::SeasonService::CompleteTaskResponse* response) override;
 
+    grpc::Status UpdateTaskProgress(
+        grpc::ServerContext* context,
+        const ::SeasonService::UpdateTaskProgressRequest* request,
+        ::SeasonService::UpdateTaskProgressResponse* response) override;
+
     grpc::Status GetLeaderboard(
         grpc::ServerContext* context,
         const ::SeasonService::GetLeaderboardRequest* request,

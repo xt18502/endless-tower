@@ -99,8 +99,10 @@
     "start_time": 0,
     "end_time": 0,
     "state": 1,
-    "daily_points_limit": 5000,
-    "weekly_points_limit": 20000,
+    "daily_points_limit": 300,
+    "weekly_points_limit": 1000,
+    "task_points": 100,
+    "tier_thresholds": [0, 300, 800, 1500, 3000],
     "initial_points": 0,
     "step_timeout_ms": 30000,
     "batch_size": 5000,
@@ -139,7 +141,8 @@
     "layout_ttl_seconds": 1800,
     "settlement_ttl_seconds": 604800,
     "gold_per_floor": 50,
-    "exp_per_floor": 100
+    "exp_per_floor": 100,
+    "points_per_floor": 10
   },
   "skill_system": {
     "season_skill_ids": [5001],
