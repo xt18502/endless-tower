@@ -39,6 +39,27 @@ item() { printf '  %-22s %s\n' "$1" "$2"; }
 warn() { printf '  [warn] %s\n' "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 version_of() { "$@" 2>/dev/null | head -1 || true; }
+# redis++ 链接冒烟：构造 sw::redis::Redis（不连服务器），验证头/库/ABI 是否匹配
+redispp_link_smoke() {
+    local tmp rc
+    tmp="$(mktemp -d)"
+    cat > "${tmp}/smoke.cpp" <<'CPP'
+#include <sw/redis++/redis++.h>
+int main() {
+    sw::redis::Redis redis("tcp://127.0.0.1:6379");
+    (void)redis;
+    return 0;
+}
+CPP
+    g++ -std=c++17 "${tmp}/smoke.cpp" -o "${tmp}/smoke" -Wl,-rpath,/usr/local/lib \
+        -lredis++ -lhiredis >"${tmp}/build.log" 2>&1 && "${tmp}/smoke" >/dev/null 2>&1
+    rc=$?
+    if [ "${rc}" -ne 0 ]; then
+        sed -n '1,8p' "${tmp}/build.log" 2>/dev/null | sed 's/^/      /' >&2
+    fi
+    rm -rf "${tmp}"
+    return "${rc}"
+}
 first_existing() {
     local path
     for path in "$@"; do
@@ -143,9 +164,36 @@ else
 fi
 item "mysql.h" "$(first_existing /usr/include/mysql/mysql.h /usr/include/mariadb/mysql.h)"
 item "libmariadb" "$(first_existing /usr/lib/x86_64-linux-gnu/libmariadb.so /usr/local/lib/libmariadb.so)"
+if [ -f /usr/include/mysql/mysql.h ]; then
+    item "头布局" "mysql/mysql.h（libmariadb-dev-compat）"
+elif [ -f /usr/include/mariadb/mysql.h ]; then
+    item "头布局" "mariadb/mysql.h（代码用 __has_include 适配）"
+else
+    item "头布局" "缺失：apt install libmariadb-dev libmariadb-dev-compat"
+fi
+CACHED_MYSQL_INCLUDE=""
 if [ -f "${SERVER_DIR}/out/build/linux-system/CMakeCache.txt" ]; then
-    item "CMake 选中的头" "$(sed -n 's/^MYSQL_INCLUDE_DIR:PATH=//p' "${SERVER_DIR}/out/build/linux-system/CMakeCache.txt" | head -1)"
+    CACHED_MYSQL_INCLUDE="$(sed -n 's/^MYSQL_INCLUDE_DIR:PATH=//p' "${SERVER_DIR}/out/build/linux-system/CMakeCache.txt" | head -1)"
+    item "CMake 选中的头" "${CACHED_MYSQL_INCLUDE}"
     item "CMake 选中的库" "$(sed -n 's/^MYSQL_CLIENT_LIBRARY:FILEPATH=//p' "${SERVER_DIR}/out/build/linux-system/CMakeCache.txt" | head -1)"
+fi
+# 用与 DatabasePool.h 相同的包含逻辑验证 CMake 选中的 include 是否真的能编译
+if [ -n "${CACHED_MYSQL_INCLUDE}" ] && have g++; then
+    MYSQL_PROBE_LOG="$(mktemp)"
+    if printf '%s\n' \
+        '#if __has_include(<mysql/mysql.h>)' \
+        '#include <mysql/mysql.h>' \
+        '#elif __has_include(<mariadb/mysql.h>)' \
+        '#include <mariadb/mysql.h>' \
+        '#else' \
+        '#include <mysql.h>' \
+        '#endif' \
+        'int main() { MYSQL* h = nullptr; (void)h; return 0; }' |
+        g++ -std=c++20 -fsyntax-only -I"${CACHED_MYSQL_INCLUDE}" -x c++ - >"${MYSQL_PROBE_LOG}" 2>&1; then
+        item "头文件可编译" "OK（-I${CACHED_MYSQL_INCLUDE}）"
+    else
+        item "头文件可编译" "失败（日志 ${MYSQL_PROBE_LOG}）：apt install libmariadb-dev-compat"
+    fi
 fi
 
 section "Redis / redis-plus-plus"
@@ -156,13 +204,30 @@ item "redis++.h" "${REDISPP_HEADER}"
 REDISPP_LIB="$(first_existing /usr/lib/x86_64-linux-gnu/libredis++.so /usr/local/lib/libredis++.so)"
 item "libredis++" "${REDISPP_LIB}"
 if [ -e "${REDISPP_LIB}" ]; then
-    item "SONAME" "$(readelf -d "${REDISPP_LIB}" 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p' | head -1)"
-    # ABI 探针：redis++ 若用 _GLIBCXX_USE_CXX11_ABI=0 构建，会缺这些符号
-    # 命名空间 sw::redis 在 Itanium ABI 下是 _ZN2sw5redis...
-    if nm -D --defined-only "${REDISPP_LIB}" 2>/dev/null | grep -q "_ZN2sw5redis"; then
-        item "C++ ABI" "含 sw::redis 符号（与 GCC 5+ 默认 ABI 匹配）"
+    REDISPP_REAL="$(readlink -f "${REDISPP_LIB}" 2>/dev/null || echo "${REDISPP_LIB}")"
+    item "SONAME" "$(readelf -d "${REDISPP_REAL}" 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p' | head -1)"
+    # ABI 探针：命名空间 sw::redis 在 Itanium ABI 下是 _ZN2sw5redis...
+    # nm 缺失时退回 readelf，避免把“工具缺失”误报成“符号不匹配”
+    SYM_COUNT=""
+    if have nm; then
+        SYM_COUNT="$(nm -D --defined-only "${REDISPP_REAL}" 2>/dev/null | grep -c "_ZN2sw5redis" || true)"
+    elif have readelf; then
+        SYM_COUNT="$(readelf -W --dyn-syms "${REDISPP_REAL}" 2>/dev/null | grep -c "_ZN2sw5redis" || true)"
+    fi
+    if [ -z "${SYM_COUNT}" ]; then
+        item "C++ ABI" "无法检查：缺少 nm/readelf（apt install binutils）"
+    elif [ "${SYM_COUNT}" -gt 0 ]; then
+        item "C++ ABI" "含 ${SYM_COUNT} 个 sw::redis 动态符号"
     else
-        item "C++ ABI" "警告：未找到 sw::redis 导出符号，可能是静态库或 ABI 不匹配，建议重跑 dev_wsl_setup.sh"
+        item "C++ ABI" "警告：动态符号里没有 sw::redis（可能 -fvisibility=hidden / strip / 静态库）"
+    fi
+    # 最终判据：真正编译+链接+运行一个只构造 Redis 的最小程序
+    if [ -f "${REDISPP_HEADER}" ] && have g++; then
+        if redispp_link_smoke; then
+            item "链接冒烟" "通过（构造 sw::redis::Redis）"
+        else
+            item "链接冒烟" "失败：头/库 ABI 不匹配，重跑 Deploy/dev_wsl_setup.sh"
+        fi
     fi
 fi
 
@@ -267,12 +332,21 @@ if [ "${DO_BUILD}" -eq 1 ] && [ ${#FAILED[@]} -eq 0 ]; then
         echo "    cd ${SERVER_DIR} && cmake --build --preset linux-system -j${JOBS_RESOLVED}"
         echo "  日志：${BUILD_LOG}"
 
-        echo "  ---- 首个编译错误 ----"
-        FIRST_ERROR="$(grep -nE "error:|fatal error:|undefined reference" "${BUILD_LOG}" | head -5)"
+        echo "  ---- 首个编译/链接错误 ----"
+        FIRST_ERROR="$(grep -nE "error:|fatal error:|undefined reference|ld: |collect2: error|cannot find -l" "${BUILD_LOG}" | head -8)"
         if [ -n "${FIRST_ERROR}" ]; then
             echo "${FIRST_ERROR}"
         else
             tail -20 "${BUILD_LOG}"
+        fi
+        FIRST_FAILED="$(grep -n -A3 "^FAILED:" "${BUILD_LOG}" | head -8)"
+        if [ -n "${FIRST_FAILED}" ]; then
+            echo "  ---- 首个失败目标（ninja） ----"
+            echo "${FIRST_FAILED}"
+        fi
+        if grep -qE "undefined reference|ld: |collect2: error|cannot find -l" "${BUILD_LOG}"; then
+            echo "  链接错误提示：多为库缺失/ABI 不匹配（redis++、hiredis、MariaDB、gRPC）；"
+            echo "    先跑 Deploy/dev_wsl_setup.sh 重装，再删构建目录 reconfigure。"
         fi
 
         echo "  ---- 内存与 OOM 迹象 ----"

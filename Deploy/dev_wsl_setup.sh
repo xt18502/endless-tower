@@ -44,17 +44,55 @@ log "检测到 ${PRETTY_NAME:-$ID}"
 log "安装编译与运行依赖（apt）"
 ${SUDO} apt-get update
 ${SUDO} env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build pkg-config git curl ca-certificates \
+    build-essential binutils cmake ninja-build pkg-config git curl ca-certificates \
     libprotobuf-dev protobuf-compiler libgrpc++-dev protobuf-compiler-grpc \
     libssl-dev nlohmann-json3-dev libspdlog-dev \
     libmariadb-dev libhiredis-dev \
     mariadb-server mariadb-client \
     redis-server redis-tools
 
-# ---------------------------------------------------- redis-plus-plus（可能无包）
+# libmariadb-dev 只提供 /usr/include/mariadb/mysql.h；老代码与部分第三方头文件按
+# <mysql/mysql.h> 找头，需要 libmariadb-dev-compat 提供兼容路径。部分发行版没有该包，
+# 安装失败不致命：CMake 会用 __has_include 自适应 mariadb 布局。
+${SUDO} env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libmariadb-dev-compat || warn "没有 libmariadb-dev-compat（可忽略，将使用 mariadb/mysql.h 布局）"
+
+# ------------------------------------------- redis-plus-plus（含链接冒烟）
+# 冒烟：只构造 sw::redis::Redis（不连服务器），能编译+链接+运行才说明头/库/ABI 匹配。
+redispp_smoke() {
+    local tmp log
+    tmp="$(mktemp -d)"
+    log="${tmp}/build.log"
+    cat > "${tmp}/smoke.cpp" <<'CPP'
+#include <sw/redis++/redis++.h>
+int main() {
+    sw::redis::Redis redis("tcp://127.0.0.1:6379");
+    (void)redis;
+    return 0;
+}
+CPP
+    if "${CXX:-g++}" -std=c++17 "${tmp}/smoke.cpp" -o "${tmp}/smoke" \
+        -Wl,-rpath,/usr/local/lib -lredis++ -lhiredis >"${log}" 2>&1 && "${tmp}/smoke"; then
+        rm -rf "${tmp}"
+        return 0
+    fi
+    warn "redis++ 链接冒烟失败，编译/运行输出（前 15 行）："
+    sed -n '1,15p' "${log}" >&2 || true
+    rm -rf "${tmp}"
+    return 1
+}
+
+REDISPP_NEED_INSTALL=1
 if [ -f /usr/include/sw/redis++/redis++.h ] || [ -f /usr/local/include/sw/redis++/redis++.h ]; then
-    log "redis-plus-plus 已存在，跳过"
-else
+    if redispp_smoke; then
+        REDISPP_NEED_INSTALL=0
+        log "redis-plus-plus 已存在且链接冒烟通过，跳过"
+    else
+        warn "已有 redis-plus-plus 无法完成链接冒烟（ABI/可见性/ldconfig），将重装"
+    fi
+fi
+
+if [ "${REDISPP_NEED_INSTALL}" -eq 1 ]; then
     log "安装 redis-plus-plus（优先 apt，缺失则源码构建）"
     ${SUDO} env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         libredis-plus-plus-dev || warn "apt 没有 libredis-plus-plus-dev，改用源码构建"
@@ -63,12 +101,21 @@ else
         BUILD_TMP="$(mktemp -d)"
         trap 'rm -rf "${BUILD_TMP}"' EXIT
         git clone --depth 1 https://github.com/sewenew/redis-plus-plus.git "${BUILD_TMP}/redis-plus-plus"
+        # 显式共享库 + 默认可见性：避免 -fvisibility=hidden 导致动态符号为空、链接时报 undefined
         cmake -S "${BUILD_TMP}/redis-plus-plus" -B "${BUILD_TMP}/build" \
-            -DCMAKE_BUILD_TYPE=Release -DREDIS_PLUS_PLUS_BUILD_TEST=OFF
+            -DCMAKE_BUILD_TYPE=Release \
+            -DREDIS_PLUS_PLUS_BUILD_SHARED=ON \
+            -DREDIS_PLUS_PLUS_BUILD_STATIC=OFF \
+            -DREDIS_PLUS_PLUS_BUILD_TEST=OFF \
+            -DCMAKE_CXX_VISIBILITY_PRESET=default \
+            -DCMAKE_VISIBILITY_INLINES_HIDDEN=OFF
         cmake --build "${BUILD_TMP}/build" -j"$(nproc)"
         ${SUDO} cmake --install "${BUILD_TMP}/build"
         ${SUDO} ldconfig
     fi
+
+    redispp_smoke || die "redis-plus-plus 安装后链接冒烟仍失败；检查 /usr/local/lib/libredis++.so* 与 libhiredis-dev"
+    log "redis-plus-plus 链接冒烟通过"
 fi
 
 # ------------------------------------------------------------------- MariaDB

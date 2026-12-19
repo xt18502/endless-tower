@@ -361,10 +361,18 @@ if(NOT spdlog_FOUND)
     endif()
 endif()
 
-# MySQL 客户端没有官方 CMake config，这里用 imported target 统一封装
-# Debian/Ubuntu 的 libmariadb-dev 把头文件装在 include/mariadb 下，一并支持；
-# 找不到时回退到 mysql_config / mariadb_config 给出的路径（Ubuntu 22.04 只有 mariadb_config）
-find_path(MYSQL_INCLUDE_DIR NAMES mysql/mysql.h mysql.h mariadb/mysql.h)
+# MySQL 客户端没有官方 CMake config，这里用 imported target 统一封装。
+# Debian/Ubuntu 的头文件布局有两种：
+#   libmariadb-dev-compat -> /usr/include/mysql/mysql.h（代码优先包含这个）
+#   libmariadb-dev        -> /usr/include/mariadb/mysql.h
+# 所以不能只看 find_path 的返回值，必须用与 DatabasePool.h 完全相同的包含逻辑做编译探测，
+# 否则会出现“CMake 认为头在 /usr/include，实际只有 /usr/include/mariadb/mysql.h”的假阳性。
+# 每次都重新搜索：装完 libmariadb-dev-compat 后要能自动从 mariadb 布局切到 mysql 布局。
+# 只用 mysql/mysql.h 与 mariadb/mysql.h 两个名字，避免 bare mysql.h 命中 /usr/include/mariadb
+# 导致 include 目录变成 /usr/include/mariadb。
+unset(MYSQL_INCLUDE_DIR CACHE)
+find_path(MYSQL_INCLUDE_DIR NAMES mysql/mysql.h mariadb/mysql.h
+    HINTS /usr/include /usr/include/mariadb /usr/local/include /usr/local/include/mariadb)
 find_library(MYSQL_CLIENT_LIBRARY NAMES mysqlclient mariadb libmysql mysql)
 if(NOT MYSQL_INCLUDE_DIR OR NOT MYSQL_CLIENT_LIBRARY)
     find_program(MYSQL_CONFIG_EXECUTABLE NAMES mysql_config mariadb_config)
@@ -374,7 +382,7 @@ if(NOT MYSQL_INCLUDE_DIR OR NOT MYSQL_CLIENT_LIBRARY)
         execute_process(COMMAND "${MYSQL_CONFIG_EXECUTABLE}" --variable=pkglibdir
             OUTPUT_VARIABLE _mysql_library_hint OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
         find_path(MYSQL_INCLUDE_DIR NAMES mysql/mysql.h mariadb/mysql.h
-            HINTS "${_mysql_include_hint}" /usr/include/mariadb)
+            HINTS "${_mysql_include_hint}" /usr/include /usr/include/mariadb)
         find_library(MYSQL_CLIENT_LIBRARY NAMES mariadb mysqlclient libmysql mysql
             HINTS "${_mysql_library_hint}")
         if(MYSQL_INCLUDE_DIR AND MYSQL_CLIENT_LIBRARY)
@@ -382,12 +390,74 @@ if(NOT MYSQL_INCLUDE_DIR OR NOT MYSQL_CLIENT_LIBRARY)
         endif()
     endif()
 endif()
-if(NOT MYSQL_INCLUDE_DIR OR NOT MYSQL_CLIENT_LIBRARY)
+if(NOT MYSQL_CLIENT_LIBRARY)
     message(FATAL_ERROR
         "MySQL client library not found.\n"
-        "Debian/Ubuntu: sudo apt install libmariadb-dev（或 default-libmysqlclient-dev）\n"
+        "Debian/Ubuntu: sudo apt install libmariadb-dev libmariadb-dev-compat"
+        "（或 default-libmysqlclient-dev）\n"
         "或使用 linux-vcpkg 预设。")
 endif()
+
+# 用真实包含逻辑逐个候选目录验证，第一个能编译通过的作为 MYSQL_INCLUDE_DIR
+set(_endless_mysql_include_candidates "${MYSQL_INCLUDE_DIR}")
+if(DEFINED _mysql_include_hint AND NOT _mysql_include_hint STREQUAL "")
+    list(APPEND _endless_mysql_include_candidates "${_mysql_include_hint}")
+endif()
+foreach(_mysql_candidate /usr/include /usr/include/mariadb /usr/local/include /usr/local/include/mariadb)
+    list(APPEND _endless_mysql_include_candidates "${_mysql_candidate}")
+endforeach()
+list(REMOVE_DUPLICATES _endless_mysql_include_candidates)
+
+set(_endless_mysql_probe "
+#if defined(__has_include)
+#  if __has_include(<mysql/mysql.h>)
+#    include <mysql/mysql.h>
+#  elif __has_include(<mariadb/mysql.h>)
+#    include <mariadb/mysql.h>
+#  else
+#    include <mysql.h>
+#  endif
+#else
+#  include <mysql/mysql.h>
+#endif
+int main() { MYSQL* handle = nullptr; (void)handle; return 0; }")
+
+set(_endless_saved_mysql_includes "${CMAKE_REQUIRED_INCLUDES}")
+set(MYSQL_INCLUDE_DIR "")
+foreach(_mysql_candidate IN LISTS _endless_mysql_include_candidates)
+    if(NOT IS_DIRECTORY "${_mysql_candidate}")
+        continue()
+    endif()
+    string(MD5 _mysql_hash "${_mysql_candidate}")
+    set(_mysql_check "ENDLESS_MYSQL_HEADER_${_mysql_hash}")
+    unset(${_mysql_check} CACHE)
+    set(CMAKE_REQUIRED_INCLUDES "${_mysql_candidate}")
+    check_cxx_source_compiles("${_endless_mysql_probe}" ${_mysql_check})
+    if(${_mysql_check})
+        set(MYSQL_INCLUDE_DIR "${_mysql_candidate}" CACHE PATH "MySQL/MariaDB 客户端头文件目录" FORCE)
+        break()
+    endif()
+endforeach()
+set(CMAKE_REQUIRED_INCLUDES "${_endless_saved_mysql_includes}")
+
+if(NOT MYSQL_INCLUDE_DIR)
+    message(FATAL_ERROR
+        "找不到可用的 MySQL/MariaDB 头文件：<mysql/mysql.h> 与 <mariadb/mysql.h> 都编译不过。\n"
+        "已尝试：${_endless_mysql_include_candidates}\n"
+        "Debian/Ubuntu: sudo apt install libmariadb-dev libmariadb-dev-compat\n"
+        "  libmariadb-dev-compat 提供 /usr/include/mysql/mysql.h（与老代码兼容）\n"
+        "  libmariadb-dev        提供 /usr/include/mariadb/mysql.h（代码用 __has_include 自动适配）\n"
+        "安装后删除构建目录重新 configure。")
+endif()
+
+if(EXISTS "${MYSQL_INCLUDE_DIR}/mysql/mysql.h")
+    set(_endless_mysql_layout "mysql/mysql.h（libmariadb-dev-compat）")
+elseif(EXISTS "${MYSQL_INCLUDE_DIR}/mariadb/mysql.h")
+    set(_endless_mysql_layout "mariadb/mysql.h（libmariadb-dev，_has_include 适配）")
+else()
+    set(_endless_mysql_layout "mysql.h（-I${MYSQL_INCLUDE_DIR}）")
+endif()
+message(STATUS "MySQL 头: ${_endless_mysql_layout}，include=${MYSQL_INCLUDE_DIR}")
 if(NOT MYSQL_CONFIG_EXECUTABLE)
     find_program(MYSQL_CONFIG_EXECUTABLE NAMES mysql_config mariadb_config)
 endif()
@@ -412,6 +482,44 @@ set_target_properties(RedisPlusPlus::RedisPlusPlus PROPERTIES
     IMPORTED_LOCATION "${REDIS_PLUS_PLUS_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${REDIS_PLUS_PLUS_INCLUDE_DIR}"
 )
+
+# redis++ 链接冒烟：能构造 sw::redis::Redis 才算 ABI/符号正常。
+# 失败常见于库用 -fvisibility=hidden 或 _GLIBCXX_USE_CXX11_ABI=0 构建、缺少 hiredis、
+# 或 .so 只有 SONAME 而符号被 strip。每次 configure 都重测，避免修好后被旧缓存挡住。
+find_library(HIREDIS_LIBRARY NAMES hiredis)
+set(_endless_saved_redis_includes "${CMAKE_REQUIRED_INCLUDES}")
+set(_endless_saved_redis_libraries "${CMAKE_REQUIRED_LIBRARIES}")
+set(CMAKE_REQUIRED_INCLUDES "${REDIS_PLUS_PLUS_INCLUDE_DIR}")
+set(CMAKE_REQUIRED_LIBRARIES "${REDIS_PLUS_PLUS_LIBRARY}")
+if(HIREDIS_LIBRARY)
+    list(APPEND CMAKE_REQUIRED_LIBRARIES "${HIREDIS_LIBRARY}")
+endif()
+if(TARGET Threads::Threads)
+    list(APPEND CMAKE_REQUIRED_LIBRARIES Threads::Threads)
+endif()
+unset(ENDLESS_REDISPP_LINK_OK CACHE)
+check_cxx_source_compiles("
+#include <sw/redis++/redis++.h>
+int main() {
+    sw::redis::Redis redis(\"tcp://127.0.0.1:6379\");
+    (void)redis;
+    return 0;
+}" ENDLESS_REDISPP_LINK_OK)
+set(CMAKE_REQUIRED_INCLUDES "${_endless_saved_redis_includes}")
+set(CMAKE_REQUIRED_LIBRARIES "${_endless_saved_redis_libraries}")
+if(NOT ENDLESS_REDISPP_LINK_OK)
+    message(FATAL_ERROR
+        "redis-plus-plus 链接失败：无法构造 sw::redis::Redis。\n"
+        "  头文件: ${REDIS_PLUS_PLUS_INCLUDE_DIR}\n"
+        "  库:     ${REDIS_PLUS_PLUS_LIBRARY}\n"
+        "  hiredis: ${HIREDIS_LIBRARY}\n"
+        "常见原因：库用 -fvisibility=hidden 或 _GLIBCXX_USE_CXX11_ABI=0 构建、"
+        "只装了静态库、或 ldconfig 未执行。\n"
+        "处理：重跑 Deploy/dev_wsl_setup.sh（会用 -DREDIS_PLUS_PLUS_BUILD_SHARED=ON "
+        "-DCMAKE_CXX_VISIBILITY_PRESET=default 重装并做链接冒烟），"
+        "然后删除构建目录重新 configure。")
+endif()
+message(STATUS "redis-plus-plus: ${REDIS_PLUS_PLUS_LIBRARY}（链接冒烟通过）")
 
 include(AddEndlessService)
 
