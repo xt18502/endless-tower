@@ -29,14 +29,15 @@ foreach(PROTO_FILE IN LISTS PROTO_FILES)
     add_custom_command(
         OUTPUT ${PROTO_CC} ${PROTO_H} ${GRPC_CC} ${GRPC_H}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${PROTO_GENERATED_DIR}
-        COMMAND protobuf::protoc
+        COMMAND "${Protobuf_PROTOC_EXECUTABLE}"
                 --proto_path=${PROTO_SOURCE_DIR}
                 --cpp_out=${PROTO_GENERATED_DIR}
                 --grpc_out=${PROTO_GENERATED_DIR}
                 --plugin=protoc-gen-grpc=$<TARGET_FILE:gRPC::grpc_cpp_plugin>
                 ${PROTO_SOURCE_DIR}/${PROTO_FILE}
         DEPENDS ${PROTO_SOURCE_DIR}/${PROTO_FILE}
-                protobuf::protoc
+                "${Protobuf_PROTOC_EXECUTABLE}"
+                "${ENDLESS_PROTOC_STAMP}"
                 gRPC::grpc_cpp_plugin
         COMMENT "Generating C++/gRPC code for ${PROTO_FILE}"
         VERBATIM

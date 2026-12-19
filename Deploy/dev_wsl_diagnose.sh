@@ -36,6 +36,7 @@ done
 
 section() { printf '\n\033[1;36m== %s ==\033[0m\n' "$*"; }
 item() { printf '  %-22s %s\n' "$1" "$2"; }
+warn() { printf '  [warn] %s\n' "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 version_of() { "$@" 2>/dev/null | head -1 || true; }
 first_existing() {
@@ -157,11 +158,58 @@ item "libredis++" "${REDISPP_LIB}"
 if [ -e "${REDISPP_LIB}" ]; then
     item "SONAME" "$(readelf -d "${REDISPP_LIB}" 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p' | head -1)"
     # ABI 探针：redis++ 若用 _GLIBCXX_USE_CXX11_ABI=0 构建，会缺这些符号
-    if nm -D --defined-only "${REDISPP_LIB}" 2>/dev/null | grep -q "_ZN3sw5redis"; then
+    # 命名空间 sw::redis 在 Itanium ABI 下是 _ZN2sw5redis...
+    if nm -D --defined-only "${REDISPP_LIB}" 2>/dev/null | grep -q "_ZN2sw5redis"; then
         item "C++ ABI" "含 sw::redis 符号（与 GCC 5+ 默认 ABI 匹配）"
     else
         item "C++ ABI" "警告：未找到 sw::redis 导出符号，可能是静态库或 ABI 不匹配，建议重跑 dev_wsl_setup.sh"
     fi
+fi
+
+section "混装检查（第二套 gRPC/protobuf）"
+item "CMAKE_PREFIX_PATH" "${CMAKE_PREFIX_PATH:-<未设置>}"
+item "CPATH" "${CPATH:-<未设置>}"
+item "CPLUS_INCLUDE_PATH" "${CPLUS_INCLUDE_PATH:-<未设置>}"
+item "LIBRARY_PATH" "${LIBRARY_PATH:-<未设置>}"
+item "LD_LIBRARY_PATH" "${LD_LIBRARY_PATH:-<未设置>}"
+CACHED_PROTOC=""
+if [ -f "${BUILD_DIR}/CMakeCache.txt" ]; then
+    item "缓存 gRPC_DIR" "$(sed -n 's/^gRPC_DIR:PATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
+    item "缓存 Protobuf_DIR" "$(sed -n 's/^Protobuf_DIR:PATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
+    CACHED_PROTOC="$(sed -n 's/^Protobuf_PROTOC_EXECUTABLE:FILEPATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
+    item "缓存 Protobuf_PROTOC_EXECUTABLE" "${CACHED_PROTOC}"
+    item "缓存 Protobuf_INCLUDE_DIR" "$(sed -n 's/^Protobuf_INCLUDE_DIR:PATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
+fi
+if have protoc; then
+    item "which -a protoc" "$(which -a protoc 2>/dev/null | tr '\n' ' ')"
+fi
+item "protoc --version" "$(protoc --version 2>/dev/null || echo '不可用')"
+# PATH 里的 protoc 与 CMake 实际使用的不是同一个时，手工跑 protoc 或旧缓存都可能生成错版本代码
+PATH_PROTOC="$(command -v protoc 2>/dev/null || true)"
+if [ -n "${CACHED_PROTOC}" ] && [ -n "${PATH_PROTOC}" ] && [ "${CACHED_PROTOC}" != "${PATH_PROTOC}" ]; then
+    warn "PATH 里的 protoc（${PATH_PROTOC}）与 CMake 使用的（${CACHED_PROTOC}）不是同一个"
+fi
+PROTOC_VER="$(protoc --version 2>/dev/null | awk '{print $2}')"
+PKG_PB_VER="$(pkg-config --modversion protobuf 2>/dev/null || true)"
+if [ -n "${PROTOC_VER}" ] && [ -n "${PKG_PB_VER}" ]; then
+    case "${PROTOC_VER}" in
+        "${PKG_PB_VER}" | "${PKG_PB_VER%.*}".*) : ;;
+        *)
+            warn "protoc ${PROTOC_VER} 与 pkg-config protobuf ${PKG_PB_VER} 版本不一致，疑似混装两套 protobuf"
+            ;;
+    esac
+fi
+ALT_CONFIGS="$(find /mnt /opt /usr/local -maxdepth 6 -name 'gRPCConfig.cmake' 2>/dev/null | head -5)"
+if [ -n "${ALT_CONFIGS}" ]; then
+    echo "  其他 gRPC 安装（可能与系统包混用）："
+    echo "${ALT_CONFIGS}" | sed 's/^/    /'
+else
+    item "其他 gRPC 安装" "未在 /mnt /opt /usr/local 发现第二套"
+fi
+ALT_PROTOCS="$(find /mnt /opt /usr/local -maxdepth 5 -type f -name protoc 2>/dev/null | head -5)"
+if [ -n "${ALT_PROTOCS}" ]; then
+    echo "  其他 protoc："
+    echo "${ALT_PROTOCS}" | sed 's/^/    /'
 fi
 
 section "旧构建目录"

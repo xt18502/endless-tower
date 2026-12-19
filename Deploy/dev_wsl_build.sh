@@ -73,6 +73,8 @@ MEM_MB="$(available_mem_mb)"
 if [ -n "${JOBS:-}" ]; then
     printf '并发: %s（来自 JOBS 环境变量；nproc=%s，可用内存 %s MB）\n' \
         "${JOBS_RESOLVED}" "$(nproc)" "${MEM_MB}"
+elif [ "${MEM_MB}" -le 0 ]; then
+    warn "读不到 /proc/meminfo 的 MemAvailable，无法按内存限流，暂用 nproc=${JOBS_RESOLVED}；可用 JOBS 手动指定"
 else
     printf '并发: %s（nproc=%s，可用内存 %s MB，按 2GB/并发估算；JOBS 可覆盖）\n' \
         "${JOBS_RESOLVED}" "$(nproc)" "${MEM_MB}"
