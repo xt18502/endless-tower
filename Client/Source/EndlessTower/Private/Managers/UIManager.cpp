@@ -360,11 +360,28 @@ void UUIManager::UpdateHUD(int32 Floor, int32 Health, int32 Mana, int32 Gold)
     }
 }
 
+void UUIManager::UpdatePlayerHealthHUD(float Health, float MaxHealth)
+{
+    if (UHUDWidget* HUD = Cast<UHUDWidget>(EnsureRouteWidget(UIRoutes::HUD)))
+    {
+        HUD->SetPlayerHealth(Health, MaxHealth);
+    }
+}
+
+void UUIManager::UpdateDummyHealthHUD(float Health, float MaxHealth)
+{
+    if (UHUDWidget* HUD = Cast<UHUDWidget>(EnsureRouteWidget(UIRoutes::HUD)))
+    {
+        HUD->SetDummyHealth(Health, MaxHealth);
+    }
+}
+
 void UUIManager::ShowHUD(bool bShow)
 {
     if (bShow)
     {
-        ShowRoute(UIRoutes::HUD, EUIInputMode::GameAndUI);
+        // 进入游戏后接管鼠标视角：GameOnly 会隐藏鼠标并让输入直达角色
+        ShowRoute(UIRoutes::HUD, EUIInputMode::GameOnly);
     }
     else
     {

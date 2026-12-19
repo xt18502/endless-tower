@@ -49,6 +49,10 @@ public:
     void UpdateHUD(int32 Floor, int32 Health, int32 Mana, int32 Gold);
     void ShowHUD(bool bShow);
 
+    /** 原型用：分别刷新玩家与假人的血量显示 */
+    void UpdatePlayerHealthHUD(float Health, float MaxHealth);
+    void UpdateDummyHealthHUD(float Health, float MaxHealth);
+
     // 轻提示 / 加载
     void ShowToast(const FText& Message, float Duration = 2.0f, const FLinearColor& Color = FLinearColor::White);
     void ShowLoading(const FText& Message);
