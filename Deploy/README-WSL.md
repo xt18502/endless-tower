@@ -221,7 +221,11 @@ CMake 会检查 protobuf ≥ 3.12，并用编译探测确认 `grpc::ServerBuilde
 - 环境变量 `CMAKE_PREFIX_PATH` / `CPATH` / `CPLUS_INCLUDE_PATH` / `LIBRARY_PATH` / `LD_LIBRARY_PATH` 里出现 `/mnt`、`/opt` 或 grpc/protobuf 字样时告警（它们最容易引入第二套安装）；
 - configure 末尾扫描**缓存变量、`CMakeFiles/*.cmake`、`compile_commands.json`、`CMakeUserPresets.json`** 里的 `/mnt/` 路径。这一项专门覆盖“`gRPC_DIR` 已是系统路径，但 `-isystem /mnt/d/grpc_install/include` 仍从缓存/预设里参与编译”的情况，命中时打印来源文件与变量（仓库本身在 `/mnt/...` 下会被排除）。
 
-`dev_wsl_build.sh` 在配置前后各扫一次 `CMakeCache.txt` / `compile_commands.json`：发现 `/mnt/` 就清空构建目录重新配置，仍存在则退出并提示检查 `CMakeUserPresets.json`、环境变量或 `-D` 参数。构建前还会检查所有以 `_DIR` 结尾的环境变量（`re2_DIR` / `gRPC_DIR` / `Protobuf_DIR` 等），指向 `/mnt` 时打印可复制的 `unset` 命令并在本次构建里忽略它们；命令行 `-D*_DIR=/mnt/...` 则直接报错（无法替用户删参数）。`dev_wsl_diagnose.sh` 新增“编译命令与预设”段，打印 `compile_commands.json` 里去重后的 `-isystem` 列表（`/mnt` 路径会标注）和 `CMakeUserPresets.json` 内容，并在“混装检查”段列出所有 `*_DIR` 环境变量及缓存里指向 `/mnt` 的 `*_DIR`。
+`dev_wsl_build.sh` 在配置前后各扫一次 `CMakeCache.txt` / `compile_commands.json`：发现 `/mnt/` 就清空构建目录重新配置，仍存在则退出并提示检查 `CMakeUserPresets.json`、环境变量或 `-D` 参数。构建前还会检查所有以 `_DIR` 结尾的环境变量（`re2_DIR` / `gRPC_DIR` / `Protobuf_DIR` 等），指向 `/mnt` 时打印可复制的 `unset` 命令并在本次构建里忽略它们；命令行 `-D*_DIR=/mnt/...` 则直接报错（无法替用户删参数）。
+
+`unset` 和 `-D` 都无效时，来源通常是预设文件：脚本会解析 `CMakePresets.json` / `CMakeUserPresets.json` 的 `cacheVariables` 与 `environment`，命中 `/mnt` 就打印“文件 + 预设.字段.键 = 值”。`re2_DIR` / `gRPC_DIR` / `Protobuf_DIR` / `absl_DIR` / `utf8_range_DIR` / `c-ares_DIR` 这些已知变量会被自动中和——系统有对应 cmake config 时追加 `-U<VAR> -D<VAR>=<系统路径>`，只有 pkg-config 时（例如 Ubuntu 的 re2）追加 `-U<VAR>` 让 `find_package` 走 pkg-config 回退；其余键（`environment`、未知变量、`CMAKE_CXX_FLAGS` 等）直接 `exit 2` 并给出修复命令。命令行 `-D` 的优先级高于 preset `cacheVariables`，已在 chroot 里实测确认。
+
+`dev_wsl_diagnose.sh` 新增“编译命令与预设”段，打印 `compile_commands.json` 里去重后的 `-isystem` 列表（`/mnt` 路径会标注）和 `CMakeUserPresets.json` 内容，并在“混装检查”段列出所有 `*_DIR` 环境变量及缓存里指向 `/mnt` 的 `*_DIR`。
 
 `.pb.cc/.pb.h` 生成显式使用 `Protobuf_PROTOC_EXECUTABLE`（编译命令行里是绝对路径 `/usr/bin/protoc`），不依赖 `PATH` 里先命中的 protoc，因此 `~/.local/bin/protoc` 之类的旧安装不会再参与生成；同时写入 `generated/protoc_version.txt` 版本戳，protoc 换版本会自动重新生成，避免新旧生成物混用。
 
@@ -289,7 +293,8 @@ CMake configure 阶段也会做同一个链接探测，失败时直接 `FATAL_ER
 - 在 noble 里分别验证 `libmariadb-dev`（只有 `mariadb/mysql.h`）与 `libmariadb-dev-compat`（有 `mysql/mysql.h`）两种布局，并在同一构建目录里自动切换；用无符号的假 `libredis++.so` 触发 redis++ 链接冒烟的 `FATAL_ERROR`；
 - 用 `libprotoc 30.2` 生成一次 `character_growth.pb.h` 后切回系统 3.21：直接 `cmake --build` 会失败，而 `dev_wsl_build.sh` 检测到 `protoc.stamp` 变化后自动删除生成目录、重新生成并构建成功；
 - 在 `/mnt/d/grpc_install` 造一套可用的 gRPC（复制系统头 + 链接系统库）并传 `-DgRPC_DIR=/mnt/d/grpc_install/lib/cmake/grpc`，configure 报 `[缓存变量] gRPC_DIR=/mnt/...`；把 `/mnt` 写进旧 `CMakeCache.txt` 后，`dev_wsl_build.sh` 自动清空构建目录并重建成功；
-- 以 `re2_DIR=/mnt/d/grpc_install/lib/cmake/re2` 运行 `dev_wsl_build.sh`：打印 `unset re2_DIR` 并在本次构建忽略该变量，构建成功；把 `re2_DIR` 写入旧 CMakeCache 时同样自动清空重建。
+- 以 `re2_DIR=/mnt/d/grpc_install/lib/cmake/re2` 运行 `dev_wsl_build.sh`：打印 `unset re2_DIR` 并在本次构建忽略该变量，构建成功；把 `re2_DIR` 写入旧 CMakeCache 时同样自动清空重建；
+- 在 chroot 里把 `re2_DIR=/mnt/d/...` 写进 `CMakePresets.json` 的 `linux-system.cacheVariables`：脚本打印 `linux-system.cacheVariables.re2_DIR = /mnt/...`，追加 `-Ure2_DIR` 后构建成功（缓存里变成 `re2_DIR-NOTFOUND`，gRPC 走 pkg-config）；把 `/mnt` 写进 `CMakeUserPresets.json` 的 `environment` 或换成未知变量 `my_pkg_DIR` 时 `exit 2` 并打印文件、键和值。
 
 以下依赖真实 WSL/Windows 环境，未在沙箱验证，首次使用请留意：
 

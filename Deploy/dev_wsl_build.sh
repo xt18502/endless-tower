@@ -96,6 +96,148 @@ fi
 
 cd "${SERVER_DIR}"
 
+# ---------------------------------------------------------------- 预设扫描
+# unset 环境变量、-D 覆盖都无效，往往是因为 /mnt 路径写在 CMakePresets.json /
+# CMakeUserPresets.json 的 cacheVariables 里：每次 configure 都会把它写回缓存。
+# 这里先解析预设文件，命中 /mnt 就打印文件和键；能映射到系统路径的 *_DIR 用
+# -U<VAR> -D<VAR>=<系统路径> 覆盖（命令行 -D 优先级高于 preset），其余直接 exit 2。
+system_dir_for() {
+    case "$1" in
+        re2_DIR) echo "/usr/lib/x86_64-linux-gnu/cmake/re2" ;;
+        gRPC_DIR) echo "/usr/lib/x86_64-linux-gnu/cmake/grpc" ;;
+        Protobuf_DIR) echo "/usr/lib/x86_64-linux-gnu/cmake/protobuf" ;;
+        absl_DIR) echo "/usr/lib/x86_64-linux-gnu/cmake/absl" ;;
+        utf8_range_DIR) echo "/usr/lib/x86_64-linux-gnu/cmake/utf8_range" ;;
+        c-ares_DIR) echo "/usr/lib/x86_64-linux-gnu/cmake/c-ares" ;;
+        *) echo "" ;;
+    esac
+}
+
+preset_mnt_hits() {
+    local f
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "${SERVER_DIR}/CMakePresets.json" "${SERVER_DIR}/CMakeUserPresets.json" <<'PY'
+import json
+import sys
+
+presets = {}
+for path in sys.argv[1:]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        continue
+    except Exception as exc:  # 解析失败也要把文件报出来，避免静默跳过
+        print(f"HIT|{path}|<parse>|无法解析: {exc}")
+        continue
+    for preset in data.get("configurePresets") or []:
+        name = preset.get("name")
+        if name:
+            presets[name] = dict(preset, __file__=path)
+
+
+def walk(node):
+    """递归找第一个含 /mnt/ 的字符串（cacheVariables 的值允许是对象/数组）。"""
+    if isinstance(node, dict):
+        for value in node.values():
+            found = walk(value)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = walk(value)
+            if found:
+                return found
+    elif isinstance(node, str) and "/mnt/" in node:
+        return node
+    return None
+
+
+for name, preset in presets.items():
+    for field in ("cacheVariables", "environment"):
+        value = preset.get(field)
+        if not value:
+            continue
+        for key, raw in value.items():
+            found = walk(raw)
+            if found:
+                print(f"HIT|{preset['__file__']}|{name}.{field}.{key}|{found}")
+PY
+        return
+    fi
+
+    # 没有 python3 时退回 grep：无法区分是不是当前预设链，命中即按阻断处理
+    for f in "${SERVER_DIR}/CMakePresets.json" "${SERVER_DIR}/CMakeUserPresets.json"; do
+        [ -f "$f" ] || continue
+        grep -n "/mnt/" "$f" 2>/dev/null | sed "s#^#HIT|${f}|<行>|#" || true
+    done
+}
+
+PRESET_ARGS=()
+PRESET_HITS="$(preset_mnt_hits || true)"
+if [ -n "${PRESET_HITS}" ]; then
+    warn "预设文件里存在 /mnt 路径（每次 configure 都会写回缓存，unset 环境变量无效）："
+    printf '%s\n' "${PRESET_HITS}" | sed 's/^HIT|/  /'
+    PRESET_EXIT=0
+    while IFS='|' read -r _tag _pfile _ploc _pval; do
+        [ -n "${_pfile:-}" ] || continue
+        _pvar=""
+        case "${_ploc}" in
+            cacheVariables.*|*.cacheVariables.*) _pvar="${_ploc##*cacheVariables.}" ;;
+        esac
+        case "${_pvar}" in
+            *_DIR) ;;
+            *) _pvar="" ;;
+        esac
+        if [ -z "${_pvar}" ]; then
+            PRESET_EXIT=1
+            continue
+        fi
+        _sys="$(system_dir_for "${_pvar}")"
+        case "${_pvar}" in
+            re2_DIR | gRPC_DIR | Protobuf_DIR | absl_DIR | utf8_range_DIR | c-ares_DIR) ;;
+            *) _pvar="" ;;
+        esac
+        if [ -z "${_pvar}" ]; then
+            PRESET_EXIT=1
+            continue
+        fi
+        if [ -n "${_sys}" ] && [ -d "${_sys}" ]; then
+            PRESET_ARGS+=("-U${_pvar}" "-D${_pvar}=${_sys}")
+            warn "  -> 自动覆盖 ${_pvar}：-U${_pvar} -D${_pvar}=${_sys}（命令行 -D 优先于 preset）"
+        else
+            # 系统没有对应 cmake config（如 Ubuntu 的 re2 只提供 pkg-config）时，
+            # 直接删掉该变量，让 find_package 走 pkg-config 回退。
+            PRESET_ARGS+=("-U${_pvar}")
+            warn "  -> 系统未提供 ${_pvar} 的 cmake config，已用 -U${_pvar} 清除，改由 pkg-config 解析"
+        fi
+    done <<< "${PRESET_HITS}"
+    if [ "${PRESET_EXIT}" -ne 0 ]; then
+        echo "" >&2
+        echo "以下 /mnt 路径无法自动覆盖，请先修复预设（任选其一）：" >&2
+        while IFS='|' read -r _tag _pfile _ploc _pval; do
+            [ -n "${_pfile:-}" ] || continue
+            _pvar=""
+            case "${_ploc}" in
+                cacheVariables.*|*.cacheVariables.*) _pvar="${_ploc##*cacheVariables.}" ;;
+            esac
+            case "${_pvar}" in
+                *_DIR) ;;
+                *) _pvar="" ;;
+            esac
+            case "${_pvar}" in
+                re2_DIR | gRPC_DIR | Protobuf_DIR | absl_DIR | utf8_range_DIR | c-ares_DIR) continue ;;
+            esac
+            echo "  [${_ploc}] ${_pfile} = ${_pval}" >&2
+        done <<< "${PRESET_HITS}"
+        echo "  1) 编辑上面的预设文件，删除 /mnt 的键值（cacheVariables / environment）" >&2
+        echo "  2) 或临时移走：mv Server/CMakeUserPresets.json Server/CMakeUserPresets.json.bak" >&2
+        echo "  3) 若是手工残留的用户预设，直接删除：rm Server/CMakeUserPresets.json" >&2
+        echo "  4) 改用系统路径重新指定，例如 -Dre2_DIR=/usr/lib/x86_64-linux-gnu/cmake/re2" >&2
+        exit 2
+    fi
+fi
+
 # * _DIR 环境变量（re2_DIR / gRPC_DIR / Protobuf_DIR ...）指向 /mnt 时，find_package
 # 会去 D 盘找 config，configure 直接 FATAL。这里先收集、打印可复制的 unset 命令，
 # 并在本次构建的子进程环境里清掉，避免用户手动改 shell。
@@ -163,7 +305,7 @@ if [ -n "${MNT_HITS}" ]; then
 fi
 
 log "配置（linux-system preset）"
-cmake --preset linux-system "$@"
+cmake --preset linux-system ${PRESET_ARGS[@]+"${PRESET_ARGS[@]}"} "$@"
 
 # 配置后再扫：覆盖 -D 参数/预设把 /mnt 带进来的情况；仍存在则说明来源在预设或环境变量里
 MNT_HITS="$(scan_mnt_paths || true)"
@@ -171,7 +313,7 @@ if [ -n "${MNT_HITS}" ]; then
     report_mnt_hits "${MNT_HITS}"
     rm -rf "${BUILD_DIR}"
     log "已清空构建目录，重新配置"
-    cmake --preset linux-system "$@"
+    cmake --preset linux-system ${PRESET_ARGS[@]+"${PRESET_ARGS[@]}"} "$@"
     MNT_HITS="$(scan_mnt_paths || true)"
     if [ -n "${MNT_HITS}" ]; then
         echo "${MNT_HITS}" | head -10 >&2
