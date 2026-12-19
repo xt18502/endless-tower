@@ -65,6 +65,9 @@ powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.p
 
 可选参数：`-VcpkgRoot C:\vcpkg`、`-Triplet x64-windows-static`（静态链接，无 DLL）、`-SkipGenerate`（只装依赖）。
 
+> 编码：`Client/Scripts/*.ps1` 均为 **UTF-8 with BOM**（PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 读，导致中文乱码与
+> `Unexpected token`）。若用编辑器另存，请保留 BOM；或用 PowerShell 7 执行：`pwsh -NoProfile -ExecutionPolicy Bypass -File ...`。
+
 > 未验证点：该脚本编写环境无 Windows / vcpkg / UE，**未实际执行过**。首次运行时请确认
 > vcpkg 版本能正常装 `protobuf`、Triplet 产物名确实是 `libprotobuf.lib`，
 > 以及 VS 自带 vcpkg 位于 `Program Files` 时需要管理员权限。

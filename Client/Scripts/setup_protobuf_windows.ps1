@@ -1,12 +1,12 @@
-<#
+﻿<#
 .SYNOPSIS
     Windows 一键准备 protobuf 运行时并生成网关 pb 代码（可顺带打开 bEnableProtobuf）。
 
 .DESCRIPTION
     流程：
       1. 定位 vcpkg（优先 VS2022 自带的 VC\vcpkg；找不到会提示安装方式）；
-      2. vcpkg install protobuf:<Triplet>（默认 x64-windows，已装过会秒过）；
-      3. 把 installed\<Triplet>\include 与 lib\*.lib 复制到
+      2. vcpkg install protobuf 目标包（默认 x64-windows，已装过会秒过）；
+      3. 把 installed\Triplet\include 与 lib\*.lib 复制到
          Client\Source\ThirdParty\protobuf\{include,lib\win64}（EndlessTower.Build.cs 按此布局接线）；
          动态 Triplet 额外把 bin\*.dll 复制到 Client\Binaries\Win64；
       4. 用 vcpkg 的 protoc 调 generate_proto.ps1，生成 Private\ProtoGen\*.pb.cc；
@@ -352,7 +352,7 @@ if (-not $protoc) {
 找不到 protoc。vcpkg 的 protoc 一般位于：
   $installedRoot\tools\protobuf\protoc.exe
 如果确实没有，可自行安装 protoc 3.x 后手动执行：
-  powershell -ExecutionPolicy Bypass -File Client\Scripts\generate_proto.ps1 -Protoc <protoc.exe 绝对路径>
+  powershell -ExecutionPolicy Bypass -File Client\Scripts\generate_proto.ps1 -Protoc "C:\tools\protoc\bin\protoc.exe"
 或重跑本脚本加 -SkipGenerate 跳过生成。
 "@
 }

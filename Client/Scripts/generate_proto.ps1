@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     从 Server/Common/proto 生成客户端可序列化的 C++ protobuf 代码。
 
