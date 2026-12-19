@@ -46,8 +46,4 @@ public:
 
 private:
     bool ValidateRequest(uint64_t steam_id);
-    bool SavePlayerData(uint64_t steam_id, const std::string& data);
-
-    std::string GetDatabaseKey(uint64_t steam_id);
-    std::string GetCacheKey(uint64_t steam_id);
 };

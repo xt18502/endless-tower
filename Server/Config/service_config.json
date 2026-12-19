@@ -143,6 +143,10 @@
       "5001": ["season", "frost"]
     }
   },
+  "character_growth": {
+    "cache_ttl_seconds": 7200,
+    "levelup_idempotency_ttl_seconds": 604800
+  },
   "gateway": {
     "jwt_secret": "dev-only-change-me",
     "token_ttl_seconds": 7200,

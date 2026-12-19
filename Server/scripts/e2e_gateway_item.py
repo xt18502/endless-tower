@@ -11,7 +11,8 @@
   7. 赛季重置 9 步编排：第 7 步下游不可达时停在进度 6，数据只更新到第 6 步（可续跑）；
   8. 修复下游后同一 season_id 续跑：不重复执行已完成步骤，从第 7 步跑到第 9 步；
   9. 重复执行编排只生效一次（数据哨兵不被二次重置，领奖单不重复生成）；
- 10. 领奖 ClaimReward 以 claim_id 幂等，重复领取返回同一 delivery_ref。
+ 10. 领奖 ClaimReward 以 claim_id 幂等，重复领取返回同一 delivery_ref；
+ 11. 角色成长纵切：首次查询自动建档、查询→升级（满级 495 点）→加点→重置，重复请求只生效一次。
 
 依赖：MySQL 与 Redis 已启动，且 schema.sql 已导入；需要 mysql / redis-cli 命令。
 凭据可用环境变量覆盖：
@@ -216,6 +217,38 @@ def parse_inventory_response(data):
 
 def build_steam_request(steam_id):
     return pb_uint(1, steam_id)
+
+
+def build_levelup_request(steam_id, current_exp, add_exp):
+    return pb_uint(1, steam_id) + pb_uint(2, current_exp) + pb_uint(3, add_exp)
+
+
+def build_allocate_request(steam_id, attribute_type, points):
+    return pb_uint(1, steam_id) + pb_str(2, attribute_type) + pb_uint(3, points)
+
+
+def parse_player_info(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "steam_id": first_uint(fields, 2),
+        "base_level": first_uint(fields, 3),
+        "season_level": first_uint(fields, 4),
+        "available_points": first_uint(fields, 5),
+        "strength": first_uint(fields, 6),
+        "agility": first_uint(fields, 7),
+        "intelligence": first_uint(fields, 8),
+        "constitution": first_uint(fields, 9),
+    }
+
+
+def parse_levelup(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "new_level": first_uint(fields, 2),
+        "points_gained": first_uint(fields, 3),
+    }
 
 
 def build_season_request(steam_id, season_id):
@@ -896,6 +929,94 @@ def main():
 
             stop_process(season_entry)
             processes.remove(season_entry)
+
+            print("== 16. 角色成长纵切：查询→升级→加点→重置（重复请求只生效一次）==")
+            growth_steam = args.steam_id + 3
+            growth_client = WebSocketClient(host, port)
+            json.loads(growth_client.recv_text())
+            growth_client.send_text(json.dumps({"type": "auth", "ticket": "mock:{}".format(growth_steam)}))
+            growth_auth = json.loads(growth_client.recv_text())
+            checker.check(growth_auth.get("type") == "auth_ok",
+                          "新角色 {} 登录成功".format(growth_steam), growth_auth)
+
+            mysql_exec("DELETE FROM player_character WHERE steam_id={}".format(growth_steam))
+            redis_cli("DEL", "cache:player_character:{}".format(growth_steam))
+            redis_delete("levelup:{}:*".format(growth_steam))
+
+            info = parse_player_info(
+                call(growth_client, "CharacterGrowthService", "GetPlayerInfo",
+                     build_steam_request(growth_steam))["payload"])
+            checker.check(info["error_code"] == 0 and info["base_level"] == 1
+                          and info["available_points"] == 0,
+                          "首次查询自动建档（1 级、0 属性点）", info)
+            cache_ttl = redis_cli("TTL", "cache:player_character:{}".format(growth_steam)).stdout.strip()
+            checker.check(cache_ttl.isdigit() and int(cache_ttl) > 0,
+                          "查询后 cache-aside 回填 Redis（TTL>0）", cache_ttl)
+
+            levelup_payload = build_levelup_request(growth_steam, 0, 10 ** 12)
+            levelup = parse_levelup(
+                call(growth_client, "CharacterGrowthService", "LevelUp", levelup_payload)["payload"])
+            checker.check(levelup["error_code"] == 0 and levelup["new_level"] == 100
+                          and levelup["points_gained"] == 495,
+                          "升级采用数值基线：1~100 级每级 5 点，满级共 495 点", levelup)
+            checker.check(redis_cli("EXISTS", "cache:player_character:{}".format(
+                growth_steam)).stdout.strip() == "0", "写操作后缓存已失效（删除而非更新）")
+
+            info = parse_player_info(
+                call(growth_client, "CharacterGrowthService", "GetPlayerInfo",
+                     build_steam_request(growth_steam))["payload"])
+            checker.check(info["base_level"] == 100 and info["available_points"] == 495,
+                          "升级后重新查询拿到最新等级与点数", info)
+
+            replay = parse_levelup(
+                call(growth_client, "CharacterGrowthService", "LevelUp", levelup_payload)["payload"])
+            checker.check(replay["new_level"] == 100 and replay["points_gained"] == 495,
+                          "重复升级请求返回同一结果（levelup:* 幂等）", replay)
+            info = parse_player_info(
+                call(growth_client, "CharacterGrowthService", "GetPlayerInfo",
+                     build_steam_request(growth_steam))["payload"])
+            checker.check(info["available_points"] == 495,
+                          "重复升级请求不重复发放属性点", info)
+
+            for attribute_type, points in (("strength", 200), ("agility", 150)):
+                allocated = parse_error_code(
+                    call(growth_client, "CharacterGrowthService", "AllocateAttribute",
+                         build_allocate_request(growth_steam, attribute_type, points))["payload"])
+                checker.check(allocated == 0, "加点 {} {} 点成功".format(attribute_type, points), allocated)
+
+            info = parse_player_info(
+                call(growth_client, "CharacterGrowthService", "GetPlayerInfo",
+                     build_steam_request(growth_steam))["payload"])
+            checker.check(info["strength"] == 200 and info["agility"] == 150
+                          and info["available_points"] == 145,
+                          "加点后属性与剩余点数正确", info)
+
+            reset_code = parse_error_code(
+                call(growth_client, "CharacterGrowthService", "ResetAttribute",
+                     build_steam_request(growth_steam))["payload"])
+            info = parse_player_info(
+                call(growth_client, "CharacterGrowthService", "GetPlayerInfo",
+                     build_steam_request(growth_steam))["payload"])
+            checker.check(reset_code == 0 and info["available_points"] == 495
+                          and info["strength"] == 0 and info["agility"] == 0,
+                          "重置后属性清零且点数全额退回", info)
+
+            reset_again = parse_error_code(
+                call(growth_client, "CharacterGrowthService", "ResetAttribute",
+                     build_steam_request(growth_steam))["payload"])
+            info = parse_player_info(
+                call(growth_client, "CharacterGrowthService", "GetPlayerInfo",
+                     build_steam_request(growth_steam))["payload"])
+            checker.check(reset_again == 0 and info["available_points"] == 495,
+                          "重复重置只生效一次（点数不翻倍）", info)
+
+            max_levelup = parse_levelup(
+                call(growth_client, "CharacterGrowthService", "LevelUp",
+                     build_levelup_request(growth_steam, 0, 10 ** 12 + 1))["payload"])
+            checker.check(max_levelup["error_code"] != 0 and max_levelup["new_level"] == 100
+                          and max_levelup["points_gained"] == 0,
+                          "满级后继续升级被拒绝", max_levelup)
+            growth_client.close()
 
         client.close()
     finally:
