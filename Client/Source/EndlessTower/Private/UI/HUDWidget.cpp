@@ -20,6 +20,11 @@ void UHUDWidget::BuildContent(UCanvasPanel* Root)
     DummyHealthText->SetText(FText::FromString(TEXT("假人 HP --")));
     DummyHealthText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.55f, 0.35f, 1.0f)));
     PlaceOnCanvas(Root, DummyHealthText, FVector2D(0.0f, 0.0f), FVector2D(0.0f, 0.0f), FVector2D(32.0f, 80.0f));
+
+    ProgressText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("ProgressText"));
+    ProgressText->SetText(FText::FromString(TEXT("金币 --  等级 --")));
+    ProgressText->SetColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.9f, 0.4f, 1.0f)));
+    PlaceOnCanvas(Root, ProgressText, FVector2D(0.0f, 0.0f), FVector2D(0.0f, 0.0f), FVector2D(32.0f, 108.0f));
 }
 
 void UHUDWidget::SetStatus(int32 Floor, int32 Health, int32 Mana, int32 Gold)
@@ -53,4 +58,18 @@ void UHUDWidget::SetDummyHealth(float Health, float MaxHealth)
 
     DummyHealthText->SetText(FText::FromString(
         FString::Printf(TEXT("假人 HP %.0f/%.0f"), Health, MaxHealth)));
+}
+
+void UHUDWidget::SetPlayerProgress(int64 Gold, int32 Level)
+{
+    if (!ProgressText)
+    {
+        return;
+    }
+
+    const FString GoldText = (Gold >= 0) ? FString::Printf(TEXT("%lld"), Gold) : FString(TEXT("--"));
+    const FString LevelText = (Level >= 0) ? FString::Printf(TEXT("%d"), Level) : FString(TEXT("--"));
+
+    ProgressText->SetText(FText::FromString(
+        FString::Printf(TEXT("金币 %s  等级 %s"), *GoldText, *LevelText)));
 }

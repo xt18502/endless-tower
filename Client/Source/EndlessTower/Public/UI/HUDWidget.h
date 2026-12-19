@@ -17,6 +17,8 @@ public:
     void SetStatus(int32 Floor, int32 Health, int32 Mana, int32 Gold);
     void SetPlayerHealth(float Health, float MaxHealth);
     void SetDummyHealth(float Health, float MaxHealth);
+    /** 网关返回的金币/等级；负值表示未知（显示 --） */
+    void SetPlayerProgress(int64 Gold, int32 Level);
 
 protected:
     virtual void BuildContent(UCanvasPanel* Root) override;
@@ -30,4 +32,7 @@ private:
 
     UPROPERTY()
     TObjectPtr<UTextBlock> DummyHealthText;
+
+    UPROPERTY()
+    TObjectPtr<UTextBlock> ProgressText;
 };

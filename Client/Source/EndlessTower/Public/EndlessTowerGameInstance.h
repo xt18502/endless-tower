@@ -11,8 +11,9 @@ class USkillManager;
 class UTowerManager;
 class UUIManager;
 class UAudioManager;
+struct FGatewayFrame;
 
-UCLASS()
+UCLASS(Config = Game)
 class ENDLESSTOWER_API UEndlessTowerGameInstance : public UGameInstance
 {
     GENERATED_BODY()
@@ -36,6 +37,13 @@ public:
 
     void SetIsLoggedIn(bool bInLoggedIn);
     bool IsLoggedIn() const { return bIsLoggedIn; }
+
+    /**
+     * 开发期登录（默认关闭，Config=Game）：
+     * 连接网关 → 发 auth("mock:<DevMockSteamId>") → auth_ok 后拉取 GetCurrency / GetPlayerInfo → 刷新 HUD。
+     * protobuf 开关关闭时只打印「网关未启用」，不建连、不崩。
+     */
+    void StartDevGatewaySession();
 
 protected:
     // Managers
@@ -63,4 +71,25 @@ protected:
     // Game state
     uint64 PlayerSteamID;
     bool bIsLoggedIn;
+
+    // ===== 开发期登录（DefaultGame.ini：[EndlessTower.EndlessTowerGameInstance]）=====
+    /** 开启后 GameMode BeginPlay 会用 mock 票据登录网关并拉一次玩家数据 */
+    UPROPERTY(Config, EditAnywhere, Category = "Dev")
+    bool bDevMockLogin = false;
+
+    /** 开发期 mock SteamID，登录票据为 mock:<DevMockSteamId> */
+    UPROPERTY(Config, EditAnywhere, Category = "Dev")
+    FString DevMockSteamId = TEXT("76561198000000001");
+
+private:
+    void SendDevAuth();
+    void RequestPlayerSnapshot(uint64 SteamId);
+    void RefreshProgressHUD();
+    void ReportGatewayFailure(const TCHAR* What, const FGatewayFrame& Frame);
+
+    bool bDevSessionStarted = false;
+
+    // 最近一次 RPC 结果，-1 表示未知（HUD 显示 --）
+    int64 DevGold = -1;
+    int32 DevLevel = -1;
 };

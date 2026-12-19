@@ -53,6 +53,9 @@ public:
     void UpdatePlayerHealthHUD(float Health, float MaxHealth);
     void UpdateDummyHealthHUD(float Health, float MaxHealth);
 
+    /** 网关数据：金币与等级（负值表示未知，HUD 显示 --） */
+    void UpdateProgressHUD(int64 Gold, int32 Level);
+
     // 轻提示 / 加载
     void ShowToast(const FText& Message, float Duration = 2.0f, const FLinearColor& Color = FLinearColor::White);
     void ShowLoading(const FText& Message);

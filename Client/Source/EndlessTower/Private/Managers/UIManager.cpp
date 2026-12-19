@@ -376,6 +376,14 @@ void UUIManager::UpdateDummyHealthHUD(float Health, float MaxHealth)
     }
 }
 
+void UUIManager::UpdateProgressHUD(int64 Gold, int32 Level)
+{
+    if (UHUDWidget* HUD = Cast<UHUDWidget>(EnsureRouteWidget(UIRoutes::HUD)))
+    {
+        HUD->SetPlayerProgress(Gold, Level);
+    }
+}
+
 void UUIManager::ShowHUD(bool bShow)
 {
     if (bShow)

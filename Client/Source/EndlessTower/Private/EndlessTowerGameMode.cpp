@@ -38,6 +38,9 @@ void AEndlessTowerGameMode::BeginPlay()
         {
             UIManager->ShowMainMenu();
         }
+
+        // 开发期登录（默认关闭，见 DefaultGame.ini）：连网关 → auth(mock:<id>) → 拉金币/等级刷 HUD
+        GameInstance->StartDevGatewaySession();
     }
 
     UE_LOG(LogTemp, Log, TEXT("EndlessTowerGameMode BeginPlay"));
