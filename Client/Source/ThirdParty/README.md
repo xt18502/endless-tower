@@ -70,7 +70,36 @@ powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.p
 7. 打印开关设置步骤，或按 `-EnableSwitch` 直接改 `bEnableProtobuf = true`。
 
 可选参数：`-VcpkgRoot C:\vcpkg`（独立 vcpkg，支持只给源码目录，脚本会 bootstrap）、
+`-ProtobufRoot D:\grpc_install`（直接复用已有 protobuf 安装，跳过 vcpkg）、
 `-Triplet x64-windows-static`（静态链接，无 DLL）、`-SkipGenerate`（只装依赖）。
+
+### 已有 protobuf 安装（跳过 vcpkg）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1 -ProtobufRoot D:\grpc_install -EnableSwitch
+```
+
+要求该目录下能找到：`include\google\protobuf\**`、`libprotobuf.lib`（任意子目录）、`protoc.exe`（`bin` 或任意子目录）。
+脚本会校验 `protoc --version` 与头文件里 `PROTOBUF_VERSION` 的主/次版本，**不一致直接报错**（避免生成出不兼容的 pb 代码）。
+
+### 日志与排错
+
+`vcpkg install`、`bootstrap-vcpkg.bat`、`git clone`、`protoc --version` 的完整输出都会追加到
+`%TEMP%\EndlessTowerProtobufSetup.log`；任一步失败会打印最后 40 行并给出该路径。
+VS 自带 vcpkg 走 manifest 模式时会先执行 `vcpkg x-update-baseline --add-initial-baseline` 补 baseline。
+
+### GitHub 网络受限时的替代方案
+
+1. **直接复用已有 protobuf**（最省事）：`-ProtobufRoot D:\grpc_install`，不需要访问 GitHub；
+2. **手动准备 classic vcpkg**：从内网镜像/离线包获取 vcpkg，执行 `bootstrap-vcpkg.bat`，再
+   `-VcpkgRoot "C:\vcpkg"`；
+3. **走代理**：
+   ```powershell
+   $env:HTTPS_PROXY = "http://127.0.0.1:7890"
+   git config --global http.proxy http://127.0.0.1:7890
+   ```
+   然后重跑脚本（bootstrap 与 vcpkg 下载都会走代理）；
+4. **离线包**：把 `vcpkg` 目录与 `downloads\` 缓存一起拷到本机，再用 `-VcpkgRoot` 指定。
 
 > 编码：`Client/Scripts/*.ps1` 均为 **UTF-8 with BOM**（PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 读，导致中文乱码与
 > `Unexpected token`）。若用编辑器另存，请保留 BOM；或用 PowerShell 7 执行：`pwsh -NoProfile -ExecutionPolicy Bypass -File ...`。
