@@ -108,11 +108,11 @@ void AEndlessTowerGameMode::OnPlayerJoined(APlayerController* NewPlayer)
             GameInstance->SetPlayerSteamID(SteamID);
             GameInstance->SetIsLoggedIn(true);
 
-            // Connect to server
+            // Connect to gateway (address comes from Config/DefaultGame.ini)
             UNetworkManager* NetworkManager = GameInstance->GetNetworkManager();
             if (NetworkManager)
             {
-                NetworkManager->ConnectToServer("localhost:8000");
+                NetworkManager->ConnectToGateway();
             }
         }
     }

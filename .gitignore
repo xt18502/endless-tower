@@ -27,3 +27,17 @@ $RECYCLE.BIN/
 Server/build/
 Server/out/
 Server/logs/
+
+# Unreal Engine 构建产物
+Client/Binaries/
+Client/Build/
+Client/Intermediate/
+Client/Saved/
+Client/DerivedDataCache/
+Client/.vs/
+*.sln
+*.suo
+*.VC.db
+
+# 第三方生成的 proto 代码（Client/Scripts/generate_proto.ps1 生成，不入库）
+Client/Source/EndlessTower/Private/ProtoGen/
