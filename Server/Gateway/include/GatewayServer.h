@@ -6,6 +6,9 @@
 
 #include <grpcpp/generic/generic_stub.h>
 #include <grpcpp/grpcpp.h>
+// gRPC 1.30（Ubuntu 22.04）的 grpcpp.h 不会间接包含 ClientAsyncResponseReader，
+// 需要显式包含；1.51 该头文件仍在（转发到官方声明）。
+#include <grpcpp/support/async_unary_call.h>
 
 #include <atomic>
 #include <chrono>

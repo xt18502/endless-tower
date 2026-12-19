@@ -5,10 +5,9 @@
 #include <string>
 #include <vector>
 
-namespace grpc
-{
-    class Channel;
-}
+// gRPC 1.30（Ubuntu 22.04）里 grpc::Channel 是 typedef，不能前置声明成 class；
+// 统一包含官方头文件，避免新老版本差异。
+#include <grpcpp/channel.h>
 
 // 赛季重置同步编排（D-07）。
 //

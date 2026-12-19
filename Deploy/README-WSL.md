@@ -17,7 +17,7 @@ Deploy/
 | 项 | 要求 |
 | --- | --- |
 | Windows | Windows 10 21H2+ / Windows 11，已启用 WSL2 |
-| 发行版 | Ubuntu 22.04+ 或 Debian 12+（脚本会检测 `ID`，其他发行版直接报错退出） |
+| 发行版 | Ubuntu 22.04 / 24.04、Debian 12+（脚本会检测 `ID`，其他发行版直接报错退出） |
 | 磁盘 | 建议把仓库放在 WSL 文件系统内（`~/endless-tower`），不要放 `/mnt/c`，否则编译明显变慢 |
 | 网络 | 首次安装需要访问 apt 源；`redis-plus-plus` 缺包时需要访问 GitHub |
 
@@ -171,11 +171,35 @@ curl.exe http://localhost:8000/healthz
 - 一般不需要改 Windows 防火墙（WSL2 是 NAT 出站）；公司 VPN/安全软件可能拦截本地端口转发，必要时临时关闭验证。
 - 服务默认只监听回环以外的 `0.0.0.0`（Gateway）与 `127.0.0.1`（各微服务），因此只有网关端口需要对 Windows 暴露。
 
-## 8. 常见问题
+## 8. 构建报错？先跑诊断
+
+```bash
+bash Deploy/dev_wsl_diagnose.sh          # 环境信息 + 复现一次 configure
+bash Deploy/dev_wsl_diagnose.sh --build  # 再加一次完整编译
+bash Deploy/dev_wsl_diagnose.sh --fresh  # 清空构建目录后诊断
+```
+
+脚本会打印发行版、编译器、CMake、Ninja、protoc、gRPC（含 CMake config/pkg-config）、MySQL 客户端、Redis、redis-plus-plus 的版本，并在失败时给出**失败的命令**与关键日志（日志保存在 `Server/logs/diagnose-*.log`）。
+
+### 版本兼容矩阵
+
+| 发行版 | gRPC / protobuf | 构建 | 说明 |
+| --- | --- | --- | --- |
+| Debian 13 | 1.51 / 3.21 | 通过 | 系统提供 gRPCConfig.cmake |
+| Ubuntu 24.04 | 1.51 / 3.21 | 通过 | 系统提供 gRPCConfig.cmake；GCC 13 对 fmt 9 的误报已在 CMake 中定向关闭 |
+| Ubuntu 22.04 | 1.30 / 3.12 | 通过 | 无 gRPCConfig.cmake，CMake 自动回退 pkg-config；需 pull 最新代码（见下方两条已修复报错） |
+
+CMake 会检查 protobuf ≥ 3.12，并用编译探测确认 `grpc::ServerBuilder::experimental()`（服务端拦截器 API）是否存在；不满足时直接给出可执行的修复建议，而不是抛出晦涩的模板错误。
+
+## 9. 常见问题
 
 | 现象 | 处理 |
 | --- | --- |
 | `dev_wsl_setup.sh` 报“仅支持 Ubuntu/Debian” | 脚本只支持 apt 系；其他发行版需自行装依赖 |
+| `Could not find a package configuration file provided by "gRPC"` | 已修复：CMake 在找不到 gRPCConfig.cmake 时回退 pkg-config；确认代码是最新提交 |
+| `using typedef-name 'grpc::Channel' after 'class'` | 已修复：gRPC 1.30 里 `Channel` 是 typedef，改为包含 `<grpcpp/channel.h>` |
+| `'ClientAsyncResponseReader' is not a member of 'grpc'` | 已修复：gRPC 1.30 的 `grpcpp.h` 不间接包含该模板，显式包含 `<grpcpp/support/async_unary_call.h>` |
+| `warning: ... [-Warray-bounds=] / [-Wstringop-overflow=]`（fmt 头文件） | GCC 13 + fmt 9 已知误报，CMake 对 GCC ≥ 13 定向关闭 |
 | `CMake Error: redis-plus-plus not found` | 重新执行 `dev_wsl_setup.sh`；源码安装后确认 `sudo ldconfig` 已执行 |
 | `Access denied for user 'endless'` | 用环境变量改成实际账号密码，或重跑 setup 重置授权 |
 | 端口被占用 / 服务起不来 | `bash Deploy/dev_down.sh`，再 `ss -ltnp \| grep 800` 确认释放 |
@@ -184,13 +208,17 @@ curl.exe http://localhost:8000/healthz
 | 编译很慢 | 确认仓库在 WSL 文件系统（`~/`）而不是 `/mnt/c` |
 | 时间不同步导致票据过期 | `sudo hwclock -s` 或在 WSL 里重启 |
 
-## 9. 脚本验证范围
+## 10. 脚本验证范围
 
-已在 **Debian 13（trixie）** 沙箱内实测：`dev_wsl_setup.sh`（依赖已存在时走幂等分支）、`dev_wsl_build.sh`、`dev_up.sh` + `curl /healthz`、`dev_down.sh`。
+已在以下环境实测 `dev_wsl_setup.sh`（依赖分支）、`dev_wsl_build.sh`、`dev_up.sh` + `curl /healthz`、`dev_down.sh`、`dev_wsl_diagnose.sh`：
+
+- **Debian 13（trixie）**：gRPC 1.51.1 / protobuf 3.21.12 / GCC 14，干净构建 **0 warning**，10 个可执行文件；
+- **Ubuntu 22.04（jammy，debootstrap + chroot）**：gRPC 1.30.2 / protobuf 3.12.4 / GCC 11，配置（pkg-config 回退）+ 完整编译通过，**0 warning**，10 个可执行文件；
+- **Ubuntu 24.04（noble，debootstrap + chroot）**：gRPC 1.51.1 / protobuf 3.21.12 / GCC 13，配置 + 完整编译通过，**0 warning**，10 个可执行文件。
 
 以下依赖真实 WSL/Windows 环境，未在沙箱验证，首次使用请留意：
 
-- Ubuntu 22.04 的 gRPC 1.30 / protobuf 3.12 版本较旧，可能不满足拦截器等新 API，建议 Ubuntu 24.04+ 或 Debian 12+；
-- `systemctl` 托管 MariaDB/Redis 的分支（沙箱内无 systemd，走的是 `service` / 直接 `redis-server --daemonize`）；
+- `systemctl` 托管 MariaDB/Redis 的分支（chroot 内无 systemd，走的是 `service` / 直接 `redis-server --daemonize`）；
 - Windows `localhost` 转发与 `.wslconfig`；
-- apt 源的 `libredis-plus-plus-dev` 包是否存在（缺失时脚本会源码构建，需要能访问 GitHub）。
+- apt 源的 `libredis-plus-plus-dev` 包是否存在（缺失时脚本会源码构建，需要能访问 GitHub；本次三个环境都是源码构建）；
+- WSL 首次 apt 安装的实际耗时与磁盘占用。
