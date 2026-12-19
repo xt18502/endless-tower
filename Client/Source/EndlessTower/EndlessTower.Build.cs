@@ -45,7 +45,7 @@ public class EndlessTower : ModuleRules
         //      protobuf 4+/33.x 还需要 absl_*.lib 等同目录静态库）
         //   2) 执行 Client/Scripts/generate_proto.ps1 生成 Private/ProtoGen
         //   3) 把本开关改为 true，重新生成工程文件并编译
-        bool bEnableProtobuf = false;
+        bool bEnableProtobuf = true;
 
         string ModuleRoot = Path.GetFullPath(Path.Combine(ModuleDirectory, "..", ".."));
         string ProjectRoot = Target.ProjectFile != null ? Target.ProjectFile.Directory.FullName : ModuleRoot;
