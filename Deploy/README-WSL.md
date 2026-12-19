@@ -1,0 +1,196 @@
+# WSL2 原生开发环境
+
+本目录提供一套 WSL2（Ubuntu / Debian）原生的服务端开发脚本：装依赖、建库、编译、拉起 10 个进程、停止。
+不依赖 Docker，也不需要 Windows 侧安装 MySQL/Redis。
+
+```
+Deploy/
+├── dev_wsl_setup.sh   # 装依赖 + 初始化 MariaDB + 启动 Redis（可重复执行）
+├── dev_wsl_build.sh   # cmake --preset linux-system + 编译
+├── dev_up.sh          # 启动 Gateway + 9 个服务，PID/日志管理
+├── dev_down.sh        # 按 PID 文件停止
+└── README-WSL.md      # 本文档
+```
+
+## 1. 前置条件
+
+| 项 | 要求 |
+| --- | --- |
+| Windows | Windows 10 21H2+ / Windows 11，已启用 WSL2 |
+| 发行版 | Ubuntu 22.04+ 或 Debian 12+（脚本会检测 `ID`，其他发行版直接报错退出） |
+| 磁盘 | 建议把仓库放在 WSL 文件系统内（`~/endless-tower`），不要放 `/mnt/c`，否则编译明显变慢 |
+| 网络 | 首次安装需要访问 apt 源；`redis-plus-plus` 缺包时需要访问 GitHub |
+
+没装 WSL2 时，在 PowerShell（管理员）执行：
+
+```powershell
+wsl --install -d Ubuntu
+wsl --set-default-version 2
+wsl -l -v          # 确认 VERSION 为 2
+```
+
+## 2. 从零到健康检查
+
+以下命令都在 WSL2 终端里执行。
+
+```bash
+# 1) 取代码（示例路径，换成你的仓库地址）
+mkdir -p ~/work && cd ~/work
+git clone <repo-url> endless-tower
+cd endless-tower
+
+# 2) 装依赖 + 建库 + 起 Redis（需要 sudo；可重复执行）
+bash Deploy/dev_wsl_setup.sh
+
+# 3) 编译（产物在 Server/out/build/linux-system/bin）
+bash Deploy/dev_wsl_build.sh
+
+# 4) 注入开发期 JWT 密钥并启动（未设置时脚本会用开发默认值并告警）
+export ENDLESS_TOWER_JWT_SECRET="$(openssl rand -hex 24)"
+bash Deploy/dev_up.sh
+
+# 5) 健康检查
+curl -s http://localhost:8000/healthz | python3 -m json.tool
+```
+
+`/healthz` 会返回网关自身状态、上游 9 个服务的连通性和 mock 票据开关，例如：
+
+```json
+{
+  "service": "Gateway",
+  "status": "ok",
+  "services": { "CharacterGrowthService": "up", "ItemService": "up" },
+  "mock_ticket": true
+}
+```
+
+停止服务：
+
+```bash
+bash Deploy/dev_down.sh
+```
+
+## 3. 端口与进程
+
+| 端口 | 服务 | 说明 |
+| --- | --- | --- |
+| 8000 | Gateway | WebSocket 接入 + HTTP `/healthz`、`/` |
+| 8001 | CharacterGrowthService | 角色成长 |
+| 8002 | SkillSystemService | 技能 |
+| 8003 | TowerClimbService | 爬塔 |
+| 8004 | SkillResonanceService | 技能共鸣 |
+| 8005 | SeasonService | 赛季编排 |
+| 8006 | TradingService | 自由交易 |
+| 8007 | SteamService | Steam 票据校验 |
+| 8008 | AntiCheatService | 反作弊 |
+| 8009 | ItemService | 道具与货币 |
+
+日志：`Server/logs/<服务名>.out`；PID：`Server/logs/run/<服务名>.pid`。
+进程是普通后台进程，不是 systemd 服务，关掉 WSL 终端不会自动停止，重新开终端后仍可用 `dev_down.sh` 停。
+
+## 4. 配置与环境变量
+
+配置基线是 `Server/Config/service_config.json`，运行时用环境变量覆盖敏感项（**不要把密钥写进配置文件**）：
+
+| 变量 | 作用 | 默认 |
+| --- | --- | --- |
+| `ENDLESS_TOWER_JWT_SECRET` | 网关 JWT 签名密钥，生产必填 | 开发默认值（告警） |
+| `ENDLESS_TOWER_SERVICE_TOKEN` | 服务间内部调用令牌（身份拦截器用） | 开发默认值（告警） |
+| `ENDLESS_TOWER_CONFIG` | 配置文件路径 | `Server/Config/service_config.json` |
+| `ENDLESS_TOWER_LOG_DIR` | 日志目录 | `Server/logs` |
+| `ENDLESS_TOWER_BUILD_DIR` | 构建目录 | `Server/out/build/linux-system` |
+| `ENDLESS_TOWER_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE` | MariaDB 连接 | `127.0.0.1:3306 endless/EndlessDev123 endless_tower` |
+| `ENDLESS_TOWER_REDIS_HOST/PORT/PASSWORD` | Redis 连接 | `127.0.0.1:6379` 无密码 |
+
+本地密钥可以放在 `Deploy/dev.env`（`dev_up.sh` 会自动加载，**该文件不要提交**）：
+
+```bash
+# Deploy/dev.env
+export ENDLESS_TOWER_JWT_SECRET="$(openssl rand -hex 24)"
+export ENDLESS_TOWER_SERVICE_TOKEN="$(openssl rand -hex 24)"
+```
+
+## 5. mock 登录与接口调用
+
+开发期 `gateway.allow_mock_ticket=true`，票据格式为 `mock:<steam_id>`：
+网关握手后发 `auth` 消息，返回 JWT；之后的 `call` 消息带 `token` 转发到 gRPC。
+
+用 e2e 脚本里的 WebSocket 客户端可以直接验证（无需 protoc）：
+
+```bash
+cd Server
+python3 scripts/e2e_gateway_item.py --gateway 127.0.0.1:8000
+```
+
+也可以自己用任意 WebSocket 客户端连 `ws://localhost:8000`：
+
+```json
+{"type":"auth","ticket":"mock:76561198000000001"}
+{"type":"call","id":"1","service":"CharacterGrowthService","method":"GetPlayerInfo","payload":"<base64 protobuf>","ts":1700000000000}
+```
+
+需要注意：`x-steam-id` 由网关按 JWT 注入 gRPC metadata，请求体里的 `steam_id` 必须与之一致，否则返回 `PERMISSION_DENIED`。
+
+## 6. 端到端测试
+
+方式一：脚本自己拉起一套服务（会占用 8000-8009，建议先 `dev_down.sh`）：
+
+```bash
+cd Server
+ENDLESS_TOWER_MYSQL_USER=endless ENDLESS_TOWER_MYSQL_PASSWORD=EndlessDev123 \
+python3 scripts/e2e_gateway_item.py --bin-dir out/build/linux-system/bin --start
+```
+
+方式二：复用 `dev_up.sh` 已经启动的服务：
+
+```bash
+cd Server
+python3 scripts/e2e_gateway_item.py --gateway 127.0.0.1:8000
+```
+
+失败时先看 `Server/logs/<服务名>.out`，脚本也会打印日志路径。
+
+## 7. Windows 侧访问 WSL2 服务
+
+WSL2 默认开启 `localhostForwarding`，Windows 里直接访问 `localhost` 即可，不需要知道 WSL 的 IP：
+
+```powershell
+curl.exe http://localhost:8000/healthz
+```
+
+- WebSocket 同理：`ws://localhost:8000`（客户端不要写 `127.0.0.1` 之外的 WSL IP）。
+- 若 `localhost` 不通，先在 WSL 里确认 `curl 127.0.0.1:8000/healthz` 正常，再检查 Windows 用户目录下 `.wslconfig`：
+
+  ```ini
+  [wsl2]
+  localhostForwarding=true
+  ```
+
+  改完执行 `wsl --shutdown` 重启 WSL。
+- 兜底方案：用 `hostname -I` 拿到 WSL IP（如 `172.24.x.x`），Windows 侧访问 `http://172.24.x.x:8000`。该 IP 每次重启可能变化。
+- 一般不需要改 Windows 防火墙（WSL2 是 NAT 出站）；公司 VPN/安全软件可能拦截本地端口转发，必要时临时关闭验证。
+- 服务默认只监听回环以外的 `0.0.0.0`（Gateway）与 `127.0.0.1`（各微服务），因此只有网关端口需要对 Windows 暴露。
+
+## 8. 常见问题
+
+| 现象 | 处理 |
+| --- | --- |
+| `dev_wsl_setup.sh` 报“仅支持 Ubuntu/Debian” | 脚本只支持 apt 系；其他发行版需自行装依赖 |
+| `CMake Error: redis-plus-plus not found` | 重新执行 `dev_wsl_setup.sh`；源码安装后确认 `sudo ldconfig` 已执行 |
+| `Access denied for user 'endless'` | 用环境变量改成实际账号密码，或重跑 setup 重置授权 |
+| 端口被占用 / 服务起不来 | `bash Deploy/dev_down.sh`，再 `ss -ltnp \| grep 800` 确认释放 |
+| `healthz` 显示 `degraded` | 看 `Server/logs/<服务名>.out`，多为 MySQL/Redis 未启动 |
+| WSL 里正常、Windows `localhost` 不通 | 见第 7 节 `.wslconfig` 与 WSL IP 兜底 |
+| 编译很慢 | 确认仓库在 WSL 文件系统（`~/`）而不是 `/mnt/c` |
+| 时间不同步导致票据过期 | `sudo hwclock -s` 或在 WSL 里重启 |
+
+## 9. 脚本验证范围
+
+已在 **Debian 13（trixie）** 沙箱内实测：`dev_wsl_setup.sh`（依赖已存在时走幂等分支）、`dev_wsl_build.sh`、`dev_up.sh` + `curl /healthz`、`dev_down.sh`。
+
+以下依赖真实 WSL/Windows 环境，未在沙箱验证，首次使用请留意：
+
+- Ubuntu 22.04 的 gRPC 1.30 / protobuf 3.12 版本较旧，可能不满足拦截器等新 API，建议 Ubuntu 24.04+ 或 Debian 12+；
+- `systemctl` 托管 MariaDB/Redis 的分支（沙箱内无 systemd，走的是 `service` / 直接 `redis-server --daemonize`）；
+- Windows `localhost` 转发与 `.wslconfig`；
+- apt 源的 `libredis-plus-plus-dev` 包是否存在（缺失时脚本会源码构建，需要能访问 GitHub）。
