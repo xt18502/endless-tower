@@ -96,6 +96,46 @@ fi
 
 cd "${SERVER_DIR}"
 
+# * _DIR 环境变量（re2_DIR / gRPC_DIR / Protobuf_DIR ...）指向 /mnt 时，find_package
+# 会去 D 盘找 config，configure 直接 FATAL。这里先收集、打印可复制的 unset 命令，
+# 并在本次构建的子进程环境里清掉，避免用户手动改 shell。
+MNT_DIR_ENV=""
+ENV_DUMP="$(env)"
+while IFS= read -r _line; do
+    [ -n "${_line}" ] || continue
+    _name="${_line%%=*}"
+    case "${_name}" in
+        *_DIR) ;;
+        *) continue ;;
+    esac
+    _value="${_line#*=}"
+    case "${_value}" in
+        *"/mnt/"*) MNT_DIR_ENV="${MNT_DIR_ENV}${_name}=${_value}"$'\n' ;;
+    esac
+done <<< "${ENV_DUMP}"
+
+if [ -n "${MNT_DIR_ENV}" ]; then
+    warn "检测到指向 /mnt 的 *_DIR 环境变量，本次构建将忽略它们："
+    printf '%s' "${MNT_DIR_ENV}" | sed 's/^/  /'
+    echo "  可复制到当前 shell 彻底清理："
+    printf '%s' "${MNT_DIR_ENV}" | sed 's/=.*//' | sed 's/^/    unset /'
+    while IFS= read -r _line; do
+        [ -n "${_line}" ] || continue
+        unset "${_line%%=*}"
+    done <<< "${MNT_DIR_ENV}"
+fi
+
+# 命令行 -Dxxx_DIR=/mnt/... 无法替用户删除，直接报错并给出改法
+for _arg in "$@"; do
+    case "${_arg}" in
+        *"/mnt/"*)
+            warn "命令行参数包含 /mnt 路径，拒绝继续：${_arg}"
+            echo "请去掉该参数，改用系统路径，例如：-DgRPC_DIR=/usr/lib/x86_64-linux-gnu/cmake/grpc" >&2
+            exit 2
+            ;;
+    esac
+done
+
 # /mnt 路径污染：CMakeCache / compile_commands.json 里残留 -isystem /mnt/d/grpc_install/include
 # 时，gRPC_DIR 可能已经是系统路径，configure 的前缀检查看不出来，但编译会用 D 盘头文件。
 # 配置前先扫一遍（旧缓存/旧 compile_commands 会让 configure 自己 FATAL），发现即清空重配。

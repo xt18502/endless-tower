@@ -243,13 +243,31 @@ item "CPATH" "${CPATH:-<未设置>}"
 item "CPLUS_INCLUDE_PATH" "${CPLUS_INCLUDE_PATH:-<未设置>}"
 item "LIBRARY_PATH" "${LIBRARY_PATH:-<未设置>}"
 item "LD_LIBRARY_PATH" "${LD_LIBRARY_PATH:-<未设置>}"
+# 所有 *_DIR 环境变量（re2_DIR / gRPC_DIR / Protobuf_DIR / absl_DIR ...）都可能指向第二套安装
+DIR_ENV_LIST="$(env | grep -E '^[A-Za-z_][A-Za-z0-9_]*_DIR=' | sort)"
+if [ -n "${DIR_ENV_LIST}" ]; then
+    echo "  *_DIR 环境变量："
+    echo "${DIR_ENV_LIST}" | sed 's/^/    /'
+    if printf '%s\n' "${DIR_ENV_LIST}" | grep -q "/mnt/"; then
+        warn "上面的 *_DIR 有 /mnt 路径，会覆盖系统包；可复制清理："
+        printf '%s\n' "${DIR_ENV_LIST}" | grep "/mnt/" | sed 's/=.*//' | sed 's/^/    unset /'
+    fi
+else
+    item "*_DIR 环境变量" "无"
+fi
 CACHED_PROTOC=""
 if [ -f "${BUILD_DIR}/CMakeCache.txt" ]; then
     item "缓存 gRPC_DIR" "$(sed -n 's/^gRPC_DIR:PATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
     item "缓存 Protobuf_DIR" "$(sed -n 's/^Protobuf_DIR:PATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
+    item "缓存 re2_DIR" "$(sed -n 's/^re2_DIR:PATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
     CACHED_PROTOC="$(sed -n 's/^Protobuf_PROTOC_EXECUTABLE:FILEPATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
     item "缓存 Protobuf_PROTOC_EXECUTABLE" "${CACHED_PROTOC}"
     item "缓存 Protobuf_INCLUDE_DIR" "$(sed -n 's/^Protobuf_INCLUDE_DIR:PATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"
+    CACHED_MNT_DIRS="$(grep -E '^[A-Za-z_][A-Za-z0-9_]*_DIR:[A-Z]+=/mnt/' "${BUILD_DIR}/CMakeCache.txt" | head -10)"
+    if [ -n "${CACHED_MNT_DIRS}" ]; then
+        echo "  缓存里指向 /mnt 的 *_DIR："
+        echo "${CACHED_MNT_DIRS}" | sed 's/^/    /'
+    fi
 fi
 if have protoc; then
     item "which -a protoc" "$(which -a protoc 2>/dev/null | tr '\n' ' ')"
