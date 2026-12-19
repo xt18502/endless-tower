@@ -1,6 +1,7 @@
 #include "Tower/TowerFloorActor.h"
 
 #include "Character/DummyTarget.h"
+#include "CollisionQueryParams.h"
 #include "Components/StaticMeshComponent.h"
 #include "EndlessTowerGameInstance.h"
 #include "Engine/World.h"
@@ -97,17 +98,35 @@ void ATowerFloorActor::BuildFloor(int32 InFloorNumber, int32 InSeed)
     FRandomStream Rng(InSeed + InFloorNumber * 7919);
 
     constexpr int32 NumRooms = 3;
-    constexpr float WallHeight = 320.0f;
+    // 墙高 600：角色跳跃约 90cm，任何跳跃都翻不出去
+    constexpr float WallHeight = 600.0f;
     constexpr float DoorGap = 300.0f;
     constexpr float WallThickness = 40.0f;
     constexpr float CorridorWidth = 300.0f;
 
-    float CursorX = 0.0f;
+    // 先把房间尺寸/走廊长度摇出来，才能让第一间房的中心正好落在原点
+    TArray<float> RoomWidths;
+    TArray<float> RoomDepths;
+    TArray<float> CorridorLengths;
+    RoomWidths.Reserve(NumRooms);
+    RoomDepths.Reserve(NumRooms);
+    for (int32 Index = 0; Index < NumRooms; ++Index)
+    {
+        RoomWidths.Add(Rng.FRandRange(900.0f, 1300.0f));
+        RoomDepths.Add(Rng.FRandRange(900.0f, 1300.0f));
+    }
+    for (int32 Index = 0; Index < NumRooms - 1; ++Index)
+    {
+        CorridorLengths.Add(Rng.FRandRange(400.0f, 700.0f));
+    }
+
+    // 第一间房中心对齐塔层原点（不再以原点为墙边），出生点距墙 450–650cm
+    float CursorX = -RoomWidths[0] * 0.5f;
 
     for (int32 RoomIndex = 0; RoomIndex < NumRooms; ++RoomIndex)
     {
-        const float RoomWidth = Rng.FRandRange(900.0f, 1300.0f);
-        const float RoomDepth = Rng.FRandRange(900.0f, 1300.0f);
+        const float RoomWidth = RoomWidths[RoomIndex];
+        const float RoomDepth = RoomDepths[RoomIndex];
         const FVector RoomCenter(CursorX + RoomWidth * 0.5f, 0.0f, 0.0f);
 
         // 地板
@@ -122,7 +141,7 @@ void ATowerFloorActor::BuildFloor(int32 InFloorNumber, int32 InSeed)
 
         if (RoomIndex < NumRooms - 1)
         {
-            const float CorridorLength = Rng.FRandRange(400.0f, 700.0f);
+            const float CorridorLength = CorridorLengths[RoomIndex];
             const FVector CorridorCenter(CursorX + CorridorLength * 0.5f, 0.0f, 0.0f);
 
             AddBox(CorridorCenter + FVector(0.0f, 0.0f, -10.0f), FVector(CorridorLength, CorridorWidth, 20.0f), TEXT("CorridorFloor"));
@@ -140,6 +159,26 @@ void ATowerFloorActor::BuildFloor(int32 InFloorNumber, int32 InSeed)
     StartLocation = GetActorLocation() + FVector(FirstCenter.X, FirstCenter.Y, 120.0f);
     PortalLocation = GetActorLocation() + FVector(LastCenter.X, LastCenter.Y, 0.0f);
 
+    // 出生点若与其它碰撞体（地图自带墙体/地面）重叠，逐级抬高，避免卡墙/卡地板
+    if (UWorld* World = GetWorld())
+    {
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(FloorSpawnCheck), false, this);
+        const FCollisionShape Capsule = FCollisionShape::MakeCapsule(42.0f, 96.0f);
+        for (int32 Attempt = 0; Attempt < 8; ++Attempt)
+        {
+            if (!World->OverlapBlockingTestByChannel(StartLocation, FQuat::Identity, ECC_Pawn, Capsule, Params))
+            {
+                break;
+            }
+
+            StartLocation.Z += 100.0f;
+            UE_LOG(LogTemp, Warning, TEXT("[TowerFloor] 出生点被碰撞体占用，抬高至 Z=%.0f"), StartLocation.Z);
+        }
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[TowerFloor] 出生点 (%.0f, %.0f, %.0f)，距最近墙 %.0fcm"),
+        StartLocation.X, StartLocation.Y, StartLocation.Z, GetDistanceToNearestWall(StartLocation));
+
     const int32 DummyCount = Rng.RandRange(3, 5);
     SpawnDummies(Rng, DummyCount);
     AliveDummies = Dummies.Num();
@@ -156,15 +195,28 @@ void ATowerFloorActor::SpawnDummies(FRandomStream& Rng, int32 DummyCount)
         return;
     }
 
+    const FVector RelativeStart = StartLocation - GetActorLocation();
+
     for (int32 Index = 0; Index < DummyCount; ++Index)
     {
-        const int32 RoomIndex = Rng.RandRange(0, RoomBounds.Num() - 1);
-        const FBox& Room = RoomBounds[RoomIndex];
+        FVector RelativeLocation = FVector::ZeroVector;
 
-        const FVector RelativeLocation(
-            Rng.FRandRange(Room.Min.X + 250.0f, Room.Max.X - 250.0f),
-            Rng.FRandRange(Room.Min.Y + 250.0f, Room.Max.Y - 250.0f),
-            90.0f);
+        // 重试几次，避开出生点（避免玩家和假人重叠）
+        for (int32 Attempt = 0; Attempt < 8; ++Attempt)
+        {
+            const int32 RoomIndex = Rng.RandRange(0, RoomBounds.Num() - 1);
+            const FBox& Room = RoomBounds[RoomIndex];
+
+            RelativeLocation = FVector(
+                Rng.FRandRange(Room.Min.X + 250.0f, Room.Max.X - 250.0f),
+                Rng.FRandRange(Room.Min.Y + 250.0f, Room.Max.Y - 250.0f),
+                90.0f);
+
+            if (FVector::Dist2D(RelativeLocation, RelativeStart) > 350.0f)
+            {
+                break;
+            }
+        }
 
         FActorSpawnParameters SpawnParams;
         SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -246,4 +298,26 @@ void ATowerFloorActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
     }
 
     Super::EndPlay(EndPlayReason);
+}
+
+float ATowerFloorActor::GetDistanceToNearestWall(const FVector& WorldLocation) const
+{
+    const FVector Relative = WorldLocation - GetActorLocation();
+
+    float Best = -1.0f;
+    for (const FBox& Room : RoomBounds)
+    {
+        if (Relative.X < Room.Min.X || Relative.X > Room.Max.X ||
+            Relative.Y < Room.Min.Y || Relative.Y > Room.Max.Y)
+        {
+            continue;
+        }
+
+        const float DistX = FMath::Min(Relative.X - Room.Min.X, Room.Max.X - Relative.X);
+        const float DistY = FMath::Min(Relative.Y - Room.Min.Y, Room.Max.Y - Relative.Y);
+        const float Dist = FMath::Min(DistX, DistY);
+        Best = (Best < 0.0f) ? Dist : FMath::Min(Best, Dist);
+    }
+
+    return Best;
 }

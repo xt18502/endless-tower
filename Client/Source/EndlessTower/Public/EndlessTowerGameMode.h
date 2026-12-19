@@ -6,8 +6,9 @@
 #include "EndlessTowerGameMode.generated.h"
 
 class ATowerFloorActor;
+class APlayerStart;
 
-UCLASS()
+UCLASS(Config = Game)
 class ENDLESSTOWER_API AEndlessTowerGameMode : public AGameModeBase
 {
     GENERATED_BODY()
@@ -17,6 +18,12 @@ public:
 
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaTime) override;
+
+    /** 默认出生点换成 BuildFloor 算出的安全点（不再依赖地图里的 PlayerStart） */
+    virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
+
+    /** 登录后用 RestartPlayerAtTransform 把 Pawn 强制放到安全点 */
+    virtual void PostLogin(APlayerController* NewPlayer) override;
 
     // Game state management
     void StartGame();
@@ -72,11 +79,24 @@ protected:
     UPROPERTY(VisibleAnywhere, Category = "Tower")
     int32 Experience = 0;
 
-    /** 塔层原点（PlayerStart 位置），每层都从这里铺开 */
+    /** 塔层原点（PlayerStart 或配置固定点），每层都从这里铺开 */
     FVector FloorOrigin = FVector::ZeroVector;
+
+    /** 地图自带墙体压住出生点时，把整层固定建在 FixedFloorOrigin（DefaultGame.ini 可配） */
+    UPROPERTY(Config, EditDefaultsOnly, Category = "Tower")
+    bool bUseFixedFloorOrigin = false;
+
+    UPROPERTY(Config, EditDefaultsOnly, Category = "Tower")
+    FVector FixedFloorOrigin = FVector::ZeroVector;
+
+    /** BuildFloor 生成的安全出生点，供 ChoosePlayerStart 使用 */
+    UPROPERTY()
+    TObjectPtr<APlayerStart> SafePlayerStart;
 
     bool bAdvancingFloor = false;
 
-    /** 本层是否已把 Pawn 放到起点（Pawn 可能晚于 GameMode::BeginPlay 生成） */
-    bool bPlayerPlacedForFloor = false;
+    void ResolveFloorOrigin();
+    void SpawnSafePlayerStart(const FVector& Location, const FRotator& Rotation);
+    void PlaceLocalPlayerAtStart();
+    void LogSpawnDiagnostics(APawn* Pawn) const;
 };

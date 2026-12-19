@@ -1,8 +1,10 @@
 #include "EndlessTowerGameMode.h"
 #include "Character/EndlessTowerCharacter.h"
+#include "CollisionQueryParams.h"
 #include "EndlessTowerGameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerStart.h"
 #include "Managers/SteamManager.h"
 #include "Managers/NetworkManager.h"
 #include "Managers/TowerManager.h"
@@ -40,14 +42,8 @@ void AEndlessTowerGameMode::BeginPlay()
 
     UE_LOG(LogTemp, Log, TEXT("EndlessTowerGameMode BeginPlay"));
 
-    // 塔层原点取 PlayerStart：每层都在同一位置铺开，便于连续爬层
-    if (APlayerController* PlayerController = GetWorld()->GetFirstPlayerController())
-    {
-        if (AActor* PlayerStart = FindPlayerStart(PlayerController))
-        {
-            FloorOrigin = PlayerStart->GetActorLocation();
-        }
-    }
+    // 塔层原点：默认取地图 PlayerStart，也可用固定点（地图自带墙体压住出生点时）
+    ResolveFloorOrigin();
 
     BuildFloor(1);
 }
@@ -84,8 +80,9 @@ void AEndlessTowerGameMode::BuildFloor(int32 FloorNumber)
 
     CurrentFloorActor->BuildFloor(CurrentFloor, TowerSeed);
 
-    // Pawn 可能还没生成：标记后由 Tick 完成落地
-    bPlayerPlacedForFloor = false;
+    // 安全出生点：不依赖地图里的 PlayerStart，也不靠 Tick 补位
+    SpawnSafePlayerStart(CurrentFloorActor->GetStartLocation(), FRotator::ZeroRotator);
+    PlaceLocalPlayerAtStart();
 
     UpdateFloorHUD();
 
@@ -184,20 +181,158 @@ void AEndlessTowerGameMode::Tick(float DeltaTime)
         return;
     }
 
-    // Pawn 可能晚于 GameMode::BeginPlay 生成：出现后放到本层起点
-    if (!bPlayerPlacedForFloor)
-    {
-        Pawn->SetActorLocation(CurrentFloorActor->GetStartLocation(), false, nullptr, ETeleportType::TeleportPhysics);
-        bPlayerPlacedForFloor = true;
-        return;
-    }
-
-    // 掉出楼层时拉回本层起点，避免无限坠落
+    // 掉出楼层时拉回本层起点，避免无限坠落（出生由 ChoosePlayerStart/PostLogin 负责）
     if (Pawn->GetActorLocation().Z < FloorOrigin.Z - 1200.0f)
     {
         Pawn->SetActorLocation(CurrentFloorActor->GetStartLocation(), false, nullptr, ETeleportType::TeleportPhysics);
         UE_LOG(LogTemp, Warning, TEXT("[GameMode] 玩家掉出楼层，已拉回本层起点"));
     }
+}
+
+void AEndlessTowerGameMode::ResolveFloorOrigin()
+{
+    if (bUseFixedFloorOrigin)
+    {
+        FloorOrigin = FixedFloorOrigin;
+        UE_LOG(LogTemp, Log, TEXT("[Spawn] 使用配置的固定塔层原点 (%.0f, %.0f, %.0f)，忽略地图 PlayerStart"),
+            FloorOrigin.X, FloorOrigin.Y, FloorOrigin.Z);
+        return;
+    }
+
+    FloorOrigin = FVector::ZeroVector;
+
+    UWorld* World = GetWorld();
+    APlayerController* PlayerController = World ? World->GetFirstPlayerController() : nullptr;
+    if (PlayerController)
+    {
+        if (AActor* StartSpot = FindPlayerStart(PlayerController))
+        {
+            FloorOrigin = StartSpot->GetActorLocation();
+            UE_LOG(LogTemp, Log, TEXT("[Spawn] 塔层原点取地图 PlayerStart: (%.0f, %.0f, %.0f)"),
+                FloorOrigin.X, FloorOrigin.Y, FloorOrigin.Z);
+            return;
+        }
+    }
+
+    UE_LOG(LogTemp, Warning, TEXT("[Spawn] 地图没有 PlayerStart，塔层原点回退到 (0,0,0)；"
+        "若地图自带墙体压住出生点，请在 DefaultGame.ini 设 bUseFixedFloorOrigin=True 与 FixedFloorOrigin"));
+}
+
+void AEndlessTowerGameMode::SpawnSafePlayerStart(const FVector& Location, const FRotator& Rotation)
+{
+    UWorld* World = GetWorld();
+    if (World == nullptr)
+    {
+        return;
+    }
+
+    if (SafePlayerStart)
+    {
+        SafePlayerStart->Destroy();
+        SafePlayerStart = nullptr;
+    }
+
+    FActorSpawnParameters SpawnParams;
+    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    SafePlayerStart = World->SpawnActor<APlayerStart>(APlayerStart::StaticClass(), Location, Rotation, SpawnParams);
+
+    UE_LOG(LogTemp, Log, TEXT("[Spawn] 安全出生点已就绪: %s"), SafePlayerStart ? TEXT("成功") : TEXT("失败"));
+}
+
+void AEndlessTowerGameMode::PlaceLocalPlayerAtStart()
+{
+    UWorld* World = GetWorld();
+    if (World == nullptr || CurrentFloorActor == nullptr)
+    {
+        return;
+    }
+
+    APlayerController* PlayerController = World->GetFirstPlayerController();
+    if (PlayerController == nullptr)
+    {
+        return;
+    }
+
+    APawn* Pawn = PlayerController->GetPawn();
+    if (Pawn == nullptr)
+    {
+        // 还没有 Pawn：交给默认生成流程，ChoosePlayerStart 会返回上面那个安全点
+        UE_LOG(LogTemp, Log, TEXT("[Spawn] Pawn 尚未生成，已备好安全 PlayerStart，等待生成"));
+        return;
+    }
+
+    Pawn->SetActorLocation(CurrentFloorActor->GetStartLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+    PlayerController->SetControlRotation(FRotator::ZeroRotator);
+    LogSpawnDiagnostics(Pawn);
+}
+
+void AEndlessTowerGameMode::LogSpawnDiagnostics(APawn* Pawn) const
+{
+    if (Pawn == nullptr)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[Spawn] 诊断：Pawn 为空"));
+        return;
+    }
+
+    const FVector Location = Pawn->GetActorLocation();
+    const float WallDistance = CurrentFloorActor ? CurrentFloorActor->GetDistanceToNearestWall(Location) : -1.0f;
+
+    UE_LOG(LogTemp, Log, TEXT("[Spawn] 出生坐标=(%.0f, %.0f, %.0f)，距最近墙=%.0fcm，层=%d"),
+        Location.X, Location.Y, Location.Z, WallDistance, CurrentFloor);
+
+    // 出生点是否被其它碰撞体（地图自带墙体等）压住
+    if (UWorld* World = GetWorld())
+    {
+        FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(SpawnBlockingCheck), false, Pawn);
+        const bool bBlocked = World->OverlapBlockingTestByChannel(
+            Location,
+            FQuat::Identity,
+            ECC_Pawn,
+            FCollisionShape::MakeCapsule(42.0f, 96.0f),
+            QueryParams);
+
+        if (bBlocked)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[Spawn] 警告：出生点与其它碰撞体重叠（可能是地图自带墙体）。"
+                "可在 DefaultGame.ini 设置 bUseFixedFloorOrigin=True 与 FixedFloorOrigin=(X=..,Y=..,Z=..) 把整层挪到空地"));
+        }
+    }
+}
+
+AActor* AEndlessTowerGameMode::ChoosePlayerStart_Implementation(AController* Player)
+{
+    if (SafePlayerStart != nullptr)
+    {
+        return SafePlayerStart;
+    }
+
+    return Super::ChoosePlayerStart_Implementation(Player);
+}
+
+void AEndlessTowerGameMode::PostLogin(APlayerController* NewPlayer)
+{
+    Super::PostLogin(NewPlayer);
+
+    if (NewPlayer == nullptr || CurrentFloorActor == nullptr)
+    {
+        return;
+    }
+
+    APawn* Pawn = NewPlayer->GetPawn();
+    if (Pawn == nullptr)
+    {
+        // Super::PostLogin 没能生成 Pawn 时，按安全点强制重启一次
+        const FTransform StartTransform(FRotator::ZeroRotator, CurrentFloorActor->GetStartLocation());
+        RestartPlayerAtTransform(NewPlayer, StartTransform);
+        Pawn = NewPlayer->GetPawn();
+    }
+    else
+    {
+        Pawn->SetActorLocation(CurrentFloorActor->GetStartLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[Spawn] PostLogin 完成落地"));
+    LogSpawnDiagnostics(Pawn);
 }
 
 void AEndlessTowerGameMode::StartGame()

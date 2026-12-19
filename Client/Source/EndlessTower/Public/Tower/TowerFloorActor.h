@@ -29,6 +29,9 @@ public:
     /** 本层玩家出生点（世界坐标） */
     FVector GetStartLocation() const { return StartLocation; }
 
+    /** 到最近墙面的水平距离（不在任何房间内时返回 -1），用于出生诊断 */
+    float GetDistanceToNearestWall(const FVector& WorldLocation) const;
+
     void NotifyDummyDefeated(ADummyTarget* Dummy);
 
     int32 GetFloorNumber() const { return FloorNumber; }
