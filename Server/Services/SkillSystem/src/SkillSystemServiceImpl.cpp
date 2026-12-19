@@ -1,19 +1,42 @@
 #include "SkillSystemServiceImpl.h"
 #include "SkillManager.h"
 #include "SkillProficiencyManager.h"
+#include "StageLockProvider.h"
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/ErrorCode.h"
 #include "../../../Common/include/ConfigManager.h"
 #include "../../../Common/include/DatabasePool.h"
+#include "../../../Common/include/IdempotencyStore.h"
 #include "../../../Common/include/SeasonReset.h"
 #include "../../../Common/include/SteamIdentity.h"
 #include "../../../Common/include/TimeUtil.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstdlib>
 #include <set>
 #include <sstream>
 #include <vector>
+
+namespace
+{
+    constexpr uint32_t kDefaultUpgradeTtlSeconds = 7 * 24 * 3600;
+
+    // 升级幂等键：契约里没有请求号，用 (steam_id, skill_id, current_level) 作为业务指纹，
+    // 客户端重试同一请求时三元组一致；升级到下一级后 current_level 变化，不会误命中。
+    std::string UpgradeKey(uint64_t steam_id, uint32_t skill_id, uint32_t current_level)
+    {
+        return "skill:upgrade:" + std::to_string(steam_id) + ":" + std::to_string(skill_id) + ":" +
+               std::to_string(current_level);
+    }
+
+    uint32_t UpgradeTtlSeconds()
+    {
+        return ConfigManager::Instance().GetUint32("skill_system", "upgrade_idempotency_ttl_seconds",
+                                                   kDefaultUpgradeTtlSeconds);
+    }
+} // namespace
 
 SkillSystemServiceImpl::SkillSystemServiceImpl()
 {
@@ -67,13 +90,47 @@ grpc::Status SkillSystemServiceImpl::EquipSkill(
     grpc::Status identity = SteamIdentity::VerifySteamId(context, steam_id);
     if (!identity.ok()) return identity;
 
-    if (equip && !SkillManager::Instance().CanEquipSkill(steam_id, slot_index))
+    if (skill_id == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const auto skill_data = SkillManager::Instance().GetSkillData(skill_id);
+    const auto player_skill = SkillManager::Instance().GetPlayerSkill(steam_id, skill_id);
+    if (!skill_data || !player_skill)
+    {
+        // 技能不存在或玩家未拥有
+        response->set_error_code(ErrorCode::RESOURCE_NOT_FOUND);
+        return grpc::Status::OK;
+    }
+
+    if (!equip)
+    {
+        // 卸下：未装备时也视为成功，天然幂等
+        response->set_error_code(SkillManager::Instance().UnequipSkill(steam_id, skill_id)
+                                     ? ErrorCode::SUCCESS
+                                     : ErrorCode::DATABASE_ERROR);
+        return grpc::Status::OK;
+    }
+
+    if (!SkillManager::Instance().CanEquipSkill(steam_id, slot_index))
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    // 阶段锁：塔层进度未接入前由默认 provider 放行，接口已预留
+    const auto stage_lock = GetStageLockProvider();
+    if (stage_lock && !stage_lock->IsSkillUnlocked(steam_id, *skill_data))
     {
         response->set_error_code(ErrorCode::FAILED);
         return grpc::Status::OK;
     }
 
-    response->set_error_code(ErrorCode::SUCCESS);
+    response->set_error_code(SkillManager::Instance().EquipSkill(steam_id, skill_id, slot_index)
+                                 ? ErrorCode::SUCCESS
+                                 : ErrorCode::DATABASE_ERROR);
     return grpc::Status::OK;
 }
 
@@ -90,9 +147,81 @@ grpc::Status SkillSystemServiceImpl::UpgradeSkill(
     grpc::Status identity = SteamIdentity::VerifySteamId(context, steam_id);
     if (!identity.ok()) return identity;
 
-    response->set_error_code(ErrorCode::SUCCESS);
-    response->set_new_level(request->current_level() + 1);
+    if (skill_id == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
 
+    // 同一个 (steam_id, skill_id, current_level) 只结算一次，并发同键请求串行化
+    const std::string idem_key = UpgradeKey(steam_id, skill_id, request->current_level());
+    auto lock = IdempotencyStore::LockKey(idem_key);
+    std::string cached;
+    if (IdempotencyStore::Lookup(idem_key, cached))
+    {
+        try
+        {
+            const auto record = nlohmann::json::parse(cached);
+            response->set_error_code(ErrorCode::SUCCESS);
+            response->set_new_level(record.value("new_level", 1u));
+            LOG_INFO("UpgradeSkill 幂等命中: steam_id={} key={}", steam_id, idem_key);
+            return grpc::Status::OK;
+        }
+        catch (const std::exception&)
+        {
+            // 坏数据按未命中继续处理
+        }
+    }
+
+    const auto skill_data = SkillManager::Instance().GetSkillData(skill_id);
+    const auto player_skill = SkillManager::Instance().GetPlayerSkill(steam_id, skill_id);
+    if (!skill_data || !player_skill)
+    {
+        response->set_error_code(ErrorCode::RESOURCE_NOT_FOUND);
+        response->set_new_level(player_skill ? player_skill->level : 0);
+        return grpc::Status::OK;
+    }
+
+    // 阶段锁：塔层进度未接入前由默认 provider 放行
+    const auto stage_lock = GetStageLockProvider();
+    if (stage_lock && !stage_lock->IsSkillUnlocked(steam_id, *skill_data))
+    {
+        response->set_error_code(ErrorCode::FAILED);
+        response->set_new_level(player_skill->level);
+        return grpc::Status::OK;
+    }
+
+    if (player_skill->level >= skill_data->max_level)
+    {
+        response->set_error_code(ErrorCode::FAILED);
+        response->set_new_level(skill_data->max_level);
+        return grpc::Status::OK;
+    }
+
+    if (request->current_level() != player_skill->level)
+    {
+        // 客户端等级与服务端不一致：返回当前等级让客户端刷新，不做升级
+        response->set_error_code(ErrorCode::FAILED);
+        response->set_new_level(player_skill->level);
+        return grpc::Status::OK;
+    }
+
+    const uint32_t new_level = player_skill->level + 1;
+    player_skill->level = new_level;
+
+    if (!SkillManager::Instance().SavePlayerSkill(*player_skill))
+    {
+        response->set_error_code(ErrorCode::DATABASE_ERROR);
+        response->set_new_level(player_skill->level - 1);
+        return grpc::Status::OK;
+    }
+
+    nlohmann::json record;
+    record["new_level"] = new_level;
+    IdempotencyStore::Save(idem_key, record.dump(), UpgradeTtlSeconds());
+
+    response->set_error_code(ErrorCode::SUCCESS);
+    response->set_new_level(new_level);
     return grpc::Status::OK;
 }
 
@@ -111,21 +240,50 @@ grpc::Status SkillSystemServiceImpl::UpdateProficiency(
     grpc::Status identity = SteamIdentity::VerifySteamId(context, steam_id);
     if (!identity.ok()) return identity;
 
-    if (SkillProficiencyManager::Instance().AddProficiencyExp(steam_id, skill_id, exp))
+    if (skill_id == 0)
     {
-        response->set_error_code(ErrorCode::SUCCESS);
-        auto proficiency = SkillProficiencyManager::Instance().GetProficiency(steam_id, skill_id);
-        if (proficiency)
-        {
-            response->set_proficiency_level(proficiency->proficiency_level);
-            response->set_current_exp(proficiency->current_exp);
-        }
-    }
-    else
-    {
-        response->set_error_code(ErrorCode::FAILED);
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
     }
 
+    // 熟练度必须挂在已拥有的技能上；技能数据不存在或未拥有都不允许写入
+    if (!SkillManager::Instance().GetSkillData(skill_id)
+        || !SkillManager::Instance().GetPlayerSkill(steam_id, skill_id))
+    {
+        response->set_error_code(ErrorCode::RESOURCE_NOT_FOUND);
+        return grpc::Status::OK;
+    }
+
+    if (exp > 0 && !SkillProficiencyManager::Instance().AddProficiencyExp(steam_id, skill_id, exp))
+    {
+        response->set_error_code(ErrorCode::DATABASE_ERROR);
+        return grpc::Status::OK;
+    }
+
+    auto proficiency = SkillProficiencyManager::Instance().GetProficiency(steam_id, skill_id);
+    if (!proficiency)
+    {
+        // exp=0 且没有熟练度记录：按 1 级 0 经验返回，不落库
+        response->set_error_code(ErrorCode::SUCCESS);
+        response->set_proficiency_level(1);
+        response->set_current_exp(0);
+        return grpc::Status::OK;
+    }
+
+    // player_skills.proficiency 是冗余展示列，实时同步成熟练度等级，
+    // 保证 GetPlayerSkills 不依赖联表也能返回一致数据
+    DBConnectionPtr conn = DatabasePool::Instance().GetConnection();
+    if (conn)
+    {
+        const std::string sql = "UPDATE player_skills SET proficiency=" +
+                                std::to_string(proficiency->proficiency_level) + " WHERE steam_id=" +
+                                std::to_string(steam_id) + " AND skill_id=" + std::to_string(skill_id);
+        conn->Execute(sql);
+    }
+
+    response->set_error_code(ErrorCode::SUCCESS);
+    response->set_proficiency_level(proficiency->proficiency_level);
+    response->set_current_exp(proficiency->current_exp);
     return grpc::Status::OK;
 }
 
@@ -285,8 +443,9 @@ grpc::Status SkillSystemServiceImpl::ResetSeasonSkills(
 
         // 只重置赛季技能的熟练度加成；常驻技能熟练度按需求说明保留
         const std::string proficiency_sql =
-            "UPDATE player_proficiency SET current_exp=0, mastery_unlocked=0, last_update_time=" +
-            std::to_string(now) + " WHERE steam_id=" + steam + " AND skill_id IN (" + id_list.str() + ")";
+            "UPDATE player_proficiency SET proficiency_level=1, current_exp=0, mastery_unlocked=0, "
+            "last_update_time=" + std::to_string(now) + " WHERE steam_id=" + steam +
+            " AND skill_id IN (" + id_list.str() + ")";
         if (!conn->Execute(proficiency_sql))
         {
             response->set_error_code(ErrorCode::DATABASE_ERROR);

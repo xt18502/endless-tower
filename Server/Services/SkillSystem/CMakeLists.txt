@@ -4,8 +4,10 @@ add_endless_service(SkillSystemService
         src/SkillSystemServiceImpl.cpp
         src/SkillManager.cpp
         src/SkillProficiencyManager.cpp
+        src/StageLockProvider.cpp
     HEADERS
         include/SkillSystemServiceImpl.h
         include/SkillManager.h
         include/SkillProficiencyManager.h
+        include/StageLockProvider.h
 )

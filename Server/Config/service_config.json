@@ -137,6 +137,7 @@
   },
   "skill_system": {
     "season_skill_ids": [5001],
+    "upgrade_idempotency_ttl_seconds": 604800,
     "skill_tags": {
       "1001": ["fire", "aoe"],
       "1002": ["ice", "control"],

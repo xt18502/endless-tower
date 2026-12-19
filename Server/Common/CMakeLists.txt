@@ -73,6 +73,7 @@ set(COMMON_SOURCES
     src/DataLayer.cpp
     src/SeasonReset.cpp
     src/SteamIdentity.cpp
+    src/IdempotencyStore.cpp
 )
 
 set(COMMON_HEADERS
@@ -91,6 +92,7 @@ set(COMMON_HEADERS
     include/DataLayer.h
     include/SeasonReset.h
     include/SteamIdentity.h
+    include/IdempotencyStore.h
 )
 
 add_library(Common STATIC ${COMMON_SOURCES} ${COMMON_HEADERS})

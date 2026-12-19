@@ -12,7 +12,8 @@
   8. 修复下游后同一 season_id 续跑：不重复执行已完成步骤，从第 7 步跑到第 9 步；
   9. 重复执行编排只生效一次（数据哨兵不被二次重置，领奖单不重复生成）；
  10. 领奖 ClaimReward 以 claim_id 幂等，重复领取返回同一 delivery_ref；
- 11. 角色成长纵切：首次查询自动建档、查询→升级（满级 495 点）→加点→重置，重复请求只生效一次。
+ 11. 角色成长纵切：首次查询自动建档、查询→升级（满级 495 点）→加点→重置，重复请求只生效一次；
+ 12. 技能系统纵切：列表→装备/卸下→升级→熟练度，重复升级只生效一次。
 
 依赖：MySQL 与 Redis 已启动，且 schema.sql 已导入；需要 mysql / redis-cli 命令。
 凭据可用环境变量覆盖：
@@ -248,6 +249,48 @@ def parse_levelup(data):
         "error_code": first_uint(fields, 1),
         "new_level": first_uint(fields, 2),
         "points_gained": first_uint(fields, 3),
+    }
+
+
+def build_equip_skill_request(steam_id, skill_id, slot_index, equip):
+    return (pb_uint(1, steam_id) + pb_uint(2, skill_id) + pb_uint(3, slot_index)
+            + pb_uint(4, 1 if equip else 0))
+
+
+def build_upgrade_skill_request(steam_id, skill_id, current_level):
+    return pb_uint(1, steam_id) + pb_uint(2, skill_id) + pb_uint(3, current_level)
+
+
+def build_proficiency_request(steam_id, skill_id, exp):
+    return pb_uint(1, steam_id) + pb_uint(2, skill_id) + pb_uint(3, exp)
+
+
+def parse_skills(data):
+    fields = pb_parse(data)
+    skills = []
+    for entry in fields.get(2, []):
+        skill = pb_parse(entry)
+        skills.append({
+            "skill_id": first_uint(skill, 1),
+            "level": first_uint(skill, 2),
+            "proficiency": first_uint(skill, 3),
+            "is_equipped": first_uint(skill, 4) == 1,
+            "slot_index": first_uint(skill, 5),
+        })
+    return {"error_code": first_uint(fields, 1), "skills": skills}
+
+
+def parse_upgrade_skill(data):
+    fields = pb_parse(data)
+    return {"error_code": first_uint(fields, 1), "new_level": first_uint(fields, 2)}
+
+
+def parse_proficiency(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "proficiency_level": first_uint(fields, 2),
+        "current_exp": first_uint(fields, 3),
     }
 
 
@@ -1017,6 +1060,118 @@ def main():
                           and max_levelup["points_gained"] == 0,
                           "满级后继续升级被拒绝", max_levelup)
             growth_client.close()
+
+            print("== 17. 技能系统纵切：列表→装备→升级→熟练度（重复升级只生效一次）==")
+            skill_steam = args.steam_id + 4
+            skill_client = WebSocketClient(host, port)
+            json.loads(skill_client.recv_text())
+            skill_client.send_text(json.dumps({"type": "auth", "ticket": "mock:{}".format(skill_steam)}))
+            skill_auth = json.loads(skill_client.recv_text())
+            checker.check(skill_auth.get("type") == "auth_ok",
+                          "技能用例角色 {} 登录成功".format(skill_steam), skill_auth)
+
+            skill_now = int(time.time())
+            mysql_exec("DELETE FROM player_skills WHERE steam_id={}".format(skill_steam))
+            mysql_exec("DELETE FROM player_proficiency WHERE steam_id={}".format(skill_steam))
+            mysql_exec(
+                "INSERT INTO player_skills (steam_id, skill_id, level, proficiency, is_equipped,"
+                " slot_index, unlock_time) VALUES ({0},1,1,0,0,0,{1}), ({0},2,1,0,0,0,{1}),"
+                " ({0},3,1,0,0,0,{1})".format(skill_steam, skill_now))
+            redis_delete("skill:upgrade:{}:*".format(skill_steam))
+
+            listing = parse_skills(
+                call(skill_client, "SkillSystemService", "GetPlayerSkills",
+                     build_steam_request(skill_steam))["payload"])
+
+            def skill_row(listing_data, skill_id):
+                for row in listing_data["skills"]:
+                    if row["skill_id"] == skill_id:
+                        return row
+                return None
+
+            checker.check(listing["error_code"] == 0 and len(listing["skills"]) == 3,
+                          "技能列表返回 3 个已拥有技能", listing)
+            checker.check(skill_row(listing, 1)["level"] == 1
+                          and not skill_row(listing, 1)["is_equipped"],
+                          "初始技能 1 级且未装备", skill_row(listing, 1))
+
+            equip_code = parse_error_code(
+                call(skill_client, "SkillSystemService", "EquipSkill",
+                     build_equip_skill_request(skill_steam, 1, 0, True))["payload"])
+            listing = parse_skills(
+                call(skill_client, "SkillSystemService", "GetPlayerSkills",
+                     build_steam_request(skill_steam))["payload"])
+            checker.check(equip_code == 0 and skill_row(listing, 1)["is_equipped"]
+                          and skill_row(listing, 1)["slot_index"] == 0,
+                          "装备技能到 0 号槽位", skill_row(listing, 1))
+
+            upgrade_payload = build_upgrade_skill_request(skill_steam, 1, 1)
+            upgrade = parse_upgrade_skill(
+                call(skill_client, "SkillSystemService", "UpgradeSkill", upgrade_payload)["payload"])
+            checker.check(upgrade["error_code"] == 0 and upgrade["new_level"] == 2,
+                          "技能升级 1→2", upgrade)
+            listing = parse_skills(
+                call(skill_client, "SkillSystemService", "GetPlayerSkills",
+                     build_steam_request(skill_steam))["payload"])
+            checker.check(skill_row(listing, 1)["level"] == 2, "升级结果已落库", skill_row(listing, 1))
+
+            replay = parse_upgrade_skill(
+                call(skill_client, "SkillSystemService", "UpgradeSkill", upgrade_payload)["payload"])
+            listing = parse_skills(
+                call(skill_client, "SkillSystemService", "GetPlayerSkills",
+                     build_steam_request(skill_steam))["payload"])
+            checker.check(replay["error_code"] == 0 and replay["new_level"] == 2
+                          and skill_row(listing, 1)["level"] == 2,
+                          "重复升级请求只生效一次（skill:upgrade:* 幂等）", replay)
+            checker.check(redis_cli("EXISTS", "skill:upgrade:{}:1:1".format(
+                skill_steam)).stdout.strip() == "1", "升级幂等键已写入 Redis")
+
+            proficiency = parse_proficiency(
+                call(skill_client, "SkillSystemService", "UpdateProficiency",
+                     build_proficiency_request(skill_steam, 1, 250))["payload"])
+            checker.check(proficiency["error_code"] == 0 and proficiency["proficiency_level"] == 2
+                          and proficiency["current_exp"] == 150,
+                          "熟练度累加后升到 2 级（余 150 经验）", proficiency)
+
+            proficiency_query = parse_proficiency(
+                call(skill_client, "SkillSystemService", "UpdateProficiency",
+                     build_proficiency_request(skill_steam, 1, 0))["payload"])
+            checker.check(proficiency_query["proficiency_level"] == 2
+                          and proficiency_query["current_exp"] == 150,
+                          "熟练度查询（exp=0）返回当前等级与经验", proficiency_query)
+            listing = parse_skills(
+                call(skill_client, "SkillSystemService", "GetPlayerSkills",
+                     build_steam_request(skill_steam))["payload"])
+            checker.check(skill_row(listing, 1)["proficiency"] == 2,
+                          "技能列表同步展示熟练度等级", skill_row(listing, 1))
+
+            unequip_code = parse_error_code(
+                call(skill_client, "SkillSystemService", "EquipSkill",
+                     build_equip_skill_request(skill_steam, 1, 0, False))["payload"])
+            listing = parse_skills(
+                call(skill_client, "SkillSystemService", "GetPlayerSkills",
+                     build_steam_request(skill_steam))["payload"])
+            checker.check(unequip_code == 0 and not skill_row(listing, 1)["is_equipped"],
+                          "卸下技能（幂等）", skill_row(listing, 1))
+
+            bad_slot = parse_error_code(
+                call(skill_client, "SkillSystemService", "EquipSkill",
+                     build_equip_skill_request(skill_steam, 1, 6, True))["payload"])
+            checker.check(bad_slot != 0, "槽位越界被拒绝", bad_slot)
+
+            not_owned = parse_error_code(
+                call(skill_client, "SkillSystemService", "UpgradeSkill",
+                     build_upgrade_skill_request(skill_steam, 99, 1))["payload"])
+            checker.check(not_owned != 0, "未拥有的技能不能升级", not_owned)
+
+            mysql_exec("UPDATE player_skills SET level=20 WHERE steam_id={} AND skill_id=1".format(
+                skill_steam))
+            max_upgrade = parse_upgrade_skill(
+                call(skill_client, "SkillSystemService", "UpgradeSkill",
+                     build_upgrade_skill_request(skill_steam, 1, 20))["payload"])
+            checker.check(max_upgrade["error_code"] != 0 and max_upgrade["new_level"] == 20,
+                          "达到技能等级上限后拒绝升级", max_upgrade)
+            skill_client.close()
 
         client.close()
     finally:
