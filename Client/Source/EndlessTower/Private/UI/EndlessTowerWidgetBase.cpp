@@ -23,11 +23,12 @@ void UEndlessTowerWidgetBase::PlaceOnCanvas(UCanvasPanel* Root, UWidget* Widget,
         return;
     }
 
-    if (UCanvasPanelSlot* Slot = Root->AddChildToCanvas(Widget))
+    // 注意：局部变量不能叫 Slot，会遮蔽 UWidget::Slot（UE 5.9 视为错误 C4458）
+    if (UCanvasPanelSlot* CanvasSlot = Root->AddChildToCanvas(Widget))
     {
-        Slot->SetAnchors(FAnchors(Anchor.X, Anchor.Y));
-        Slot->SetAlignment(Alignment);
-        Slot->SetPosition(Position);
-        Slot->SetAutoSize(true);
+        CanvasSlot->SetAnchors(FAnchors(Anchor.X, Anchor.Y));
+        CanvasSlot->SetAlignment(Alignment);
+        CanvasSlot->SetPosition(Position);
+        CanvasSlot->SetAutoSize(true);
     }
 }

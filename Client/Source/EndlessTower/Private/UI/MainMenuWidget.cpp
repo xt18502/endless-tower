@@ -55,10 +55,11 @@ UButton* UMainMenuWidget::AddMenuButton(UVerticalBox* Box, const FString& Label,
     ButtonLabel->SetJustification(ETextJustify::Center);
     Button->AddChild(ButtonLabel);
 
-    if (UVerticalBoxSlot* Slot = Box->AddChildToVerticalBox(Button))
+    // 注意：局部变量不能叫 Slot，会遮蔽 UWidget::Slot（UE 5.9 视为错误 C4458）
+    if (UVerticalBoxSlot* BoxSlot = Box->AddChildToVerticalBox(Button))
     {
-        Slot->SetPadding(FMargin(0.0f, 6.0f));
-        Slot->SetHorizontalAlignment(HAlign_Fill);
+        BoxSlot->SetPadding(FMargin(0.0f, 6.0f));
+        BoxSlot->SetHorizontalAlignment(HAlign_Fill);
     }
 
     return Button;
