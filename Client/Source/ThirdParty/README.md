@@ -13,6 +13,19 @@
 | `grpc/` | 可选：gRPC C++ 库（客户端不直连业务服务，当前不需要） | 否 | 否 |
 | `<Vendor>/` | 其他需静态链接的库，按 `include/`、`lib/win64/` 布局 | 二进制不入库 | 由 Build.cs 条件链接 |
 
+## 编译开关：`bEnableProtobuf`
+
+`Client/Source/EndlessTower/EndlessTower.Build.cs` 顶部的 `bool bEnableProtobuf = false;` 控制 protobuf 依赖：
+
+| 开关 | 行为 |
+| --- | --- |
+| `false`（默认） | 不链接 protobuf、不要求 `ProtoGen`，整包可编译、编辑器可打开；网关传输层保留全部接口，但连接被跳过，所有请求立即返回 `ETClientErrorCode::GATEWAY_DISABLED`（-11，「网关传输层未启用」） |
+| `true` | 必须已放 `Source/ThirdParty/protobuf` 且已生成 `Private/ProtoGen/*.pb.cc`，否则 Build.cs 直接抛 `BuildException` 报出缺什么；同时开启 `bEnableExceptions`/`bUseRTTI`（protobuf 运行时需要） |
+
+宏名：`ENDLESTOWER_WITH_PROTOBUF`（UBT 注入，1 开 0 关；头文件里有 `#ifndef` 兜底为 0），代码内可用 `EndlessTowerGateway::bProtobufEnabled` 或 `FGatewayTransport::IsEnabled()` 判断。
+
+从「开」切回「关」时，请先 `generate_proto.ps1 -Clean` 删掉生成物，否则 UBT 仍会编译残留的 `.pb.cc` 并因缺头文件报错（Build.cs 会对该状态打印警告）。
+
 ## 生成的 protobuf 代码在哪
 
 不在本目录：`Client/Scripts/generate_proto.ps1` 把 `Server/Common/proto` 的 10 份契约生成到

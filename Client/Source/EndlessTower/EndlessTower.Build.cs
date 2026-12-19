@@ -37,25 +37,55 @@ public class EndlessTower : ModuleRules
             }
         }
 
-        // protobuf 运行时：放 Client/Source/ThirdParty/protobuf/{include,lib/win64}，缺失时跳过；
-        // 生成的 pb 代码在 Private/ProtoGen，由 generate_proto.ps1 产出，二者需配套存在
-        if (Target.ProjectFile != null)
-        {
-            string ProtobufRoot = Path.Combine(Target.ProjectFile.Directory.FullName, "Source", "ThirdParty", "protobuf");
-            if (Directory.Exists(Path.Combine(ProtobufRoot, "include", "google", "protobuf")))
-            {
-                PublicIncludePaths.Add(Path.Combine(ProtobufRoot, "include"));
+        // ===== protobuf 编译开关 =====
+        // false（默认）：不链接 protobuf、不要求 ProtoGen，网关传输层返回「未启用」，整包可编译、编辑器可打开；
+        // true：需要依次准备
+        //   1) Client/Source/ThirdParty/protobuf/{include,lib/win64/libprotobuf.lib}
+        //   2) 执行 Client/Scripts/generate_proto.ps1 生成 Private/ProtoGen
+        //   3) 把本开关改为 true，重新生成工程文件并编译
+        bool bEnableProtobuf = false;
 
-                string ProtobufLib = Path.Combine(ProtobufRoot, "lib", "win64", "libprotobuf.lib");
-                if (File.Exists(ProtobufLib))
-                {
-                    PublicAdditionalLibraries.Add(ProtobufLib);
-                }
+        string ModuleRoot = Path.GetFullPath(Path.Combine(ModuleDirectory, "..", ".."));
+        string ProjectRoot = Target.ProjectFile != null ? Target.ProjectFile.Directory.FullName : ModuleRoot;
+        string ProtoGenDir = Path.Combine(ModuleDirectory, "Private", "ProtoGen");
+
+        if (bEnableProtobuf)
+        {
+            string ProtobufRoot = Path.Combine(ProjectRoot, "Source", "ThirdParty", "protobuf");
+            string ProtobufInclude = Path.Combine(ProtobufRoot, "include");
+            string ProtobufLib = Path.Combine(ProtobufRoot, "lib", "win64", "libprotobuf.lib");
+
+            if (!Directory.Exists(Path.Combine(ProtobufInclude, "google", "protobuf")))
+            {
+                throw new BuildException("[EndlessTower] protobuf 开关已打开，但缺少运行时头文件：" + ProtobufInclude);
+            }
+            if (!File.Exists(ProtobufLib))
+            {
+                throw new BuildException("[EndlessTower] protobuf 开关已打开，但缺少静态库：" + ProtobufLib);
+            }
+            if (!Directory.Exists(ProtoGenDir) || Directory.GetFiles(ProtoGenDir, "*.pb.cc", SearchOption.AllDirectories).Length == 0)
+            {
+                throw new BuildException("[EndlessTower] protobuf 开关已打开，但 Private/ProtoGen 下没有生成的 pb 代码，请先运行 Client/Scripts/generate_proto.ps1");
+            }
+
+            PublicIncludePaths.Add(ProtobufInclude);
+            PublicAdditionalLibraries.Add(ProtobufLib);
+            PublicDefinitions.Add("ENDLESTOWER_WITH_PROTOBUF=1");
+
+            // protobuf C++ 运行时依赖异常与 RTTI，只在打开开关时开启
+            bEnableExceptions = true;
+            bUseRTTI = true;
+        }
+        else
+        {
+            PublicDefinitions.Add("ENDLESTOWER_WITH_PROTOBUF=0");
+
+            // 关掉开关后残留的 pb 代码仍会被 UBT 自动编译，从而因缺头文件报错，这里提前提示清理
+            if (Directory.Exists(ProtoGenDir) && Directory.GetFiles(ProtoGenDir, "*.pb.cc", SearchOption.AllDirectories).Length > 0)
+            {
+                System.Console.WriteLine("[EndlessTower] 警告：ENDLESTOWER_WITH_PROTOBUF=0，但 Private/ProtoGen 仍留有生成的 pb 代码，"
+                    + "UBT 会自动编译它们并因缺少 protobuf 头文件而失败；请删除该目录，或运行 generate_proto.ps1 -Clean。");
             }
         }
-
-        // Enable C++20 features
-        CppStandard = CppStandardVersion.Cpp20;
-        bUseRTTI = true;
     }
 }

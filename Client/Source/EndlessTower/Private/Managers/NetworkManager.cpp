@@ -85,9 +85,9 @@ void UNetworkManager::Shutdown()
 
 bool UNetworkManager::ConnectToGateway()
 {
-    if (!Transport.IsValid())
+    if (!Transport.IsValid() || !Transport->IsEnabled())
     {
-        UE_LOG(LogTemp, Error, TEXT("NetworkManager: 未初始化，无法连接网关"));
+        UE_LOG(LogTemp, Warning, TEXT("NetworkManager: 网关未启用（ENDLESTOWER_WITH_PROTOBUF=0），跳过连接"));
         return false;
     }
 
@@ -98,9 +98,9 @@ bool UNetworkManager::ConnectToGateway()
 
 bool UNetworkManager::ConnectToGatewayWithToken(const FString& JwtToken, bool bUseHeader)
 {
-    if (!Transport.IsValid() || JwtToken.IsEmpty())
+    if (!Transport.IsValid() || !Transport->IsEnabled() || JwtToken.IsEmpty())
     {
-        UE_LOG(LogTemp, Error, TEXT("NetworkManager: 连接参数无效"));
+        UE_LOG(LogTemp, Error, TEXT("NetworkManager: 连接参数无效或网关未启用"));
         return false;
     }
 
@@ -124,6 +124,11 @@ bool UNetworkManager::IsConnected() const
 bool UNetworkManager::IsAuthenticated() const
 {
     return Transport.IsValid() && Transport->IsAuthenticated();
+}
+
+bool UNetworkManager::IsGatewayEnabled() const
+{
+    return FGatewayTransport::IsEnabled();
 }
 
 FString UNetworkManager::SendAuth(const FString& Ticket, FOnGatewayFrame OnResponse)

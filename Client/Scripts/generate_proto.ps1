@@ -12,6 +12,11 @@
     运行时缺失时脚本直接报错退出：先生成再补运行时会编译失败。
 
     只生成 protobuf 消息代码，不生成 gRPC 桩（客户端不直连业务服务）。
+    生成后需要把 Client/Source/EndlessTower/EndlessTower.Build.cs 里的 bEnableProtobuf 改成 true
+    才会启用网关；开关为 false 时可用 -Clean 删除本脚本的生成物。
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File Client/Scripts/generate_proto.ps1 -Clean
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File Client/Scripts/generate_proto.ps1
@@ -21,7 +26,8 @@
 #>
 param(
     [string]$Protoc = "protoc",
-    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
+    [switch]$Clean
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,6 +35,17 @@ $ErrorActionPreference = "Stop"
 $protoDir = Join-Path $RepoRoot "Server\Common\proto"
 $outDir = Join-Path $RepoRoot "Client\Source\EndlessTower\Private\ProtoGen"
 $protobufRuntime = Join-Path $RepoRoot "Client\Source\ThirdParty\protobuf\include\google\protobuf"
+
+if ($Clean) {
+    if (Test-Path $outDir) {
+        Remove-Item -Recurse -Force $outDir
+        Write-Host "已删除生成目录: $outDir（EndlessTower.Build.cs 的 protobuf 开关可保持 false）"
+    }
+    else {
+        Write-Host "生成目录不存在，无需清理: $outDir"
+    }
+    return
+}
 
 if (-not (Test-Path $protoDir)) {
     throw "找不到 proto 目录: $protoDir"

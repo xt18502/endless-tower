@@ -17,6 +17,7 @@ namespace ETErrorCode
         case INVALID_REQUEST: return TEXT("请求不合法");
         case RESOURCE_NOT_FOUND: return TEXT("资源不存在");
         case INSUFFICIENT_PERMISSIONS: return TEXT("权限不足");
+        case ETClientErrorCode::GATEWAY_DISABLED: return TEXT("网关传输层未启用（ENDLESTOWER_WITH_PROTOBUF=0）");
 
         case COMBAT_PARAM_MISMATCH: return TEXT("参数与下发不一致");
         case COMBAT_IN_PROGRESS: return TEXT("存在未结算战斗");
@@ -79,6 +80,18 @@ namespace ETGatewayErrorCode
         case UPSTREAM_ERROR: return TEXT("下游服务返回错误");
         case SERVICE_UNAVAILABLE: return TEXT("下游服务响应超时或不可用");
         default: return FString::Printf(TEXT("Unknown gateway error (%d)"), Code);
+        }
+    }
+}
+
+namespace ETClientErrorCode
+{
+    FString GetErrorMessage(int32 Code)
+    {
+        switch (Code)
+        {
+        case GATEWAY_DISABLED: return TEXT("网关传输层未启用（编译开关 ENDLESTOWER_WITH_PROTOBUF=0）");
+        default: return FString::Printf(TEXT("Unknown client error (%d)"), Code);
         }
     }
 }

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Containers/Ticker.h"
+#include "Network/GatewayDefines.h"
 #include "Network/GatewayEnvelope.h"
 #include "Templates/Function.h"
 
@@ -50,6 +51,9 @@ public:
     };
 
     static TSharedRef<FGatewayTransport, ESPMode::ThreadSafe> Create(const FOptions& InOptions);
+
+    /** protobuf 开关是否打开；关闭时不建立连接，所有请求立即返回 GATEWAY_DISABLED */
+    static constexpr bool IsEnabled() { return EndlessTowerGateway::bProtobufEnabled; }
 
     ~FGatewayTransport();
 

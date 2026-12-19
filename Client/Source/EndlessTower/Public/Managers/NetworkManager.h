@@ -43,6 +43,9 @@ public:
     bool IsConnected() const;
     bool IsAuthenticated() const;
 
+    /** protobuf 编译开关是否打开；关闭时网关不可用，ConnectToGateway 直接返回 false */
+    bool IsGatewayEnabled() const;
+
     // 帧发送
     /** Steam 票据登录；开发期 ticket 可用 mock:<steam_id> */
     FString SendAuth(const FString& Ticket, FOnGatewayFrame OnResponse);

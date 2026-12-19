@@ -58,6 +58,12 @@ FString FGatewayTransport::BuildConnectUrl() const
 
 void FGatewayTransport::Connect(EGatewayTokenCarrier Carrier, const FString& InToken)
 {
+    if (!IsEnabled())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("GatewayTransport: 网关未启用（ENDLESTOWER_WITH_PROTOBUF=0），跳过连接 %s"), *Options.Url);
+        return;
+    }
+
     bShuttingDown = false;
     ReconnectAttemptsLeft = Options.MaxReconnectAttempts;
     ConnectCarrier = Carrier;
@@ -151,6 +157,20 @@ FString FGatewayTransport::SendAuth(const FString& Ticket, FOnGatewayFrame OnRes
 {
     const FString Id = NewFrameId();
 
+    if (!IsEnabled())
+    {
+        FGatewayFrame Disabled;
+        Disabled.Type = EGatewayFrameType::Error;
+        Disabled.Id = Id;
+        Disabled.Code = ETClientErrorCode::GATEWAY_DISABLED;
+        Disabled.Message = ETClientErrorCode::GetErrorMessage(Disabled.Code);
+        if (OnResponse)
+        {
+            OnResponse(Disabled);
+        }
+        return Id;
+    }
+
     FGatewayFrame Frame;
     Frame.Type = EGatewayFrameType::Auth;
     Frame.Id = Id;
@@ -182,6 +202,22 @@ FString FGatewayTransport::SendCall(
     const FString& PathOverride)
 {
     const FString Id = NewFrameId();
+
+    if (!IsEnabled())
+    {
+        FGatewayFrame Disabled;
+        Disabled.Type = EGatewayFrameType::Error;
+        Disabled.Id = Id;
+        Disabled.Service = Service;
+        Disabled.Method = Method;
+        Disabled.Code = ETClientErrorCode::GATEWAY_DISABLED;
+        Disabled.Message = ETClientErrorCode::GetErrorMessage(Disabled.Code);
+        if (OnResponse)
+        {
+            OnResponse(Disabled);
+        }
+        return Id;
+    }
 
     FGatewayFrame Frame;
     Frame.Type = EGatewayFrameType::Call;

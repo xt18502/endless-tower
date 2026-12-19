@@ -90,3 +90,17 @@ namespace ETGatewayErrorCode
 
     ENDLESSTOWER_API FString GetErrorMessage(int32 Code);
 }
+
+/**
+ * 仅客户端本地使用的错误码（不会出现在网关帧里）。
+ * 用独立的 -11 与 CommonDef.h 的框架负数码区分，便于调用方区分「没开开关」和「网关不可用」。
+ */
+namespace ETClientErrorCode
+{
+    enum : int32
+    {
+        GATEWAY_DISABLED = -11
+    };
+
+    ENDLESSTOWER_API FString GetErrorMessage(int32 Code);
+}
