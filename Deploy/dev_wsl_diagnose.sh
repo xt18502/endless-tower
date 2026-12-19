@@ -255,6 +255,18 @@ if [ -n "${DIR_ENV_LIST}" ]; then
 else
     item "*_DIR 环境变量" "无"
 fi
+# WSL 默认继承 Windows PATH，CMake 会把 PATH 里以 /bin 结尾的条目剥成安装前缀去搜
+# *-config.cmake，于是经由 /mnt/d/.../bin 找到 D 盘的 re2-config.cmake，
+# 缓存出 re2_dir=/mnt/d/...，而预设和环境变量里都看不到来源。
+PATH_MNT_ENTRIES="$(printf '%s' "${PATH}" | tr ':' '\n' | grep '^/mnt/' | head -20)"
+if [ -n "${PATH_MNT_ENTRIES}" ]; then
+    echo "  PATH 里指向 /mnt 的条目："
+    printf '%s\n' "${PATH_MNT_ENTRIES}" | sed 's/^/    /'
+    warn "PATH 中的 /mnt 条目会让 CMake 从 Windows 盘找到 *-config.cmake；dev_wsl_build.sh 会自动过滤，"
+    warn "手工执行 cmake 前请先：export PATH=\$(echo \"\$PATH\" | tr ':' '\\n' | grep -v '^/mnt/' | paste -sd:)"
+else
+    item "PATH 里的 /mnt 条目" "无"
+fi
 CACHED_PROTOC=""
 if [ -f "${BUILD_DIR}/CMakeCache.txt" ]; then
     item "缓存 gRPC_DIR" "$(sed -n 's/^gRPC_DIR:PATH=//p' "${BUILD_DIR}/CMakeCache.txt" | head -1)"

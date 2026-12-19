@@ -96,6 +96,42 @@ fi
 
 cd "${SERVER_DIR}"
 
+# ---------------------------------------------------------------- PATH 过滤
+# WSL 默认继承 Windows PATH，里面有 /mnt/d/... 之类的目录。CMake 会把 PATH 里以
+# /bin 结尾的条目剥成安装前缀去搜索 *-config.cmake，于是通过
+# /mnt/d/grpc_install/bin 找到 D 盘的 re2-config.cmake，缓存出
+# re2_dir=/mnt/d/grpc_install/lib/cmake/re2 —— 预设和环境变量里都看不到来源。
+# 这里在 configure 之前把 /mnt 开头的条目从 PATH 里摘掉，只对本次构建生效。
+filter_mnt_path() {
+    local entry
+    local -a entries kept
+    IFS=':' read -r -a entries <<< "${PATH}"
+    MNT_PATH_ENTRIES=""
+    for entry in "${entries[@]}"; do
+        [ -n "${entry}" ] || continue
+        case "${entry}" in
+            /mnt/*) MNT_PATH_ENTRIES="${MNT_PATH_ENTRIES}${entry}"$'\n' ;;
+            *) kept+=("${entry}") ;;
+        esac
+    done
+    [ "${#kept[@]}" -gt 0 ] || return 0
+    local joined
+    joined="$(IFS=':'; echo "${kept[*]}")"
+    export PATH="${joined}"
+}
+
+MNT_PATH_ENTRIES=""
+filter_mnt_path
+if [ -n "${MNT_PATH_ENTRIES}" ]; then
+    warn "PATH 里有 Windows 盘条目（WSL 默认继承），CMake 会从它们找到 D 盘的 *-config.cmake，本次构建已过滤："
+    printf '%s' "${MNT_PATH_ENTRIES}" | sed 's/^/  /'
+    echo "  永久清理：把 ~/.bashrc / /etc/wsl.conf 里对应的 PATH 追加删掉，或改用 appendWindowsPath=false"
+    command -v cmake >/dev/null 2>&1 || {
+        echo "过滤后 PATH 里找不到 cmake，请把系统 cmake（/usr/bin）留在 PATH 中" >&2
+        exit 2
+    }
+fi
+
 # ---------------------------------------------------------------- 预设扫描
 # unset 环境变量、-D 覆盖都无效，往往是因为 /mnt 路径写在 CMakePresets.json /
 # CMakeUserPresets.json 的 cacheVariables 里：每次 configure 都会把它写回缓存。

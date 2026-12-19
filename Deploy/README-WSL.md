@@ -223,7 +223,9 @@ CMake 会检查 protobuf ≥ 3.12，并用编译探测确认 `grpc::ServerBuilde
 
 `dev_wsl_build.sh` 在配置前后各扫一次 `CMakeCache.txt` / `compile_commands.json`：发现 `/mnt/` 就清空构建目录重新配置，仍存在则退出并提示检查 `CMakeUserPresets.json`、环境变量或 `-D` 参数。构建前还会检查所有以 `_DIR` 结尾的环境变量（`re2_DIR` / `gRPC_DIR` / `Protobuf_DIR` 等），指向 `/mnt` 时打印可复制的 `unset` 命令并在本次构建里忽略它们；命令行 `-D*_DIR=/mnt/...` 则直接报错（无法替用户删参数）。
 
-`unset` 和 `-D` 都无效时，来源通常是预设文件：脚本会解析 `CMakePresets.json` / `CMakeUserPresets.json` 的 `cacheVariables` 与 `environment`，命中 `/mnt` 就打印“文件 + 预设.字段.键 = 值”。`re2_DIR` / `gRPC_DIR` / `Protobuf_DIR` / `absl_DIR` / `utf8_range_DIR` / `c-ares_DIR` 这些已知变量会被自动中和——系统有对应 cmake config 时追加 `-U<VAR> -D<VAR>=<系统路径>`，只有 pkg-config 时（例如 Ubuntu 的 re2）追加 `-U<VAR>` 让 `find_package` 走 pkg-config 回退；其余键（`environment`、未知变量、`CMAKE_CXX_FLAGS` 等）直接 `exit 2` 并给出修复命令。命令行 `-D` 的优先级高于 preset `cacheVariables`，已在 chroot 里实测确认。
+`unset` 和 `-D` 都无效时，先看预设文件：脚本会解析 `CMakePresets.json` / `CMakeUserPresets.json` 的 `cacheVariables` 与 `environment`，命中 `/mnt` 就打印“文件 + 预设.字段.键 = 值”。`re2_DIR` / `gRPC_DIR` / `Protobuf_DIR` / `absl_DIR` / `utf8_range_DIR` / `c-ares_DIR` 这些已知变量会被自动中和——系统有对应 cmake config 时追加 `-U<VAR> -D<VAR>=<系统路径>`，只有 pkg-config 时（例如 Ubuntu 的 re2）追加 `-U<VAR>` 让 `find_package` 走 pkg-config 回退；其余键（`environment`、未知变量、`CMAKE_CXX_FLAGS` 等）直接 `exit 2` 并给出修复命令。命令行 `-D` 的优先级高于 preset `cacheVariables`，已在 chroot 里实测确认。
+
+预设里也找不到时，来源往往是 **`PATH`**：WSL 默认继承 Windows PATH，CMake 会把 `PATH` 里以 `/bin` 结尾的条目剥成安装前缀去搜索 `<prefix>/lib/cmake/<pkg>`，于是经由 `/mnt/d/grpc_install/bin` 找到 D 盘的 `re2-config.cmake`，缓存出 `re2_dir=/mnt/d/grpc_install/lib/cmake/re2`。`dev_wsl_build.sh` 在 configure 前会把 `PATH` 里所有 `/mnt/` 开头的条目摘掉并打印被过滤项；`dev_wsl_diagnose.sh` 会列出这些条目并告警（含手工执行 cmake 前的过滤命令）。
 
 `dev_wsl_diagnose.sh` 新增“编译命令与预设”段，打印 `compile_commands.json` 里去重后的 `-isystem` 列表（`/mnt` 路径会标注）和 `CMakeUserPresets.json` 内容，并在“混装检查”段列出所有 `*_DIR` 环境变量及缓存里指向 `/mnt` 的 `*_DIR`。
 
@@ -294,7 +296,8 @@ CMake configure 阶段也会做同一个链接探测，失败时直接 `FATAL_ER
 - 用 `libprotoc 30.2` 生成一次 `character_growth.pb.h` 后切回系统 3.21：直接 `cmake --build` 会失败，而 `dev_wsl_build.sh` 检测到 `protoc.stamp` 变化后自动删除生成目录、重新生成并构建成功；
 - 在 `/mnt/d/grpc_install` 造一套可用的 gRPC（复制系统头 + 链接系统库）并传 `-DgRPC_DIR=/mnt/d/grpc_install/lib/cmake/grpc`，configure 报 `[缓存变量] gRPC_DIR=/mnt/...`；把 `/mnt` 写进旧 `CMakeCache.txt` 后，`dev_wsl_build.sh` 自动清空构建目录并重建成功；
 - 以 `re2_DIR=/mnt/d/grpc_install/lib/cmake/re2` 运行 `dev_wsl_build.sh`：打印 `unset re2_DIR` 并在本次构建忽略该变量，构建成功；把 `re2_DIR` 写入旧 CMakeCache 时同样自动清空重建；
-- 在 chroot 里把 `re2_DIR=/mnt/d/...` 写进 `CMakePresets.json` 的 `linux-system.cacheVariables`：脚本打印 `linux-system.cacheVariables.re2_DIR = /mnt/...`，追加 `-Ure2_DIR` 后构建成功（缓存里变成 `re2_DIR-NOTFOUND`，gRPC 走 pkg-config）；把 `/mnt` 写进 `CMakeUserPresets.json` 的 `environment` 或换成未知变量 `my_pkg_DIR` 时 `exit 2` 并打印文件、键和值。
+- 在 chroot 里把 `re2_DIR=/mnt/d/...` 写进 `CMakePresets.json` 的 `linux-system.cacheVariables`：脚本打印 `linux-system.cacheVariables.re2_DIR = /mnt/...`，追加 `-Ure2_DIR` 后构建成功（缓存里变成 `re2_DIR-NOTFOUND`，gRPC 走 pkg-config）；把 `/mnt` 写进 `CMakeUserPresets.json` 的 `environment` 或换成未知变量 `my_pkg_DIR` 时 `exit 2` 并打印文件、键和值；
+- `PATH=/mnt/d/grpc_install/bin:$PATH` 时，未过滤的 configure 会从 D 盘找到 `gRPCConfig.cmake`/`re2-config.cmake`（scratch 工程复现：`re2_FOUND=1 re2_DIR=/mnt/d/re2only/lib/cmake/re2`）；`dev_wsl_build.sh` 打印被过滤的 `/mnt` 条目后构建成功，缓存 `re2_DIR-NOTFOUND`；过滤 PATH 后同一 scratch 工程变为 `re2_FOUND=0`；`dev_wsl_diagnose.sh` 列出该条目并给出过滤命令。
 
 以下依赖真实 WSL/Windows 环境，未在沙箱验证，首次使用请留意：
 
