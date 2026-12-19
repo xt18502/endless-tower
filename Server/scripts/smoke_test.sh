@@ -97,7 +97,7 @@ if command -v grpcurl >/dev/null 2>&1; then
         name="${entry%%:*}"
         port="${entry##*:}"
         if [[ "${name}" == "Gateway" ]]; then
-            echo "  SKIP Gateway（P0 为 TCP 探活占位，非 gRPC）"
+            echo "  SKIP Gateway（WebSocket 接入层，非 gRPC；健康检查走 GET /healthz）"
             continue
         fi
         if grpcurl -plaintext "127.0.0.1:${port}" grpc.health.v1.Health/Check >/dev/null 2>&1; then

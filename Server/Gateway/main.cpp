@@ -1,30 +1,18 @@
+#include "Codec.h"
 #include "CommonDef.h"
 #include "ConfigManager.h"
+#include "GatewayServer.h"
 #include "Logger.h"
+#include "RedisPool.h"
 
 #include <atomic>
 #include <chrono>
 #include <csignal>
-#include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <thread>
-
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")
-using SocketHandle = SOCKET;
-constexpr SocketHandle kInvalidSocket = INVALID_SOCKET;
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <unistd.h>
-using SocketHandle = int;
-constexpr SocketHandle kInvalidSocket = -1;
-#endif
+#include <unordered_map>
 
 namespace
 {
@@ -35,13 +23,16 @@ namespace
         g_running = false;
     }
 
-    void CloseSocket(SocketHandle sock)
+    std::string EnvOrEmpty(const char* name)
     {
-#ifdef _WIN32
-        closesocket(sock);
-#else
-        close(sock);
-#endif
+        if (const char* value = std::getenv(name))
+        {
+            if (*value != '\0')
+            {
+                return value;
+            }
+        }
+        return std::string();
     }
 
     std::string FindConfigPath(int argc, char** argv)
@@ -71,10 +62,23 @@ namespace
         }
         return std::string();
     }
+
+    std::unordered_map<std::string, std::string> DefaultServiceTargets()
+    {
+        return {
+            {"CharacterGrowthService", "127.0.0.1:" + std::to_string(ServicePort::CHARACTER_GROWTH)},
+            {"SkillSystemService", "127.0.0.1:" + std::to_string(ServicePort::SKILL_SYSTEM)},
+            {"TowerClimbService", "127.0.0.1:" + std::to_string(ServicePort::TOWER_CLIMB)},
+            {"SkillResonanceService", "127.0.0.1:" + std::to_string(ServicePort::SKILL_RESONANCE)},
+            {"SeasonService", "127.0.0.1:" + std::to_string(ServicePort::SEASON)},
+            {"TradingService", "127.0.0.1:" + std::to_string(ServicePort::TRADING)},
+            {"SteamService", "127.0.0.1:" + std::to_string(ServicePort::STEAM)},
+            {"AntiCheatService", "127.0.0.1:" + std::to_string(ServicePort::ANTI_CHEAT)},
+            {"ItemService", "127.0.0.1:" + std::to_string(ServicePort::ITEM)},
+        };
+    }
 } // namespace
 
-// P0 占位网关：客户端接入最终走 WebSocket，这里只提供 8000 端口的 TCP 探活。
-// 收到任意连接返回一个固定的 HTTP 200，供冒烟脚本与负载均衡健康检查使用。
 int main(int argc, char** argv)
 {
     std::string log_dir = "logs";
@@ -85,97 +89,116 @@ int main(int argc, char** argv)
     std::error_code ec;
     std::filesystem::create_directories(log_dir, ec);
     Logger::Instance().Initialize("Gateway", log_dir);
-    LOG_INFO("Gateway placeholder starting");
 
-    std::string config_path = FindConfigPath(argc, argv);
-    uint16_t port = ServicePort::GATEWAY;
-    std::string host = "0.0.0.0";
-    if (!config_path.empty() && ConfigManager::Instance().Initialize(config_path))
+    auto& config = ConfigManager::Instance();
+    const std::string config_path = FindConfigPath(argc, argv);
+    if (config_path.empty() || !config.Initialize(config_path))
     {
-        port = ConfigManager::Instance().GetServicePort("Gateway", port);
-        host = ConfigManager::Instance().GetServiceHost("Gateway", host);
-    }
-
-#ifdef _WIN32
-    WSADATA wsa_data;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0)
-    {
-        LOG_ERROR("Gateway WSAStartup failed");
-        return 1;
-    }
-#endif
-
-    SocketHandle listen_sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_sock == kInvalidSocket)
-    {
-        LOG_ERROR("Gateway failed to create socket");
+        LOG_ERROR("Gateway 启动失败：未找到可用配置 {}", config_path);
+        Logger::Instance().Shutdown();
         return 1;
     }
 
-    int reuse = 1;
-    setsockopt(listen_sock, SOL_SOCKET, SO_REUSEADDR,
-               reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    gateway::GatewayOptions options;
+    options.listen_host = config.GetServiceHost("Gateway", "0.0.0.0");
+    options.listen_port = config.GetServicePort("Gateway", ServicePort::GATEWAY);
 
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = host == "0.0.0.0" ? INADDR_ANY : inet_addr(host.c_str());
-
-    if (bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-        listen(listen_sock, 32) != 0)
+    // 凭据只从配置/环境变量读取，代码中不出现明文密钥
+    options.jwt_secret = config.GetString("gateway", "jwt_secret", "");
+    if (!EnvOrEmpty("ENDLESS_TOWER_JWT_SECRET").empty())
     {
-        LOG_ERROR("Gateway failed to bind {}:{}", host, port);
-        CloseSocket(listen_sock);
+        options.jwt_secret = EnvOrEmpty("ENDLESS_TOWER_JWT_SECRET");
+    }
+    options.token_ttl_seconds = config.GetInt32("gateway", "token_ttl_seconds", 7200);
+    options.rate_limit_per_second = config.GetInt32("gateway", "rate_limit_per_second", 30);
+    options.rate_limit_burst = config.GetInt32("gateway", "rate_limit_burst", 60);
+    options.replay_window_seconds = config.GetInt32("gateway", "replay_window_seconds", 300);
+    options.rpc_timeout_ms = config.GetInt32("gateway", "rpc_timeout_ms", 5000);
+    options.allow_mock_ticket = config.GetBool("gateway", "allow_mock_ticket", true);
+    options.steam_app_id = config.GetUint32("gateway", "steam_app_id", 0);
+    if (options.steam_app_id == 0)
+    {
+        options.steam_app_id = config.GetUint32("steam", "app_id", 0);
+    }
+    options.steam_web_api_key = config.GetString("gateway", "steam_web_api_key", "");
+    if (!EnvOrEmpty("STEAM_WEB_API_KEY").empty())
+    {
+        options.steam_web_api_key = EnvOrEmpty("STEAM_WEB_API_KEY");
+    }
+
+    options.services = DefaultServiceTargets();
+    const Json service_overrides = config.GetJson("gateway", "services");
+    if (service_overrides.is_object())
+    {
+        for (auto it = service_overrides.begin(); it != service_overrides.end(); ++it)
+        {
+            if (it.value().is_string())
+            {
+                options.services[it.key()] = it.value().get<std::string>();
+            }
+        }
+    }
+
+    if (options.jwt_secret.empty())
+    {
+        if (!options.allow_mock_ticket)
+        {
+            LOG_ERROR("Gateway 启动失败：生产模式必须配置 gateway.jwt_secret 或 ENDLESS_TOWER_JWT_SECRET");
+            Logger::Instance().Shutdown();
+            return 1;
+        }
+        options.jwt_secret = Codec::RandomHex(32);
+        LOG_WARN("gateway.jwt_secret 未配置，已生成临时密钥（重启后旧 token 失效，仅供开发）");
+    }
+    if (options.jwt_secret.find("change-me") != std::string::npos)
+    {
+        LOG_WARN("检测到开发期 JWT 密钥占位，生产环境务必通过 ENDLESS_TOWER_JWT_SECRET 注入");
+    }
+    if (!options.allow_mock_ticket && !options.steam_web_api_key.empty())
+    {
+        LOG_WARN("Steam Web API 校验尚未接入实现，生产模式登录会失败（见 SteamTicketValidator 注释）");
+    }
+
+    gateway::GatewayServer server(options);
+
+    // 防重放优先用 Redis 做跨实例去重；Redis 不可用时网关自动降级为进程内集合
+    const Json redis_config = config.GetJson("database", "redis");
+    if (redis_config.is_object())
+    {
+        std::string redis_host = redis_config.value("host", std::string("127.0.0.1"));
+        uint16_t redis_port = static_cast<uint16_t>(redis_config.value("port", 6379));
+        std::string redis_password = redis_config.value("password", std::string());
+        const int redis_db = redis_config.value("db", 0);
+        if (!EnvOrEmpty("ENDLESS_TOWER_REDIS_HOST").empty())
+        {
+            redis_host = EnvOrEmpty("ENDLESS_TOWER_REDIS_HOST");
+        }
+        if (!EnvOrEmpty("ENDLESS_TOWER_REDIS_PASSWORD").empty())
+        {
+            redis_password = EnvOrEmpty("ENDLESS_TOWER_REDIS_PASSWORD");
+        }
+        RedisPool::Instance().Initialize(redis_host, redis_port, redis_password, redis_db, 4);
+    }
+
+    std::string start_error;
+    if (!server.Start(start_error))
+    {
+        LOG_ERROR("Gateway 启动失败：{}", start_error);
+        Logger::Instance().Shutdown();
         return 1;
     }
 
-    LOG_INFO("Gateway placeholder listening on {}:{} (websocket not implemented yet)", host, port);
-
-    g_running = true;
     std::signal(SIGINT, HandleSignal);
 #ifdef SIGTERM
     std::signal(SIGTERM, HandleSignal);
 #endif
 
-    const char response[] =
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 31\r\nConnection: close\r\n\r\n"
-        "gateway placeholder: ws pending";
-    constexpr int kResponseLength = sizeof(response) - 1;
-
     while (g_running.load())
     {
-        fd_set read_set;
-        FD_ZERO(&read_set);
-        FD_SET(listen_sock, &read_set);
-
-        timeval timeout{};
-        timeout.tv_sec = 0;
-        timeout.tv_usec = 200 * 1000;
-
-        int ready = select(static_cast<int>(listen_sock) + 1, &read_set, nullptr, nullptr, &timeout);
-        if (ready <= 0)
-        {
-            continue;
-        }
-
-        SocketHandle client = accept(listen_sock, nullptr, nullptr);
-        if (client == kInvalidSocket)
-        {
-            continue;
-        }
-
-        char buffer[512] = {0};
-        recv(client, buffer, sizeof(buffer) - 1, 0);
-        send(client, response, kResponseLength, 0);
-        CloseSocket(client);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
 
-    CloseSocket(listen_sock);
-#ifdef _WIN32
-    WSACleanup();
-#endif
-
-    LOG_INFO("Gateway placeholder stopped");
+    server.Stop();
     Logger::Instance().Shutdown();
     return 0;
 }

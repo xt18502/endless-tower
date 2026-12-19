@@ -69,6 +69,7 @@ set(COMMON_SOURCES
     src/JsonHelper.cpp
     src/TimeUtil.cpp
     src/ServiceRunner.cpp
+    src/Codec.cpp
 )
 
 set(COMMON_HEADERS
@@ -83,6 +84,7 @@ set(COMMON_HEADERS
     include/CommonDef.h
     include/TimeUtil.h
     include/ServiceRunner.h
+    include/Codec.h
 )
 
 add_library(Common STATIC ${COMMON_SOURCES} ${COMMON_HEADERS})

@@ -1,11 +1,19 @@
-add_executable(Gateway main.cpp)
+add_executable(Gateway
+    main.cpp
+    src/GatewayServer.cpp
+    src/Jwt.cpp
+    src/SteamTicketValidator.cpp
+    src/WebSocketCodec.cpp
+)
 
 target_include_directories(Gateway PRIVATE
     ${CMAKE_SOURCE_DIR}/Common/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 target_link_libraries(Gateway PRIVATE
     Common
+    gRPC::grpc++
 )
 
 target_compile_definitions(Gateway PRIVATE

@@ -87,5 +87,37 @@
     "sdk_path": "../Client/Plugins/Steamworks SDK",
     "vac_enabled": true,
     "easy_anti_cheat_enabled": true
+  },
+  "gateway": {
+    "jwt_secret": "dev-only-change-me",
+    "token_ttl_seconds": 7200,
+    "rate_limit_per_second": 30,
+    "rate_limit_burst": 60,
+    "replay_window_seconds": 300,
+    "rpc_timeout_ms": 5000,
+    "allow_mock_ticket": true,
+    "steam_app_id": 0,
+    "steam_web_api_key": "",
+    "services": {
+      "CharacterGrowthService": "127.0.0.1:8001",
+      "SkillSystemService": "127.0.0.1:8002",
+      "TowerClimbService": "127.0.0.1:8003",
+      "SkillResonanceService": "127.0.0.1:8004",
+      "SeasonService": "127.0.0.1:8005",
+      "TradingService": "127.0.0.1:8006",
+      "SteamService": "127.0.0.1:8007",
+      "AntiCheatService": "127.0.0.1:8008",
+      "ItemService": "127.0.0.1:8009"
+    }
+  },
+  "item": {
+    "db_pool_size": 8,
+    "idempotency_ttl_seconds": 604800,
+    "default_bag_type": 1,
+    "bag_capacity": {
+      "1": 200,
+      "2": 200,
+      "3": 100
+    }
   }
 }
