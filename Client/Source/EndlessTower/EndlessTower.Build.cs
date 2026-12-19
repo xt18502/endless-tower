@@ -16,7 +16,8 @@ public class EndlessTower : ModuleRules
             "Slate",
             "SlateCore",
             "WebSockets",
-            "Json"
+            "Json",
+            "DeveloperSettings"
         });
 
         PrivateDependencyModuleNames.AddRange(new string[] {

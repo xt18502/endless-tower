@@ -17,7 +17,8 @@ void UEndlessTowerGameInstance::Init()
     CharacterManager = NewObject<UCharacterManager>();
     SkillManager = NewObject<USkillManager>();
     TowerManager = NewObject<UTowerManager>();
-    UIManager = NewObject<UUIManager>();
+    // Outer 必须是 GameInstance：UIManager 通过 GetTypedOuter<UGameInstance>() 取世界与本地玩家
+    UIManager = NewObject<UUIManager>(this);
     AudioManager = NewObject<UAudioManager>();
 
     // Initialize each manager

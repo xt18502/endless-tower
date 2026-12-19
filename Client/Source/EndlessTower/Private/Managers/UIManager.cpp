@@ -1,155 +1,373 @@
 #include "Managers/UIManager.h"
+
 #include "Blueprint/UserWidget.h"
-#include "Engine/GameEngine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Settings/EndlessTowerUISettings.h"
+#include "TimerManager.h"
+#include "UI/HUDWidget.h"
+#include "UI/LoadingWidget.h"
+#include "UI/MainMenuWidget.h"
+#include "UI/ToastWidget.h"
 
 bool UUIManager::Initialize()
 {
-    UE_LOG(LogTemp, Log, TEXT("UIManager initialized"));
+    RouteClasses.Reset();
+
+    if (const UEndlessTowerUISettings* Settings = GetDefault<UEndlessTowerUISettings>())
+    {
+        RouteClasses = Settings->WidgetClasses;
+    }
+
+    // 兜底：即便配置被清空，也保证四个基础路由指向原生 C++ 类
+    if (!RouteClasses.Contains(UIRoutes::MainMenu))
+    {
+        RouteClasses.Add(UIRoutes::MainMenu, UMainMenuWidget::StaticClass());
+    }
+    if (!RouteClasses.Contains(UIRoutes::HUD))
+    {
+        RouteClasses.Add(UIRoutes::HUD, UHUDWidget::StaticClass());
+    }
+    if (!RouteClasses.Contains(UIRoutes::Toast))
+    {
+        RouteClasses.Add(UIRoutes::Toast, UToastWidget::StaticClass());
+    }
+    if (!RouteClasses.Contains(UIRoutes::Loading))
+    {
+        RouteClasses.Add(UIRoutes::Loading, ULoadingWidget::StaticClass());
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("UIManager initialized, routes=%d"), RouteClasses.Num());
     return true;
 }
 
 void UUIManager::Shutdown()
 {
     HideAllUI();
-    Widgets.Empty();
+    ActiveWidgets.Empty();
+    RouteClasses.Empty();
+    ToastWidget = nullptr;
+    bMainMenuRetryScheduled = false;
+
     UE_LOG(LogTemp, Log, TEXT("UIManager shutdown"));
 }
 
-void UUIManager::ShowMainMenu()
+UWorld* UUIManager::ResolveWorld() const
 {
-    // TODO: Create and show main menu widget
-    UE_LOG(LogTemp, Log, TEXT("Main menu shown"));
-}
-
-void UUIManager::ShowCharacterScreen()
-{
-    // TODO: Create and show character screen widget
-    UE_LOG(LogTemp, Log, TEXT("Character screen shown"));
-}
-
-void UUIManager::ShowSkillScreen()
-{
-    // TODO: Create and show skill screen widget
-    UE_LOG(LogTemp, Log, TEXT("Skill screen shown"));
-}
-
-void UUIManager::ShowTowerScreen()
-{
-    // TODO: Create and show tower screen widget
-    UE_LOG(LogTemp, Log, TEXT("Tower screen shown"));
-}
-
-void UUIManager::ShowTradeScreen()
-{
-    // TODO: Create and show trade screen widget
-    UE_LOG(LogTemp, Log, TEXT("Trade screen shown"));
-}
-
-void UUIManager::ShowSeasonScreen()
-{
-    // TODO: Create and show season screen widget
-    UE_LOG(LogTemp, Log, TEXT("Season screen shown"));
-}
-
-void UUIManager::ShowSettingsScreen()
-{
-    // TODO: Create and show settings screen widget
-    UE_LOG(LogTemp, Log, TEXT("Settings screen shown"));
-}
-
-void UUIManager::ShowLoadingScreen()
-{
-    // TODO: Create and show loading screen widget
-    UE_LOG(LogTemp, Log, TEXT("Loading screen shown"));
-}
-
-void UUIManager::HideAllUI()
-{
-    for (const auto& Pair : Widgets)
+    if (const UGameInstance* GameInstance = GetTypedOuter<UGameInstance>())
     {
-        UUserWidget* Widget = Pair.Value;
-        if (Widget)
+        return GameInstance->GetWorld();
+    }
+    return nullptr;
+}
+
+APlayerController* UUIManager::GetPlayerController() const
+{
+    UWorld* World = ResolveWorld();
+    return World ? World->GetFirstPlayerController() : nullptr;
+}
+
+UUserWidget* UUIManager::EnsureRouteWidget(FName Route)
+{
+    if (const TObjectPtr<UUserWidget>* Existing = ActiveWidgets.Find(Route))
+    {
+        if (*Existing)
         {
-            Widget->RemoveFromParent();
+            return *Existing;
         }
     }
-    Widgets.Empty();
-    UE_LOG(LogTemp, Log, TEXT("All UI hidden"));
-}
 
-void UUIManager::ShowNotification(const FString& Message, float Duration)
-{
-    // TODO: Create and show notification widget
-    UE_LOG(LogTemp, Log, TEXT("Notification: %s"), *Message);
-}
-
-void UUIManager::ShowError(const FString& Message, float Duration)
-{
-    // TODO: Create and show error widget
-    UE_LOG(LogTemp, Warning, TEXT("Error: %s"), *Message);
-}
-
-void UUIManager::ShowSuccess(const FString& Message, float Duration)
-{
-    // TODO: Create and show success widget
-    UE_LOG(LogTemp, Log, TEXT("Success: %s"), *Message);
-}
-
-void UUIManager::UpdateHUD(int32 Floor, int32 Health, int32 Mana, int32 Gold)
-{
-    // TODO: Update HUD widget
-    UE_LOG(LogTemp, Log, TEXT("HUD updated: Floor=%d, Health=%d, Mana=%d, Gold=%d"), Floor, Health, Mana, Gold);
-}
-
-void UUIManager::ShowHUD(bool bShow)
-{
-    // TODO: Show/hide HUD widget
-    UE_LOG(LogTemp, Log, TEXT("HUD %s"), bShow ? TEXT("shown") : TEXT("hidden"));
-}
-
-UUserWidget* UUIManager::CreateWidgetFromClass(TSubclassOf<UUserWidget> WidgetClass, const FString& WidgetName)
-{
-    if (!WidgetClass)
+    UWorld* World = ResolveWorld();
+    if (!World)
     {
-        UE_LOG(LogTemp, Warning, TEXT("Widget class not specified for %s"), *WidgetName);
+        UE_LOG(LogTemp, Warning, TEXT("UIManager: 世界不可用，无法创建路由 %s"), *Route.ToString());
         return nullptr;
     }
 
-    APlayerController* PlayerController = GEngine->GetFirstLocalPlayerController(GWorld);
-    if (!PlayerController)
+    const TSubclassOf<UUserWidget>* ClassPtr = RouteClasses.Find(Route);
+    if (!ClassPtr || !ClassPtr->Get())
     {
-        UE_LOG(LogTemp, Warning, TEXT("No player controller available"));
+        UE_LOG(LogTemp, Warning, TEXT("UIManager: 路由 %s 没有配置 Widget 类"), *Route.ToString());
         return nullptr;
     }
 
-    UUserWidget* Widget = CreateWidget<UUserWidget>(PlayerController, WidgetClass);
-    if (Widget)
+    UUserWidget* Widget = CreateWidget<UUserWidget>(World, *ClassPtr);
+    if (!Widget)
     {
-        Widget->AddToViewport();
-        Widgets.Add(WidgetName, Widget);
-        UE_LOG(LogTemp, Log, TEXT("Widget created: %s"), *WidgetName);
+        UE_LOG(LogTemp, Warning, TEXT("UIManager: 路由 %s 创建 Widget 失败"), *Route.ToString());
+        return nullptr;
+    }
+
+    // Toast/Loading 固定高层级，其余按创建顺序递增
+    int32 ZOrder = NextZOrder++;
+    if (Route == UIRoutes::Toast)
+    {
+        ZOrder = 1000;
+    }
+    else if (Route == UIRoutes::Loading)
+    {
+        ZOrder = 900;
+    }
+
+    Widget->AddToViewport(ZOrder);
+    ActiveWidgets.Add(Route, Widget);
+
+    if (Route == UIRoutes::HUD)
+    {
+        // HUD 默认收起，等 ShowHUD(true)
+        Widget->SetVisibility(ESlateVisibility::Collapsed);
+    }
+
+    if (Route == UIRoutes::Toast)
+    {
+        ToastWidget = Cast<UToastWidget>(Widget);
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("UIManager: 创建路由 %s (ZOrder=%d)"), *Route.ToString(), ZOrder);
+    return Widget;
+}
+
+UUserWidget* UUIManager::ShowRoute(FName Route, EUIInputMode InputMode)
+{
+    UUserWidget* Widget = EnsureRouteWidget(Route);
+    if (!Widget)
+    {
+        return nullptr;
+    }
+
+    // Toast/Loading 的可见性由各自 Show 方法控制
+    if (Route != UIRoutes::Toast && Route != UIRoutes::Loading)
+    {
+        Widget->SetVisibility(Route == UIRoutes::HUD ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Visible);
+    }
+
+    switch (InputMode)
+    {
+    case EUIInputMode::UIOnly:
+        SetInputMode(InputMode, Widget);
+        break;
+    case EUIInputMode::GameAndUI:
+        SetInputMode(InputMode, nullptr);
+        break;
+    case EUIInputMode::GameOnly:
+        SetInputMode(InputMode);
+        break;
     }
 
     return Widget;
 }
 
-void UUIManager::RemoveWidget(const FString& WidgetName)
+void UUIManager::HideRoute(FName Route)
 {
-    if (Widgets.Contains(WidgetName))
+    if (const TObjectPtr<UUserWidget>* Existing = ActiveWidgets.Find(Route))
     {
-        UUserWidget* Widget = Widgets[WidgetName];
-        if (Widget)
+        if (*Existing)
         {
-            Widget->RemoveFromParent();
+            (*Existing)->SetVisibility(ESlateVisibility::Collapsed);
         }
-        Widgets.Remove(WidgetName);
-        UE_LOG(LogTemp, Log, TEXT("Widget removed: %s"), *WidgetName);
+    }
+
+    RouteStack.Remove(Route);
+}
+
+void UUIManager::PushRoute(FName Route, EUIInputMode InputMode)
+{
+    if (!RouteStack.Contains(Route))
+    {
+        RouteStack.Add(Route);
+    }
+
+    ShowRoute(Route, InputMode);
+}
+
+bool UUIManager::PopRoute()
+{
+    if (RouteStack.Num() == 0)
+    {
+        return false;
+    }
+
+    const FName Top = RouteStack.Last();
+    RouteStack.Pop();
+    HideRoute(Top);
+
+    if (RouteStack.Num() > 0)
+    {
+        ShowRoute(RouteStack.Last(), EUIInputMode::UIOnly);
+    }
+    else
+    {
+        SetInputMode(EUIInputMode::GameOnly);
+    }
+
+    return true;
+}
+
+UUserWidget* UUIManager::GetRouteWidget(FName Route) const
+{
+    const TObjectPtr<UUserWidget>* Existing = ActiveWidgets.Find(Route);
+    return Existing ? Existing->Get() : nullptr;
+}
+
+FName UUIManager::GetTopRoute() const
+{
+    return RouteStack.Num() > 0 ? RouteStack.Last() : NAME_None;
+}
+
+void UUIManager::SetInputMode(EUIInputMode InputMode, UUserWidget* FocusWidget)
+{
+    APlayerController* PlayerController = GetPlayerController();
+    if (!PlayerController)
+    {
+        // 启动早期可能还没有本地玩家，等下一帧由调用方重试
+        UE_LOG(LogTemp, Verbose, TEXT("UIManager: 暂无本地 PlayerController，跳过输入模式切换"));
+        return;
+    }
+
+    CurrentInputMode = InputMode;
+
+    switch (InputMode)
+    {
+    case EUIInputMode::UIOnly:
+    {
+        FInputModeUIOnly Mode;
+        if (FocusWidget)
+        {
+            Mode.SetWidgetToFocus(FocusWidget->TakeWidget());
+        }
+        PlayerController->SetInputMode(Mode);
+        PlayerController->bShowMouseCursor = true;
+        break;
+    }
+    case EUIInputMode::GameAndUI:
+    {
+        FInputModeGameAndUI Mode;
+        if (FocusWidget)
+        {
+            Mode.SetWidgetToFocus(FocusWidget->TakeWidget());
+        }
+        PlayerController->SetInputMode(Mode);
+        PlayerController->bShowMouseCursor = true;
+        break;
+    }
+    case EUIInputMode::GameOnly:
+    default:
+        PlayerController->SetInputMode(FInputModeGameOnly());
+        PlayerController->bShowMouseCursor = false;
+        break;
     }
 }
 
-UUserWidget* UUIManager::GetWidget(const FString& WidgetName) const
+void UUIManager::ShowMainMenu()
 {
-    return Widgets.Contains(WidgetName) ? Widgets[WidgetName] : nullptr;
+    if (ShowRoute(UIRoutes::MainMenu, EUIInputMode::UIOnly) != nullptr)
+    {
+        return;
+    }
+
+    // 世界/本地玩家可能还没就绪（GameMode::BeginPlay 早于 UI 初始化）：下一帧重试一次
+    if (!bMainMenuRetryScheduled)
+    {
+        if (UWorld* World = ResolveWorld())
+        {
+            bMainMenuRetryScheduled = true;
+            World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateUObject(this, &UUIManager::ShowMainMenuInternal));
+            return;
+        }
+    }
+
+    UE_LOG(LogTemp, Warning, TEXT("UIManager: 主菜单创建失败"));
+}
+
+void UUIManager::ShowMainMenuInternal()
+{
+    bMainMenuRetryScheduled = false;
+
+    if (ShowRoute(UIRoutes::MainMenu, EUIInputMode::UIOnly) == nullptr)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("UIManager: 主菜单重试仍失败"));
+    }
+}
+
+void UUIManager::ShowLoadingScreen()
+{
+    ShowLoading(FText::FromString(TEXT("加载中...")));
+}
+
+void UUIManager::ShowLoading(const FText& Message)
+{
+    UUserWidget* Widget = EnsureRouteWidget(UIRoutes::Loading);
+    if (ULoadingWidget* Loading = Cast<ULoadingWidget>(Widget))
+    {
+        Loading->SetMessage(Message);
+        Loading->SetVisibility(ESlateVisibility::HitTestInvisible);
+    }
+}
+
+void UUIManager::HideLoading()
+{
+    HideRoute(UIRoutes::Loading);
+}
+
+void UUIManager::HideAllUI()
+{
+    for (const TPair<FName, TObjectPtr<UUserWidget>>& Pair : ActiveWidgets)
+    {
+        if (Pair.Value)
+        {
+            Pair.Value->SetVisibility(ESlateVisibility::Collapsed);
+        }
+    }
+
+    RouteStack.Reset();
+    SetInputMode(EUIInputMode::GameOnly);
+}
+
+void UUIManager::ShowToast(const FText& Message, float Duration, const FLinearColor& Color)
+{
+    if (ToastWidget == nullptr)
+    {
+        EnsureRouteWidget(UIRoutes::Toast);
+    }
+
+    if (ToastWidget)
+    {
+        ToastWidget->ShowMessage(Message, Duration, Color);
+    }
+}
+
+void UUIManager::ShowNotification(const FString& Message, float Duration)
+{
+    ShowToast(FText::FromString(Message), Duration, FLinearColor::White);
+}
+
+void UUIManager::ShowError(const FString& Message, float Duration)
+{
+    ShowToast(FText::FromString(Message), Duration, FLinearColor(1.0f, 0.35f, 0.35f, 1.0f));
+}
+
+void UUIManager::ShowSuccess(const FString& Message, float Duration)
+{
+    ShowToast(FText::FromString(Message), Duration, FLinearColor(0.4f, 1.0f, 0.4f, 1.0f));
+}
+
+void UUIManager::UpdateHUD(int32 Floor, int32 Health, int32 Mana, int32 Gold)
+{
+    if (UHUDWidget* HUD = Cast<UHUDWidget>(EnsureRouteWidget(UIRoutes::HUD)))
+    {
+        HUD->SetStatus(Floor, Health, Mana, Gold);
+    }
+}
+
+void UUIManager::ShowHUD(bool bShow)
+{
+    if (bShow)
+    {
+        ShowRoute(UIRoutes::HUD, EUIInputMode::GameAndUI);
+    }
+    else
+    {
+        HideRoute(UIRoutes::HUD);
+    }
 }
