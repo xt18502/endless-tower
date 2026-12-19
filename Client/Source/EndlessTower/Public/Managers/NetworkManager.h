@@ -1,58 +1,32 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Templates/Function.h"
+#include "Dom/JsonObject.h"
+#include "Network/GatewayTransport.h"
 #include "UObject/NoExportTypes.h"
 #include "NetworkManager.generated.h"
 
-// Data structures for gRPC responses
-struct FSkillInfo
-{
-    uint32 SkillID;
-    uint32 Level;
-    uint32 Proficiency;
-    bool bIsEquipped;
-    uint32 SlotIndex;
-};
+class FAuthServiceClient;
+class FCharacterServiceClient;
+class FSkillServiceClient;
+class FTowerServiceClient;
+class FCombatServiceClient;
+class FSeasonServiceClient;
+class FTradeServiceClient;
+class FItemServiceClient;
+class FSteamServiceClient;
+class FAntiCheatServiceClient;
 
-struct FFloorInfo
-{
-    int32 FloorNumber;
-    int32 FloorType;
-    int32 RoomCount;
-    int32 Difficulty;
-    int32 RecommendedPower;
-    TArray<uint32> MonsterIDs;
-    TArray<uint32> ItemIDs;
-};
-
-struct FSeasonInfo
-{
-    int32 SeasonID;
-    FString SeasonName;
-    int64 StartTime;
-    int64 EndTime;
-    bool bIsActive;
-};
-
-struct FLeaderboardEntry
-{
-    uint64 SteamID;
-    FString PlayerName;
-    int32 Rank;
-    int32 FloorReached;
-    int32 Score;
-};
-
-struct FListingInfo
-{
-    uint64 ListingID;
-    uint64 SellerID;
-    uint32 ItemID;
-    uint32 Price;
-    int32 Status;
-};
-
+/**
+ * 网络门面。
+ *
+ * 客户端只与网关（8000）建立一条 WebSocket，业务服务（8001–8009）一律不直连：
+ *  - 传输、消息号路由、请求/响应关联、重连、GameThread 回调都在 FGatewayTransport；
+ *  - 各业务接口按服务拆到 ServiceClients.h 的客户端封装里；
+ *  - 网关地址、重连参数从 Config/DefaultGame.ini 的 [Network] 段读取。
+ *
+ * 本类不解析业务载荷：网关 JSON 字段名尚待契约确认（见 Client/Docs/接入层契约待确认项.md）。
+ */
 UCLASS()
 class ENDLESSTOWER_API UNetworkManager : public UObject
 {
@@ -62,41 +36,47 @@ public:
     bool Initialize();
     void Shutdown();
 
-    // gRPC client functions
-    bool ConnectToServer(const FString& ServerAddress);
+    // 连接管理
+    bool ConnectToGateway();
     void Disconnect();
     bool IsConnected() const;
+    FString GetGatewayUrl() const;
+    FString GetSessionToken() const;
 
-    // Character growth
-    void GetPlayerInfo(uint64 SteamID, TFunction<void(bool, const FString&)> Callback);
-    void LevelUp(uint64 SteamID, uint64 CurrentExp, uint64 AddExp, TFunction<void(bool, int32)> Callback);
-    void AllocateAttribute(uint64 SteamID, const FString& AttributeType, uint32 Points, TFunction<void(bool)> Callback);
+    // 服务器推送与连接状态
+    void SetOnPush(FOnGatewayPush Handler);
+    void SetOnStateChanged(FOnGatewayStateChanged Handler);
 
-    // Skill system
-    void GetPlayerSkills(uint64 SteamID, TFunction<void(bool, const TArray<FSkillInfo>&)> Callback);
-    void EquipSkill(uint64 SteamID, uint32 SkillID, uint32 SlotIndex, bool Equip, TFunction<void(bool)> Callback);
-    void UpdateProficiency(uint64 SteamID, uint32 SkillID, uint32 Exp, TFunction<void(bool, uint32, uint32)> Callback);
+    // 通用发送（文档未登记消息号的接口使用）
+    int32 SendRaw(const FString& MessageId, const TSharedPtr<FJsonObject>& Payload, FOnGatewayResponse OnResponse);
 
-    // Tower climb
-    void GetTowerProgress(uint64 SteamID, TFunction<void(bool, int32, int32)> Callback);
-    void GenerateFloor(uint64 SteamID, int32 FloorNumber, const TArray<FString>& PlayerTags, TFunction<void(bool, const FFloorInfo&)> Callback);
-    void CompleteFloor(uint64 SteamID, int32 FloorNumber, bool Victory, TFunction<void(bool, int32, int32)> Callback);
+    // 各 service 客户端封装
+    FAuthServiceClient* GetAuthClient() const;
+    FCharacterServiceClient* GetCharacterClient() const;
+    FSkillServiceClient* GetSkillClient() const;
+    FTowerServiceClient* GetTowerClient() const;
+    FCombatServiceClient* GetCombatClient() const;
+    FSeasonServiceClient* GetSeasonClient() const;
+    FTradeServiceClient* GetTradeClient() const;
+    FItemServiceClient* GetItemClient() const;
+    FSteamServiceClient* GetSteamClient() const;
+    FAntiCheatServiceClient* GetAntiCheatClient() const;
 
-    // Season
-    void GetCurrentSeason(TFunction<void(bool, const FSeasonInfo&)> Callback);
-    void GetLeaderboard(TFunction<void(bool, const TArray<FLeaderboardEntry>&)> Callback);
+private:
+    TSharedPtr<FGatewayTransport, ESPMode::ThreadSafe> Transport;
 
-    // Trading
-    void GetListings(TFunction<void(bool, const TArray<FListingInfo>&)> Callback);
-    void CreateListing(uint64 SellerID, uint32 ItemID, uint32 Price, TFunction<void(bool, uint64)> Callback);
-    void PurchaseItem(uint64 ListingID, uint64 BuyerID, uint32 Price, TFunction<void(bool, uint32)> Callback);
+    TSharedPtr<FAuthServiceClient> AuthClient;
+    TSharedPtr<FCharacterServiceClient> CharacterClient;
+    TSharedPtr<FSkillServiceClient> SkillClient;
+    TSharedPtr<FTowerServiceClient> TowerClient;
+    TSharedPtr<FCombatServiceClient> CombatClient;
+    TSharedPtr<FSeasonServiceClient> SeasonClient;
+    TSharedPtr<FTradeServiceClient> TradeClient;
+    TSharedPtr<FItemServiceClient> ItemClient;
+    TSharedPtr<FSteamServiceClient> SteamClient;
+    TSharedPtr<FAntiCheatServiceClient> AntiCheatClient;
 
-    // Anti-cheat
-    void ReportPlayerAction(uint64 SteamID, const FString& ActionType, uint32 Value, TFunction<void(bool, bool)> Callback);
-
-protected:
-    bool bConnected = false;
-
-    // Helper functions
-    FString GetServiceAddress(const FString& ServiceName);
+    FString ConfiguredGatewayUrl;
+    int32 MaxReconnectAttempts = 3;
+    float ReconnectDelaySeconds = 2.0f;
 };

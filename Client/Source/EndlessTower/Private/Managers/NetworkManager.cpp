@@ -1,146 +1,152 @@
 #include "Managers/NetworkManager.h"
-#include "Misc/DateTime.h"
+
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/Paths.h"
+#include "Network/ClientErrorCodes.h"
+#include "Network/ServiceClients.h"
+
+namespace
+{
+    const TCHAR* const NetworkSection = TEXT("Network");
+    const TCHAR* const GatewayUrlKey = TEXT("GatewayUrl");
+    const TCHAR* const ReconnectAttemptsKey = TEXT("ReconnectAttempts");
+    const TCHAR* const ReconnectDelayKey = TEXT("ReconnectDelaySeconds");
+
+    // 网关端口固定 8000（Doc/概要设计/…（可落地版）4.2）；路径与正式环境 WSS 域名待确认
+    const TCHAR* const DefaultGatewayUrl = TEXT("ws://127.0.0.1:8000");
+}
 
 bool UNetworkManager::Initialize()
 {
-    bConnected = false;
-    UE_LOG(LogTemp, Log, TEXT("NetworkManager initialized"));
+    const FString ConfigPath = FPaths::ProjectConfigDir() / TEXT("DefaultGame.ini");
+
+    GConfig->GetString(NetworkSection, GatewayUrlKey, ConfiguredGatewayUrl, ConfigPath);
+    if (ConfiguredGatewayUrl.IsEmpty())
+    {
+        ConfiguredGatewayUrl = DefaultGatewayUrl;
+        UE_LOG(LogTemp, Warning, TEXT("NetworkManager: [Network] GatewayUrl 未配置，回退到 %s"), DefaultGatewayUrl);
+    }
+
+    GConfig->GetInt(NetworkSection, ReconnectAttemptsKey, MaxReconnectAttempts, ConfigPath);
+    GConfig->GetFloat(NetworkSection, ReconnectDelayKey, ReconnectDelaySeconds, ConfigPath);
+
+    Transport = FGatewayTransport::Create(ConfiguredGatewayUrl, MaxReconnectAttempts, ReconnectDelaySeconds);
+
+    AuthClient = MakeShared<FAuthServiceClient>(Transport);
+    CharacterClient = MakeShared<FCharacterServiceClient>(Transport);
+    SkillClient = MakeShared<FSkillServiceClient>(Transport);
+    TowerClient = MakeShared<FTowerServiceClient>(Transport);
+    CombatClient = MakeShared<FCombatServiceClient>(Transport);
+    SeasonClient = MakeShared<FSeasonServiceClient>(Transport);
+    TradeClient = MakeShared<FTradeServiceClient>(Transport);
+    ItemClient = MakeShared<FItemServiceClient>(Transport);
+    SteamClient = MakeShared<FSteamServiceClient>(Transport);
+    AntiCheatClient = MakeShared<FAntiCheatServiceClient>(Transport);
+
+    UE_LOG(LogTemp, Log, TEXT("NetworkManager initialized, gateway=%s"), *ConfiguredGatewayUrl);
     return true;
 }
 
 void UNetworkManager::Shutdown()
 {
-    Disconnect();
+    if (Transport.IsValid())
+    {
+        Transport->Disconnect();
+    }
+
+    AuthClient.Reset();
+    CharacterClient.Reset();
+    SkillClient.Reset();
+    TowerClient.Reset();
+    CombatClient.Reset();
+    SeasonClient.Reset();
+    TradeClient.Reset();
+    ItemClient.Reset();
+    SteamClient.Reset();
+    AntiCheatClient.Reset();
+    Transport.Reset();
+
     UE_LOG(LogTemp, Log, TEXT("NetworkManager shutdown"));
 }
 
-bool UNetworkManager::ConnectToServer(const FString& ServerAddress)
+bool UNetworkManager::ConnectToGateway()
 {
-    // TODO: Implement gRPC channel creation
-    bConnected = true;
-    UE_LOG(LogTemp, Log, TEXT("Connected to server: %s"), *ServerAddress);
+    if (!Transport.IsValid())
+    {
+        UE_LOG(LogTemp, Error, TEXT("NetworkManager: 未初始化，无法连接网关"));
+        return false;
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("NetworkManager: 连接网关 %s"), *Transport->GetUrl());
+    Transport->Connect();
     return true;
 }
 
 void UNetworkManager::Disconnect()
 {
-    // TODO: Implement gRPC channel shutdown
-    bConnected = false;
-    UE_LOG(LogTemp, Log, TEXT("Disconnected from server"));
+    if (Transport.IsValid())
+    {
+        Transport->Disconnect();
+    }
 }
 
 bool UNetworkManager::IsConnected() const
 {
-    return bConnected;
+    return Transport.IsValid() && Transport->IsConnected();
 }
 
-void UNetworkManager::GetPlayerInfo(uint64 SteamID, TFunction<void(bool, const FString&)> Callback)
+FString UNetworkManager::GetGatewayUrl() const
 {
-    // TODO: Implement gRPC call
-    Callback(true, "Player info received");
+    return Transport.IsValid() ? Transport->GetUrl() : ConfiguredGatewayUrl;
 }
 
-void UNetworkManager::LevelUp(uint64 SteamID, uint64 CurrentExp, uint64 AddExp, TFunction<void(bool, int32)> Callback)
+FString UNetworkManager::GetSessionToken() const
 {
-    // TODO: Implement gRPC call
-    Callback(true, 10); // New level
+    return Transport.IsValid() ? Transport->GetSessionToken() : FString();
 }
 
-void UNetworkManager::AllocateAttribute(uint64 SteamID, const FString& AttributeType, uint32 Points, TFunction<void(bool)> Callback)
+void UNetworkManager::SetOnPush(FOnGatewayPush Handler)
 {
-    // TODO: Implement gRPC call
-    Callback(true);
+    if (Transport.IsValid())
+    {
+        Transport->OnPush = MoveTemp(Handler);
+    }
 }
 
-void UNetworkManager::GetPlayerSkills(uint64 SteamID, TFunction<void(bool, const TArray<FSkillInfo>&)> Callback)
+void UNetworkManager::SetOnStateChanged(FOnGatewayStateChanged Handler)
 {
-    // TODO: Implement gRPC call
-    TArray<FSkillInfo> Skills;
-    Callback(true, Skills);
+    if (Transport.IsValid())
+    {
+        Transport->OnStateChanged = MoveTemp(Handler);
+    }
 }
 
-void UNetworkManager::EquipSkill(uint64 SteamID, uint32 SkillID, uint32 SlotIndex, bool Equip, TFunction<void(bool)> Callback)
+int32 UNetworkManager::SendRaw(const FString& MessageId, const TSharedPtr<FJsonObject>& Payload, FOnGatewayResponse OnResponse)
 {
-    // TODO: Implement gRPC call
-    Callback(true);
+    if (!Transport.IsValid())
+    {
+        FGatewayEnvelope Failure;
+        Failure.bIsResponse = true;
+        Failure.MessageId = MessageId;
+        Failure.Code = ETErrorCode::SERVICE_UNAVAILABLE;
+        Failure.ErrorMessage = TEXT("传输层未初始化");
+        if (OnResponse)
+        {
+            OnResponse(Failure);
+        }
+        return 0;
+    }
+
+    return Transport->SendRequest(MessageId, Payload, MoveTemp(OnResponse));
 }
 
-void UNetworkManager::UpdateProficiency(uint64 SteamID, uint32 SkillID, uint32 Exp, TFunction<void(bool, uint32, uint32)> Callback)
-{
-    // TODO: Implement gRPC call
-    Callback(true, 5, 100); // Proficiency level and current exp
-}
-
-void UNetworkManager::GetTowerProgress(uint64 SteamID, TFunction<void(bool, int32, int32)> Callback)
-{
-    // TODO: Implement gRPC call
-    Callback(true, 1, 10); // Current floor and highest floor
-}
-
-void UNetworkManager::GenerateFloor(uint64 SteamID, int32 FloorNumber, const TArray<FString>& PlayerTags, TFunction<void(bool, const FFloorInfo&)> Callback)
-{
-    // TODO: Implement gRPC call
-    FFloorInfo Floor;
-    Floor.FloorNumber = FloorNumber;
-    Floor.FloorType = 0;
-    Floor.RoomCount = 5;
-    Floor.Difficulty = 1;
-    Floor.RecommendedPower = 100;
-    Callback(true, Floor);
-}
-
-void UNetworkManager::CompleteFloor(uint64 SteamID, int32 FloorNumber, bool Victory, TFunction<void(bool, int32, int32)> Callback)
-{
-    // TODO: Implement gRPC call
-    Callback(true, FloorNumber + 1, 100); // New floor and exp gained
-}
-
-void UNetworkManager::GetCurrentSeason(TFunction<void(bool, const FSeasonInfo&)> Callback)
-{
-    // TODO: Implement gRPC call
-    FSeasonInfo Season;
-    Season.SeasonID = 1;
-    Season.SeasonName = "Season 1";
-    Season.StartTime = FDateTime::Now().ToUnixTimestamp();
-    Season.EndTime = Season.StartTime + 90 * 24 * 3600;
-    Season.bIsActive = true;
-    Callback(true, Season);
-}
-
-void UNetworkManager::GetLeaderboard(TFunction<void(bool, const TArray<FLeaderboardEntry>&)> Callback)
-{
-    // TODO: Implement gRPC call
-    TArray<FLeaderboardEntry> Entries;
-    Callback(true, Entries);
-}
-
-void UNetworkManager::GetListings(TFunction<void(bool, const TArray<FListingInfo>&)> Callback)
-{
-    // TODO: Implement gRPC call
-    TArray<FListingInfo> Listings;
-    Callback(true, Listings);
-}
-
-void UNetworkManager::CreateListing(uint64 SellerID, uint32 ItemID, uint32 Price, TFunction<void(bool, uint64)> Callback)
-{
-    // TODO: Implement gRPC call
-    Callback(true, 1); // Listing ID
-}
-
-void UNetworkManager::PurchaseItem(uint64 ListingID, uint64 BuyerID, uint32 Price, TFunction<void(bool, uint32)> Callback)
-{
-    // TODO: Implement gRPC call
-    Callback(true, Price * 0.1f); // Tax amount
-}
-
-void UNetworkManager::ReportPlayerAction(uint64 SteamID, const FString& ActionType, uint32 Value, TFunction<void(bool, bool)> Callback)
-{
-    // TODO: Implement gRPC call
-    Callback(true, false); // Not suspicious
-}
-
-FString UNetworkManager::GetServiceAddress(const FString& ServiceName)
-{
-    // TODO: Implement service address lookup
-    return FString("localhost:8000");
-}
+FAuthServiceClient* UNetworkManager::GetAuthClient() const { return AuthClient.Get(); }
+FCharacterServiceClient* UNetworkManager::GetCharacterClient() const { return CharacterClient.Get(); }
+FSkillServiceClient* UNetworkManager::GetSkillClient() const { return SkillClient.Get(); }
+FTowerServiceClient* UNetworkManager::GetTowerClient() const { return TowerClient.Get(); }
+FCombatServiceClient* UNetworkManager::GetCombatClient() const { return CombatClient.Get(); }
+FSeasonServiceClient* UNetworkManager::GetSeasonClient() const { return SeasonClient.Get(); }
+FTradeServiceClient* UNetworkManager::GetTradeClient() const { return TradeClient.Get(); }
+FItemServiceClient* UNetworkManager::GetItemClient() const { return ItemClient.Get(); }
+FSteamServiceClient* UNetworkManager::GetSteamClient() const { return SteamClient.Get(); }
+FAntiCheatServiceClient* UNetworkManager::GetAntiCheatClient() const { return AntiCheatClient.Get(); }
