@@ -134,7 +134,7 @@ std::vector<std::shared_ptr<ResonanceEntry>> ResonanceManager::GetUnlockedResona
     {
         while (db->NextRow())
         {
-            MYSQL_ROW row = mysql_fetch_row(db->GetResult());
+            MYSQL_ROW row = db->GetRow();
             uint32_t resonance_id = std::stoul(row[0]);
             auto it = resonance_entries_.find(resonance_id);
             if (it != resonance_entries_.end())

@@ -28,4 +28,10 @@ public:
         grpc::ServerContext* context,
         const ::SkillResonanceService::GetResonanceBonusRequest* request,
         ::SkillResonanceService::GetResonanceBonusResponse* response) override;
+
+    // 赛季重置编排第 7 步：只清 season_id 标记，图鉴解锁状态保留
+    grpc::Status ResetSeasonCodex(
+        grpc::ServerContext* context,
+        const ::SkillResonanceService::ResetSeasonCodexRequest* request,
+        ::SkillResonanceService::ResetSeasonCodexResponse* response) override;
 };

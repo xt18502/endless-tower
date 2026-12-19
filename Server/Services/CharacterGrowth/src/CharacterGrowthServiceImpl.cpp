@@ -4,6 +4,26 @@
 #include "AttributeManager.h"
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/ErrorCode.h"
+#include "../../../Common/include/SeasonReset.h"
+#include "../../../Common/include/SteamIdentity.h"
+#include "../../../Common/include/TimeUtil.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+namespace
+{
+    uint32_t ParsePreservationBonus(const std::string& payload)
+    {
+        constexpr const char* kPrefix = "bonus=";
+        if (payload.rfind(kPrefix, 0) != 0)
+        {
+            return 0;
+        }
+        return static_cast<uint32_t>(std::strtoul(payload.c_str() + std::strlen(kPrefix), nullptr, 10));
+    }
+} // namespace
 
 CharacterGrowthServiceImpl::CharacterGrowthServiceImpl()
 {
@@ -21,6 +41,9 @@ grpc::Status CharacterGrowthServiceImpl::GetPlayerInfo(
     uint64_t steam_id = request->steam_id();
 
     LOG_INFO("GetPlayerInfo request: steam_id={}", steam_id);
+
+    grpc::Status identity = SteamIdentity::VerifySteamId(context, steam_id);
+    if (!identity.ok()) return identity;
 
     if (!ValidateRequest(steam_id))
     {
@@ -57,6 +80,9 @@ grpc::Status CharacterGrowthServiceImpl::LevelUp(
     uint64_t add_exp = request->add_exp();
 
     LOG_INFO("LevelUp request: steam_id={}, add_exp={}", steam_id, add_exp);
+
+    grpc::Status identity = SteamIdentity::VerifySteamId(context, steam_id);
+    if (!identity.ok()) return identity;
 
     auto player_data = CharacterGrowthHandler::Instance().GetPlayerData(steam_id);
     if (!player_data)
@@ -101,6 +127,9 @@ grpc::Status CharacterGrowthServiceImpl::AllocateAttribute(
 
     LOG_INFO("AllocateAttribute request: steam_id={}, type={}, points={}", steam_id, attribute_type, points);
 
+    grpc::Status identity = SteamIdentity::VerifySteamId(context, steam_id);
+    if (!identity.ok()) return identity;
+
     if (!AttributeManager::Instance().IsValidAttributeType(attribute_type))
     {
         response->set_error_code(ErrorCode::INVALID_PARAMETER);
@@ -128,6 +157,9 @@ grpc::Status CharacterGrowthServiceImpl::ResetAttribute(
 
     LOG_INFO("ResetAttribute request: steam_id={}", steam_id);
 
+    grpc::Status identity = SteamIdentity::VerifySteamId(context, steam_id);
+    if (!identity.ok()) return identity;
+
     if (CharacterGrowthHandler::Instance().ResetAttribute(steam_id))
     {
         response->set_error_code(ErrorCode::SUCCESS);
@@ -149,6 +181,9 @@ grpc::Status CharacterGrowthServiceImpl::GetSeasonInfo(
 
     LOG_INFO("GetSeasonInfo request: steam_id={}", steam_id);
 
+    grpc::Status identity = SteamIdentity::VerifySteamId(context, steam_id);
+    if (!identity.ok()) return identity;
+
     auto player_data = CharacterGrowthHandler::Instance().GetPlayerData(steam_id);
     if (!player_data)
     {
@@ -159,6 +194,70 @@ grpc::Status CharacterGrowthServiceImpl::GetSeasonInfo(
     response->set_error_code(ErrorCode::SUCCESS);
     response->set_season_level(player_data->season_level);
 
+    return grpc::Status::OK;
+}
+
+grpc::Status CharacterGrowthServiceImpl::ResetSeasonData(
+    grpc::ServerContext* context,
+    const ::CharacterGrowthService::ResetSeasonDataRequest* request,
+    ::CharacterGrowthService::ResetSeasonDataResponse* response)
+{
+    // 赛季重置只允许 SeasonService 以内部身份调用，玩家请求一律拒绝
+    grpc::Status internal = SteamIdentity::RequireInternal(context);
+    if (!internal.ok()) return internal;
+
+    const uint64_t steam_id = request->steam_id();
+    const uint32_t season_id = request->season_id();
+    const uint32_t step = request->step();
+
+    LOG_INFO("ResetSeasonData request: steam_id={}, season_id={}, step={}", steam_id, season_id, step);
+
+    grpc::Status identity = SteamIdentity::VerifySteamId(context, steam_id);
+    if (!identity.ok()) return identity;
+
+    if (season_id == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    // 幂等键 season:reset:{season_id}:{step}，玩家维度落在 Hash field 上
+    auto guard = SeasonReset::Begin(steam_id, season_id, step);
+    if (guard.already_done)
+    {
+        response->set_error_code(ErrorCode::SUCCESS);
+        response->set_reset_state(1);
+        response->set_level_preservation_bonus(ParsePreservationBonus(guard.result));
+        return grpc::Status::OK;
+    }
+
+    auto player_data = CharacterGrowthHandler::Instance().GetPlayerData(steam_id);
+    if (!player_data)
+    {
+        response->set_error_code(ErrorCode::RESOURCE_NOT_FOUND);
+        return grpc::Status::OK;
+    }
+
+    // 等级保值：巅峰等级按 10% 转化为基础经验加成，上限 50%（文档 3.1.1 第 4 步）
+    const uint32_t bonus = std::min<uint32_t>(50, player_data->season_level / 10);
+
+    // 只清赛季维度数据：base_level 与已分配属性点属于常驻成长，必须保留
+    const bool already_reset = player_data->season_level == 0;
+    player_data->season_level = 0;
+    player_data->last_update_time = TimeUtil::NowSeconds();
+
+    if (!CharacterGrowthHandler::Instance().SavePlayerData(*player_data))
+    {
+        response->set_error_code(ErrorCode::DATABASE_ERROR);
+        return grpc::Status::OK;
+    }
+
+    SeasonReset::Finish(steam_id, season_id, step,
+                        "bonus=" + std::to_string(already_reset ? 0 : bonus));
+
+    response->set_error_code(ErrorCode::SUCCESS);
+    response->set_reset_state(already_reset ? 1 : 0);
+    response->set_level_preservation_bonus(already_reset ? 0 : bonus);
     return grpc::Status::OK;
 }
 

@@ -67,13 +67,15 @@
       "port": 3306,
       "username": "root",
       "password": "password",
-      "database": "endless_tower"
+      "database": "endless_tower",
+      "pool_size": 8
     },
     "redis": {
       "host": "127.0.0.1",
       "port": 6379,
       "password": "",
-      "db": 0
+      "db": 0,
+      "pool_size": 4
     },
     "tcaplusdb": {
       "endpoint": "http://tcaplusdb.example.com",
@@ -87,6 +89,59 @@
     "sdk_path": "../Client/Plugins/Steamworks SDK",
     "vac_enabled": true,
     "easy_anti_cheat_enabled": true
+  },
+  "security": {
+    "internal_service_token": "dev-only-change-me"
+  },
+  "season": {
+    "current_season_id": 1,
+    "season_name": "Season 1: The Beginning",
+    "start_time": 0,
+    "end_time": 0,
+    "state": 1,
+    "daily_points_limit": 5000,
+    "weekly_points_limit": 20000,
+    "initial_points": 0,
+    "step_timeout_ms": 30000,
+    "batch_size": 5000,
+    "reward_tiers": [
+      {
+        "max_rank": 1,
+        "reward_id": 1001,
+        "reward_type": 1,
+        "items": [{ "item_id": 9001, "count": 1 }],
+        "currencies": [{ "currency_type": "diamond", "amount": 500 }]
+      },
+      {
+        "max_rank": 10,
+        "reward_id": 1002,
+        "reward_type": 2,
+        "items": [{ "item_id": 9002, "count": 1 }],
+        "currencies": [{ "currency_type": "gold", "amount": 1000 }]
+      },
+      {
+        "max_rank": 100,
+        "reward_id": 1003,
+        "reward_type": 3,
+        "items": [],
+        "currencies": [{ "currency_type": "gold", "amount": 200 }]
+      }
+    ],
+    "services": {
+      "CharacterGrowthService": "127.0.0.1:8001",
+      "SkillSystemService": "127.0.0.1:8002",
+      "TowerClimbService": "127.0.0.1:8003",
+      "SkillResonanceService": "127.0.0.1:8004",
+      "ItemService": "127.0.0.1:8009"
+    }
+  },
+  "skill_system": {
+    "season_skill_ids": [5001],
+    "skill_tags": {
+      "1001": ["fire", "aoe"],
+      "1002": ["ice", "control"],
+      "5001": ["season", "frost"]
+    }
   },
   "gateway": {
     "jwt_secret": "dev-only-change-me",

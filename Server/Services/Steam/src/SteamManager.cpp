@@ -114,7 +114,7 @@ std::vector<std::shared_ptr<AchievementInfo>> SteamManager::GetPlayerAchievement
     {
         while (db->NextRow())
         {
-            MYSQL_ROW row = mysql_fetch_row(db->GetResult());
+            MYSQL_ROW row = db->GetRow();
             unlocked_achievements[row[0]] = std::stoull(row[1]);
         }
         db->FreeResult();

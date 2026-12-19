@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-"""端到端最小验证：WebSocket 取 token -> 转发 gRPC -> 道具发放/扣减幂等。
+"""端到端最小验证：WebSocket 取 token -> 转发 gRPC -> 道具发放/扣减幂等 -> 身份校验 -> 赛季重置编排。
 
 覆盖的验收点：
   1. WebSocket 握手（RFC6455）与 auth 消息拿到 JWT；
   2. 用 token 通过网关调用 ItemService.GetCurrency，证明 gRPC 转发链路可用；
   3. GrantItems 同一个幂等键调用两次，只落库一次，operation_id/instance_ids 一致；
   4. ConsumeItems 同一个幂等键调用两次，只扣一次；
-  5. 同一幂等键换参数返回 4107；同一请求 id 重放返回 40900。
+  5. 同一幂等键换参数返回 4107；同一请求 id 重放返回 40900；
+  6. 身份一致性：请求体 steam_id 与网关注入的 x-steam-id 不一致时被 PERMISSION_DENIED 拒绝；
+  7. 赛季重置 9 步编排：第 7 步下游不可达时停在进度 6，数据只更新到第 6 步（可续跑）；
+  8. 修复下游后同一 season_id 续跑：不重复执行已完成步骤，从第 7 步跑到第 9 步；
+  9. 重复执行编排只生效一次（数据哨兵不被二次重置，领奖单不重复生成）；
+ 10. 领奖 ClaimReward 以 claim_id 幂等，重复领取返回同一 delivery_ref。
 
-依赖：MySQL 与 Redis 已启动，且 schema.sql 已导入。凭据可用环境变量覆盖：
-  ENDLESS_TOWER_MYSQL_HOST / USER / PASSWORD / DATABASE、ENDLESS_TOWER_REDIS_HOST
+依赖：MySQL 与 Redis 已启动，且 schema.sql 已导入；需要 mysql / redis-cli 命令。
+凭据可用环境变量覆盖：
+  ENDLESS_TOWER_MYSQL_HOST / USER / PASSWORD / DATABASE、ENDLESS_TOWER_REDIS_HOST / PORT
 仅使用 Python 标准库（内置手写 protobuf 编解码），不需要 protoc 或 protobuf 包。
 
 用法：
-  # 服务已在运行
+  # 服务已在运行（只跑第 1~5 项）
   python3 scripts/e2e_gateway_item.py --gateway 127.0.0.1:8000
 
-  # 由脚本自己拉起 Gateway 与 ItemService
+  # 由脚本自己拉起网关与相关服务（覆盖全部验收点）
   python3 scripts/e2e_gateway_item.py --bin-dir out/build/linux-system/bin --start
 """
 
@@ -34,6 +40,10 @@ import uuid
 
 SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+# 赛季重置编排用的固定测试赛季，脚本每次运行都会清理该赛季的幂等键与赛季状态
+SEASON_ID = 1
+NEXT_SEASON_ID = SEASON_ID + 1
 
 
 # --------------------------------------------------------------------------
@@ -201,6 +211,32 @@ def parse_inventory_response(data):
         "currencies": parse_balances(fields.get(2, [])),
         "items": items,
         "version": first_uint(fields, 5),
+    }
+
+
+def build_steam_request(steam_id):
+    return pb_uint(1, steam_id)
+
+
+def build_season_request(steam_id, season_id):
+    return pb_uint(1, steam_id) + pb_uint(2, season_id)
+
+
+def build_claim_request(steam_id, season_id, reward_id, claim_id):
+    return (pb_uint(1, steam_id) + pb_uint(2, season_id) + pb_uint(3, reward_id)
+            + pb_str(4, claim_id))
+
+
+def parse_error_code(data):
+    return first_uint(pb_parse(data), 1)
+
+
+def parse_claim_response(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "claim_state": first_uint(fields, 2),
+        "delivery_ref": first_text(fields, 3),
     }
 
 
@@ -378,12 +414,148 @@ def http_get(host, port, path):
     return head.decode(errors="replace"), body
 
 
-def start_service(binary, config, log_dir):
+def start_service(binary, config, log_dir, extra_env=None):
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, os.path.basename(binary) + ".out")
     log_file = open(log_path, "wb")
-    process = subprocess.Popen([binary, "--config", config], stdout=log_file, stderr=subprocess.STDOUT)
+    env = os.environ.copy()
+    # 配置文件里的 MySQL 凭据只是占位，脚本拉起的服务统一用环境变量覆盖
+    cfg = mysql_env()
+    env.setdefault("ENDLESS_TOWER_MYSQL_HOST", cfg["host"])
+    env.setdefault("ENDLESS_TOWER_MYSQL_USER", cfg["user"])
+    env.setdefault("ENDLESS_TOWER_MYSQL_PASSWORD", cfg["password"])
+    env.setdefault("ENDLESS_TOWER_MYSQL_DATABASE", cfg["database"])
+    if extra_env:
+        env.update(extra_env)
+    process = subprocess.Popen([binary, "--config", config], stdout=log_file, stderr=subprocess.STDOUT, env=env)
     return process, log_file, log_path
+
+
+def stop_process(entry):
+    process, log_file, _ = entry
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+    try:
+        log_file.close()
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------
+# MySQL / Redis 辅助（只用于造数据与校验编排结果）
+# --------------------------------------------------------------------------
+def mysql_env():
+    return {
+        "host": os.environ.get("ENDLESS_TOWER_MYSQL_HOST", "127.0.0.1"),
+        "user": os.environ.get("ENDLESS_TOWER_MYSQL_USER", "endless"),
+        "password": os.environ.get("ENDLESS_TOWER_MYSQL_PASSWORD", "EndlessDev123"),
+        "database": os.environ.get("ENDLESS_TOWER_MYSQL_DATABASE", "endless_tower"),
+    }
+
+
+def mysql_exec(sql):
+    cfg = mysql_env()
+    env = os.environ.copy()
+    env["MYSQL_PWD"] = cfg["password"]
+    command = ["mysql", "-h", cfg["host"], "-u", cfg["user"], "-N", "-B", "-e", sql, cfg["database"]]
+    proc = subprocess.run(command, capture_output=True, text=True, env=env)
+    if proc.returncode != 0:
+        raise RuntimeError("mysql 执行失败: {}".format(proc.stderr.strip()))
+    return proc.stdout.strip()
+
+
+def mysql_scalar(sql):
+    output = mysql_exec(sql)
+    return output.splitlines()[0].strip() if output else ""
+
+
+def redis_cli(*args):
+    host = os.environ.get("ENDLESS_TOWER_REDIS_HOST", "127.0.0.1")
+    port = os.environ.get("ENDLESS_TOWER_REDIS_PORT", "6379")
+    return subprocess.run(["redis-cli", "-h", host, "-p", port, *args], capture_output=True, text=True)
+
+
+def redis_delete(pattern):
+    keys = redis_cli("--scan", "--pattern", pattern).stdout.split()
+    if keys:
+        redis_cli("DEL", *keys)
+
+
+def redis_get(key):
+    return redis_cli("GET", key).stdout.strip()
+
+
+def season_progress(season_id):
+    raw = redis_get("season:reset:{}:progress".format(season_id))
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+
+
+def wait_season_progress(season_id, expected_state, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        progress = season_progress(season_id)
+        if progress.get("state") == expected_state:
+            return progress
+        time.sleep(0.3)
+    return season_progress(season_id)
+
+
+def write_season_config(path, main_config, resonance_target):
+    with open(main_config, "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+    config.setdefault("season", {})["current_season_id"] = SEASON_ID
+    config["season"].setdefault("services", {})["SkillResonanceService"] = resonance_target
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(config, handle, ensure_ascii=False, indent=2)
+    return path
+
+
+def seed_season_fixtures(steam_a, steam_b, steam_c):
+    """写入赛季重置测试夹具：参与者 A/B + 非参与者 C。
+
+    A 的赛季巅峰等级 100（等级保值 10%），B 为 500（上限 50%）；
+    爬塔进度、赛季技能、图鉴赛季标记都设成“重置前”的状态，便于逐步断言。
+    """
+    now = int(time.time())
+    statements = [
+        "DELETE FROM player_character WHERE steam_id IN ({0},{1},{2})".format(steam_a, steam_b, steam_c),
+        "DELETE FROM player_skills WHERE steam_id IN ({0},{1})".format(steam_a, steam_b),
+        "DELETE FROM player_proficiency WHERE steam_id IN ({0},{1})".format(steam_a, steam_b),
+        "DELETE FROM player_tower_progress WHERE steam_id IN ({0},{1})".format(steam_a, steam_b),
+        "DELETE FROM resonance_codex WHERE steam_id IN ({0},{1})".format(steam_a, steam_b),
+        "DELETE FROM season_points WHERE season_id IN ({0},{1})".format(SEASON_ID, NEXT_SEASON_ID),
+        "DELETE FROM season_reward_claims WHERE season_id IN ({0},{1})".format(SEASON_ID, NEXT_SEASON_ID),
+        "INSERT INTO player_character (steam_id, base_level, season_level, available_points, strength,"
+        " agility, intelligence, constitution, total_attribute_points, last_update_time) VALUES"
+        " ({0},30,100,10,5,5,5,5,20,{3}), ({1},20,500,5,3,3,3,3,12,{3}),"
+        " ({2},15,20,0,1,1,1,1,4,{3})".format(steam_a, steam_b, steam_c, now),
+        "INSERT INTO player_skills (steam_id, skill_id, level, proficiency, is_equipped, slot_index,"
+        " unlock_time) VALUES ({0},5001,5,300,1,1,{2}), ({0},1001,3,50,1,2,{2}),"
+        " ({1},5001,4,200,0,0,{2})".format(steam_a, steam_b, now),
+        "INSERT INTO player_proficiency (steam_id, skill_id, proficiency_level, current_exp,"
+        " mastery_unlocked, last_update_time) VALUES ({0},5001,3,500,1,{1})".format(steam_a, now),
+        "INSERT INTO player_tower_progress (steam_id, current_floor, highest_floor, total_play_time,"
+        " total_defeats, last_save_time, in_progress) VALUES"
+        " ({0},37,37,1000,3,{2},1), ({1},12,12,500,1,{2},1)".format(steam_a, steam_b, now),
+        "INSERT INTO resonance_codex (steam_id, codex_id, resonance_level, skill_tag_set, unlocked,"
+        " season_id, unlock_time, update_time) VALUES"
+        " ({0},1,2,'fire,aoe',1,{2},{3},{3}), ({1},2,1,'ice',1,{2},{3},{3})".format(
+            steam_a, steam_b, SEASON_ID, now),
+        "INSERT INTO season_points (steam_id, season_id, points, daily_points, weekly_points, rank_no,"
+        " peak_level, highest_floor, reset_state, update_time) VALUES"
+        " ({0},{2},1000,0,0,0,100,37,0,{3}), ({1},{2},500,0,0,0,500,12,0,{3})".format(
+            steam_a, steam_b, SEASON_ID, now),
+    ]
+    mysql_exec(";\n".join(statements))
 
 
 def main():
@@ -398,10 +570,23 @@ def main():
 
     checker = Checker()
     processes = []
+    start_mode = bool(args.bin_dir and args.start)
+    log_dir = os.path.join(SERVER_DIR, "logs", "e2e")
+    other_steam_id = args.steam_id + 1
+    bystander_steam_id = args.steam_id + 2
 
-    if args.bin_dir and args.start:
-        log_dir = os.path.join(SERVER_DIR, "logs", "e2e")
-        for name in ("ItemService", "Gateway"):
+    if start_mode:
+        # 赛季重置涉及玩家维度数据，先清理本脚本的测试夹具，保证重复运行结论一致
+        redis_delete("season:reset:*")
+        redis_delete("season:state:*")
+        redis_delete("season:points:*")
+        redis_delete("season:current_id")
+        redis_delete("item:idem:{}:season:reset:*".format(args.steam_id))
+        redis_delete("item:idem:{}:season:reset:*".format(other_steam_id))
+        seed_season_fixtures(args.steam_id, other_steam_id, bystander_steam_id)
+
+        for name in ("ItemService", "CharacterGrowthService", "SkillSystemService", "TowerClimbService",
+                     "SkillResonanceService", "Gateway", "SeasonService"):
             binary = os.path.join(args.bin_dir, name)
             if not os.access(binary, os.X_OK):
                 print("FAIL: 找不到可执行文件 {}".format(binary))
@@ -410,11 +595,12 @@ def main():
             processes.append((process, log_file, log_path))
             print("启动 {} (pid {})，日志 {}".format(name, process.pid, log_path))
 
-        if not wait_port("127.0.0.1", 8009, 15) or not wait_port("127.0.0.1", 8000, 15):
-            print("FAIL: 服务未在 15s 内监听 8000/8009，请检查日志")
-            for process, _, _ in processes:
-                process.terminate()
-            return 1
+        for port_number in (8000, 8001, 8002, 8003, 8004, 8005, 8009):
+            if not wait_port("127.0.0.1", port_number, 20):
+                print("FAIL: 服务未在 20s 内监听 {}，请检查日志".format(port_number))
+                for entry in processes:
+                    stop_process(entry)
+                return 1
 
     host, _, port_text = args.gateway.partition(":")
     port = int(port_text or "8000")
@@ -554,6 +740,162 @@ def main():
         insufficient = parse_consume_response(
             call(client, "ItemService", "ConsumeItems", insufficient_payload)["payload"])
         checker.check(insufficient["error_code"] == 4102, "道具不足返回 4102", insufficient["error_code"])
+
+        if start_mode:
+            print("== 11. 身份一致性：请求体冒充其他 steam_id 应被拒绝 ==")
+            identity_cases = [
+                ("CharacterGrowthService", "GetPlayerInfo", build_steam_request(other_steam_id)),
+                ("TowerClimbService", "GetTowerProgress", build_steam_request(other_steam_id)),
+                ("SkillSystemService", "GetPlayerSkills", build_steam_request(other_steam_id)),
+                ("SkillResonanceService", "GetResonanceList", build_steam_request(other_steam_id)),
+                ("SeasonService", "GetSeasonSnapshot",
+                 build_season_request(other_steam_id, SEASON_ID)),
+                ("ItemService", "GetCurrency", build_currency_request(other_steam_id, [])),
+            ]
+            for service, method, payload in identity_cases:
+                denied = call(client, service, method, payload)
+                error = denied.get("error") or {}
+                message = str(error.get("message", ""))
+                checker.check("error" in denied and ("不一致" in message or "PERMISSION_DENIED" in message),
+                              "{} 拒绝越权 steam_id".format(service), error)
+
+            own = call(client, "CharacterGrowthService", "GetPlayerInfo",
+                       build_steam_request(args.steam_id))
+            checker.check("payload" in own and parse_error_code(own["payload"]) == 0,
+                          "本人身份查询正常（对照组）", own)
+
+            print("== 12. 赛季重置编排：第 7 步下游不可达时停在 6 步 ==")
+            season_binary = os.path.join(args.bin_dir, "SeasonService")
+            # 先停掉常规配置的 Season，再用“第 7 步下游不可达”的配置带环境变量重启
+            season_entry = processes[-1]
+            stop_process(season_entry)
+            processes.remove(season_entry)
+            config_dead = write_season_config(os.path.join(log_dir, "season-config-dead.json"),
+                                              args.config, "127.0.0.1:18004")
+            config_ok = write_season_config(os.path.join(log_dir, "season-config-ok.json"),
+                                            args.config, "127.0.0.1:8004")
+            reset_env = {
+                "ENDLESS_TOWER_SEASON_RESET_ON_START": "1",
+                "ENDLESS_TOWER_SEASON_RESET_SEASON_ID": str(SEASON_ID),
+            }
+
+            season_entry = start_service(season_binary, config_dead, log_dir, reset_env)
+            processes.append(season_entry)
+            checker.check(wait_port("127.0.0.1", 8005, 20), "SeasonService 监听 8005")
+            progress = wait_season_progress(SEASON_ID, "failed", 40)
+            checker.check(progress.get("last_step") == 6,
+                          "失败后编排进度停在 6（第 7 步共鸣不可达）", progress)
+            checker.check(mysql_scalar(
+                "SELECT season_level FROM player_character WHERE steam_id={}".format(args.steam_id)) == "0",
+                "第 4 步已清零赛季巅峰等级")
+            checker.check(mysql_scalar(
+                "SELECT current_floor FROM player_tower_progress WHERE steam_id={}".format(
+                    args.steam_id)) == "37",
+                "第 8 步未执行，爬塔进度保持 37")
+            checker.check(mysql_scalar(
+                "SELECT season_id FROM resonance_codex WHERE steam_id={} AND codex_id=1".format(
+                    args.steam_id)) == str(SEASON_ID),
+                "第 7 步未执行，图鉴赛季标记保持")
+            checker.check(mysql_scalar(
+                "SELECT current_exp FROM player_proficiency WHERE steam_id={} AND skill_id=5001".format(
+                    args.steam_id)) == "0",
+                "第 5 步已重置赛季技能熟练度")
+            checker.check(mysql_scalar(
+                "SELECT season_level FROM player_character WHERE steam_id={}".format(
+                    bystander_steam_id)) == "20",
+                "非赛季参与者不被重置")
+            checker.check(redis_get("season:state:{}".format(SEASON_ID)) == "3",
+                          "失败后赛季保持结算中(3)")
+            stop_process(season_entry)
+            processes.remove(season_entry)
+
+            print("== 13. 续跑：修复路由后从第 7 步继续 ==")
+            # 哨兵：已完成步骤若被重复执行，season_level 会被再次清零
+            mysql_exec("UPDATE player_character SET season_level=25 WHERE steam_id={}".format(
+                args.steam_id))
+            season_entry = start_service(season_binary, config_ok, log_dir, reset_env)
+            processes.append(season_entry)
+            checker.check(wait_port("127.0.0.1", 8005, 20), "SeasonService 重启监听 8005")
+            progress = wait_season_progress(SEASON_ID, "completed", 40)
+            checker.check(progress.get("last_step") == 9, "续跑完成到第 9 步", progress)
+            checker.check(mysql_scalar(
+                "SELECT season_level FROM player_character WHERE steam_id={}".format(args.steam_id)) == "25",
+                "已完成的第 4 步不重复执行（续跑不回头）")
+            checker.check(mysql_scalar(
+                "SELECT current_floor FROM player_tower_progress WHERE steam_id={}".format(
+                    args.steam_id)) == "1",
+                "第 8 步续跑后爬塔进度归 1")
+            checker.check(mysql_scalar(
+                "SELECT season_id FROM resonance_codex WHERE steam_id={} AND codex_id=1".format(
+                    args.steam_id)) == "0",
+                "第 7 步续跑后图鉴赛季标记清零")
+            claim_total = int(mysql_scalar(
+                "SELECT COUNT(*) FROM season_reward_claims WHERE season_id={}".format(SEASON_ID)))
+            checker.check(claim_total >= 2, "第 3 步按排名生成领奖单", claim_total)
+            checker.check(redis_get("season:state:{}".format(SEASON_ID)) == "4", "旧赛季已重置(4)")
+            checker.check(redis_get("season:state:{}".format(NEXT_SEASON_ID)) == "1", "新赛季已开启(1)")
+            checker.check(int(mysql_scalar(
+                "SELECT COUNT(*) FROM season_points WHERE season_id={}".format(NEXT_SEASON_ID))) >= 2,
+                "新赛季为参与者初始化积分行")
+
+            print("== 14. 重复执行只生效一次 ==")
+            mysql_exec("UPDATE player_character SET season_level=42 WHERE steam_id={}".format(
+                args.steam_id))
+            mysql_exec("UPDATE player_tower_progress SET current_floor=9 WHERE steam_id={}".format(
+                args.steam_id))
+            claims_before = int(mysql_scalar(
+                "SELECT COUNT(*) FROM season_reward_claims WHERE season_id={}".format(SEASON_ID)))
+
+            stop_process(season_entry)
+            processes.remove(season_entry)
+            # 只删编排进度、保留每步幂等键：重跑应全部命中幂等，不产生二次副作用
+            redis_cli("DEL", "season:reset:{}:progress".format(SEASON_ID))
+            season_entry = start_service(season_binary, config_ok, log_dir, reset_env)
+            processes.append(season_entry)
+            checker.check(wait_port("127.0.0.1", 8005, 20), "SeasonService 再次启动监听 8005")
+            progress = wait_season_progress(SEASON_ID, "completed", 40)
+            checker.check(progress.get("last_step") == 9, "重跑编排走完全部步骤", progress)
+            checker.check(mysql_scalar(
+                "SELECT season_level FROM player_character WHERE steam_id={}".format(args.steam_id)) == "42",
+                "重跑不再次清零巅峰等级（幂等命中）")
+            checker.check(mysql_scalar(
+                "SELECT current_floor FROM player_tower_progress WHERE steam_id={}".format(
+                    args.steam_id)) == "9",
+                "重跑不再次重置爬塔进度")
+            checker.check(redis_cli("HEXISTS", "season:reset:{}:4".format(SEASON_ID),
+                                    str(args.steam_id)).stdout.strip() == "1",
+                          "第 4 步玩家幂等键已写入 season:reset:{season_id}:4")
+            checker.check(int(mysql_scalar(
+                "SELECT COUNT(*) FROM season_reward_claims WHERE season_id={}".format(SEASON_ID)))
+                == claims_before, "领奖单不重复生成")
+
+            print("== 15. 领奖幂等（ClaimReward 以 claim_id 去重）==")
+            instances_before = int(mysql_scalar(
+                "SELECT COUNT(*) FROM item_instance WHERE steam_id={} AND item_id=9001".format(
+                    args.steam_id)))
+            claim_id = "e2e-claim-{}".format(run_tag)
+            claim_payload = build_claim_request(args.steam_id, SEASON_ID, 1001, claim_id)
+            first_claim = parse_claim_response(
+                call(client, "SeasonService", "ClaimReward", claim_payload)["payload"])
+            checker.check(first_claim["error_code"] == 0 and first_claim["claim_state"] == 2,
+                          "首次领奖成功", first_claim)
+            second_claim = parse_claim_response(
+                call(client, "SeasonService", "ClaimReward", claim_payload)["payload"])
+            checker.check(second_claim["error_code"] == 0, "重复领奖返回成功（幂等）", second_claim)
+            checker.check(second_claim["delivery_ref"] != ""
+                          and second_claim["delivery_ref"] == first_claim["delivery_ref"],
+                          "重复领奖返回同一 delivery_ref", (first_claim, second_claim))
+            checker.check(int(mysql_scalar(
+                "SELECT COUNT(*) FROM item_instance WHERE steam_id={} AND item_id=9001".format(
+                    args.steam_id))) == instances_before + 1,
+                "奖励道具只发放一次")
+            checker.check(mysql_scalar(
+                "SELECT claim_state FROM season_reward_claims WHERE steam_id={} AND season_id={}"
+                " AND reward_id=1001".format(args.steam_id, SEASON_ID)) == "2",
+                "领奖记录状态回写为已领取(2)")
+
+            stop_process(season_entry)
+            processes.remove(season_entry)
 
         client.close()
     finally:

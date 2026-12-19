@@ -138,7 +138,7 @@ std::vector<std::shared_ptr<PlayerSkill>> SkillManager::GetPlayerSkills(uint64_t
     {
         while (db->NextRow())
         {
-            MYSQL_ROW row = mysql_fetch_row(db->GetResult());
+            MYSQL_ROW row = db->GetRow();
             auto player_skill = std::make_shared<PlayerSkill>();
             player_skill->steam_id = std::stoull(row[0]);
             player_skill->skill_id = std::stoul(row[1]);

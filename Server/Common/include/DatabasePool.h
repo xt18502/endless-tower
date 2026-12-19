@@ -3,7 +3,18 @@
 #ifdef _WIN32
 #include <mysql.h>
 #else
+// Debian/Ubuntu 的 libmariadb-dev 提供了 mysql/mysql.h 与 mariadb/mysql.h 两种布局
+#if defined(__has_include)
+#if __has_include(<mysql/mysql.h>)
 #include <mysql/mysql.h>
+#elif __has_include(<mariadb/mysql.h>)
+#include <mariadb/mysql.h>
+#else
+#include <mysql.h>
+#endif
+#else
+#include <mysql/mysql.h>
+#endif
 #endif
 
 #include <chrono>

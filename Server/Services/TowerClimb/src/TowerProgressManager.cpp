@@ -126,7 +126,7 @@ std::shared_ptr<PlayerTowerProgress> TowerProgressManager::LoadFromDatabase(uint
 
     if (db->Query(sql.str()) && db->NextRow())
     {
-        MYSQL_ROW row = mysql_fetch_row(db->GetResult());
+        MYSQL_ROW row = db->GetRow();
         progress->steam_id = std::stoull(row[0]);
         progress->current_floor = std::stoul(row[1]);
         progress->highest_floor = std::stoul(row[2]);

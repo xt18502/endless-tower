@@ -148,7 +148,7 @@ std::shared_ptr<PlayerCharacterData> CharacterGrowthHandler::LoadFromDatabase(ui
 
     if (db->Query(sql.str()) && db->NextRow())
     {
-        MYSQL_ROW row = mysql_fetch_row(db->GetResult());
+        MYSQL_ROW row = db->GetRow();
         player_data->steam_id = std::stoull(row[0]);
         player_data->base_level = std::stoul(row[1]);
         player_data->season_level = std::stoul(row[2]);

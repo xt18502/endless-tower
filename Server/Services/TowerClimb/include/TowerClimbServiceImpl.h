@@ -37,4 +37,16 @@ public:
         grpc::ServerContext* context,
         const ::TowerClimbService::GetFloorRewardRequest* request,
         ::TowerClimbService::GetFloorRewardResponse* response) override;
+
+    // 客户端 PCG 生成完成后登记布局摘要，服务端只保存摘要用于结算比对
+    grpc::Status ReportFloorLayout(
+        grpc::ServerContext* context,
+        const ::TowerClimbService::ReportFloorLayoutRequest* request,
+        ::TowerClimbService::ReportFloorLayoutResponse* response) override;
+
+    // 赛季重置编排第 8 步：清空赛季爬塔进度（保留全时段最高层）
+    grpc::Status ResetSeasonProgress(
+        grpc::ServerContext* context,
+        const ::TowerClimbService::ResetSeasonProgressRequest* request,
+        ::TowerClimbService::ResetSeasonProgressResponse* response) override;
 };

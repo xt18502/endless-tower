@@ -4,8 +4,10 @@ add_endless_service(SeasonService
         src/SeasonServiceImpl.cpp
         src/SeasonManager.cpp
         src/LeaderboardManager.cpp
+        src/SeasonResetOrchestrator.cpp
     HEADERS
         include/SeasonServiceImpl.h
         include/SeasonManager.h
         include/LeaderboardManager.h
+        include/SeasonResetOrchestrator.h
 )

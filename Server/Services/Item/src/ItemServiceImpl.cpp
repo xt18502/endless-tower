@@ -6,6 +6,7 @@
 #include "DatabasePool.h"
 #include "Logger.h"
 #include "RedisPool.h"
+#include "SteamIdentity.h"
 #include "TimeUtil.h"
 
 #include <algorithm>
@@ -350,25 +351,8 @@ void ItemServiceImpl::EnsureInitialized()
 
 grpc::Status ItemServiceImpl::RequireSteamId(grpc::ServerContext* context, uint64_t steam_id) const
 {
-    if (steam_id == 0)
-    {
-        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "steam_id 不能为 0");
-    }
-
-    const auto& metadata = context->client_metadata();
-    const auto it = metadata.find("x-steam-id");
-    if (it != metadata.end())
-    {
-        const std::string from_gateway(it->second.data(), it->second.size());
-        const uint64_t gateway_steam_id = std::strtoull(from_gateway.c_str(), nullptr, 10);
-        if (gateway_steam_id != 0 && gateway_steam_id != steam_id)
-        {
-            LOG_WARN("越权请求：metadata steam_id={} 与请求体 steam_id={} 不一致", gateway_steam_id, steam_id);
-            return grpc::Status(grpc::StatusCode::PERMISSION_DENIED,
-                                "请求 steam_id 与登录身份不一致");
-        }
-    }
-    return grpc::Status::OK;
+    // 身份一致性校验统一走 Common/SteamIdentity（拦截器 + 本辅助），道具服务不再单独写一份
+    return SteamIdentity::VerifySteamId(context, steam_id);
 }
 
 uint32_t ItemServiceImpl::BagCapacity(uint32_t bag_type) const

@@ -1,7 +1,9 @@
 #include "ServiceRunner.h"
 
 #include "ConfigManager.h"
+#include "DataLayer.h"
 #include "Logger.h"
+#include "SteamIdentity.h"
 
 #include <grpcpp/health_check_service_interface.h>
 
@@ -112,10 +114,19 @@ int ServiceRunner::Run(const ServiceOptions& options, int argc, char** argv)
     std::string address = host + ":" + std::to_string(port);
     grpc::EnableDefaultHealthCheckService(true);
 
+    // 数据层（MySQL/Redis）统一初始化，各服务不再各写一份
+    DataLayer::EnsureInitialized();
+
     grpc::ServerBuilder builder;
     builder.AddListeningPort(address, grpc::InsecureServerCredentials());
     builder.SetMaxReceiveMessageSize(16 * 1024 * 1024);
     builder.SetMaxSendMessageSize(16 * 1024 * 1024);
+
+    // 身份一致性校验统一注册到这里：八个 gRPC 服务自动生效，不需要每个服务单独接入
+    std::vector<std::unique_ptr<grpc::experimental::ServerInterceptorFactoryInterface>> interceptors;
+    interceptors.push_back(SteamIdentity::CreateInterceptorFactory());
+    builder.experimental().SetInterceptorCreators(std::move(interceptors));
+
     if (options.register_services)
     {
         options.register_services(builder);
@@ -129,6 +140,12 @@ int ServiceRunner::Run(const ServiceOptions& options, int argc, char** argv)
     }
 
     LOG_INFO("{} listening on {}", options.name, address);
+
+    std::thread started_thread;
+    if (options.on_started)
+    {
+        started_thread = std::thread(options.on_started);
+    }
 
     g_running = true;
     std::signal(SIGINT, HandleSignal);
@@ -149,6 +166,10 @@ int ServiceRunner::Run(const ServiceOptions& options, int argc, char** argv)
     if (shutdown_watcher.joinable())
     {
         shutdown_watcher.join();
+    }
+    if (started_thread.joinable())
+    {
+        started_thread.join();
     }
 
     LOG_INFO("{} stopped", options.name);

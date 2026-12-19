@@ -109,7 +109,7 @@ std::shared_ptr<PlayerAntiCheatStatus> AntiCheatManager::GetPlayerStatus(uint64_
 
     if (db->Query(sql.str()) && db->NextRow())
     {
-        MYSQL_ROW row = mysql_fetch_row(db->GetResult());
+        MYSQL_ROW row = db->GetRow();
         status->steam_id = std::stoull(row[0]);
         status->is_suspicious = std::stoi(row[1]) == 1;
         status->violation_count = std::stoul(row[2]);
@@ -152,7 +152,7 @@ std::vector<std::shared_ptr<ViolationRecord>> AntiCheatManager::GetPlayerRecords
     {
         while (db->NextRow())
         {
-            MYSQL_ROW row = mysql_fetch_row(db->GetResult());
+            MYSQL_ROW row = db->GetRow();
             auto record = std::make_shared<ViolationRecord>();
             record->steam_id = std::stoull(row[0]);
             record->type = static_cast<ViolationType>(std::stoi(row[1]));

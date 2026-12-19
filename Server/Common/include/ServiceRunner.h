@@ -13,6 +13,8 @@ struct ServiceOptions
     uint16_t default_port = 0;
     std::string default_host = "0.0.0.0";
     std::function<void(grpc::ServerBuilder&)> register_services;
+    // 监听成功后执行一次（在独立线程里跑，退出时 join），用于赛季重置编排等启动任务
+    std::function<void()> on_started;
 };
 
 // 统一封装日志、配置加载、端口解析、健康检查与优雅退出

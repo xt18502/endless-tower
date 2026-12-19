@@ -70,6 +70,9 @@ set(COMMON_SOURCES
     src/TimeUtil.cpp
     src/ServiceRunner.cpp
     src/Codec.cpp
+    src/DataLayer.cpp
+    src/SeasonReset.cpp
+    src/SteamIdentity.cpp
 )
 
 set(COMMON_HEADERS
@@ -85,6 +88,9 @@ set(COMMON_HEADERS
     include/TimeUtil.h
     include/ServiceRunner.h
     include/Codec.h
+    include/DataLayer.h
+    include/SeasonReset.h
+    include/SteamIdentity.h
 )
 
 add_library(Common STATIC ${COMMON_SOURCES} ${COMMON_HEADERS})

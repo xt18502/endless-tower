@@ -37,7 +37,8 @@ if(NOT spdlog_FOUND)
 endif()
 
 # MySQL 客户端没有官方 CMake config，这里用 imported target 统一封装
-find_path(MYSQL_INCLUDE_DIR NAMES mysql/mysql.h mysql.h)
+# Debian/Ubuntu 的 libmariadb-dev 把头文件装在 include/mariadb 下，一并支持
+find_path(MYSQL_INCLUDE_DIR NAMES mysql/mysql.h mysql.h mariadb/mysql.h)
 find_library(MYSQL_CLIENT_LIBRARY NAMES mysqlclient mariadb libmysql mysql)
 if(NOT MYSQL_INCLUDE_DIR OR NOT MYSQL_CLIENT_LIBRARY)
     message(FATAL_ERROR "MySQL client library not found, install default-libmysqlclient-dev or use vcpkg")
