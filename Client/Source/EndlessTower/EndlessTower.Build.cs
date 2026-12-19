@@ -41,7 +41,8 @@ public class EndlessTower : ModuleRules
         // ===== protobuf 编译开关 =====
         // false（默认）：不链接 protobuf、不要求 ProtoGen，网关传输层返回「未启用」，整包可编译、编辑器可打开；
         // true：需要依次准备
-        //   1) Client/Source/ThirdParty/protobuf/{include,lib/win64/libprotobuf.lib}
+        //   1) Client/Source/ThirdParty/protobuf/{include, lib/win64/*.lib}（至少 libprotobuf.lib，
+        //      protobuf 4+/33.x 还需要 absl_*.lib 等同目录静态库）
         //   2) 执行 Client/Scripts/generate_proto.ps1 生成 Private/ProtoGen
         //   3) 把本开关改为 true，重新生成工程文件并编译
         bool bEnableProtobuf = false;
@@ -70,7 +71,23 @@ public class EndlessTower : ModuleRules
             }
 
             PublicIncludePaths.Add(ProtobufInclude);
-            PublicAdditionalLibraries.Add(ProtobufLib);
+
+            // protobuf 4+/33.x 把依赖拆到了 absl_* 等静态库，只链 libprotobuf.lib 会报未解析外部符号；
+            // 这里链接 lib/win64 下全部 .lib，其中 libprotobuf.lib 放最前。
+            // libprotobuf-lite.lib 与 libprotoc.lib 会和主库重复定义符号，跳过。
+            string ProtobufLibDir = Path.Combine(ProtobufRoot, "lib", "win64");
+            System.Collections.Generic.List<string> ProtobufLibs = new System.Collections.Generic.List<string>();
+            ProtobufLibs.Add(ProtobufLib);
+            foreach (string ExtraLib in Directory.GetFiles(ProtobufLibDir, "*.lib"))
+            {
+                string LibName = Path.GetFileName(ExtraLib).ToLowerInvariant();
+                if (LibName == "libprotobuf.lib" || LibName == "libprotobuf-lite.lib" || LibName == "libprotoc.lib")
+                {
+                    continue;
+                }
+                ProtobufLibs.Add(ExtraLib);
+            }
+            PublicAdditionalLibraries.AddRange(ProtobufLibs);
             PublicDefinitions.Add("ENDLESTOWER_WITH_PROTOBUF=1");
 
             // protobuf C++ 运行时依赖异常与 RTTI，只在打开开关时开启

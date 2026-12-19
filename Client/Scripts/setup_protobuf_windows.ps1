@@ -142,10 +142,22 @@ function Get-ProtocVersion([string]$ProtocExe) {
     }
     $text = ($output | Out-String).Trim()
     Add-Content -Path $logFile -Value "protoc --version => $text" -Encoding UTF8
-    if ($text -match '(\d+)\.(\d+)') {
-        return @{ Major = [int]$Matches[1]; Minor = [int]$Matches[2]; Raw = $text }
+    if ($text -match '(\d+)\.(\d+)(?:\.(\d+))?') {
+        $patch = -1
+        if ($Matches[3]) {
+            $patch = [int]$Matches[3]
+        }
+        return @{ Major = [int]$Matches[1]; Minor = [int]$Matches[2]; Patch = $patch; Raw = $text }
     }
     return $null
+}
+
+# protobuf 版本编码：
+#   3.x : PROTOBUF_VERSION = major*1000000 + minor*1000 + patch（如 3021012 -> 3.21.12）
+#   6.x+: PROTOBUF_VERSION = runtimeMajor*1000000 + releaseMinor*1000 + patch（如 6033005 -> 发布号 33.5）
+# 比较时统一成「发布主版本.发布次版本」，允许 patch 差异。
+function Compare-ProtobufVersions($ProtocVersion, $HeaderVersion) {
+    return ($ProtocVersion.Major -eq $HeaderVersion.ReleaseMajor) -and ($ProtocVersion.Minor -eq $HeaderVersion.ReleaseMinor)
 }
 
 function Get-HeaderVersion([string]$IncludeDir) {
@@ -161,10 +173,27 @@ function Get-HeaderVersion([string]$IncludeDir) {
         foreach ($line in $lines) {
             if ($line -match 'define\s+(?:GOOGLE_)?PROTOBUF_VERSION\s+(\d+)') {
                 $value = [int64]$Matches[1]
+                $runtimeMajor = [int]($value / 1000000)
+                $releaseMinor = [int](($value % 1000000) / 1000)
+                $patch = [int]($value % 1000)
+
+                if ($runtimeMajor -ge 4) {
+                    # 6.33.5 这类编码：发布号是 releaseMinor.patch，不是运行时主版本
+                    return @{
+                        Raw = $value
+                        RuntimeMajor = $runtimeMajor
+                        ReleaseMajor = $releaseMinor
+                        ReleaseMinor = $patch
+                        Display = "$releaseMinor.$patch"
+                    }
+                }
+
                 return @{
-                    Major = [int]($value / 1000000)
-                    Minor = [int](($value % 1000000) / 1000)
                     Raw = $value
+                    RuntimeMajor = $runtimeMajor
+                    ReleaseMajor = $runtimeMajor
+                    ReleaseMinor = $releaseMinor
+                    Display = "$runtimeMajor.$releaseMinor.$patch"
                 }
             }
         }
@@ -172,14 +201,24 @@ function Get-HeaderVersion([string]$IncludeDir) {
     return $null
 }
 
-function Install-FromLayout([string]$IncludeDir, [string]$LibDir, [string]$BinDir) {
+function Install-FromLayout([string]$IncludeDir, [string[]]$LibPaths, [string[]]$DllPaths) {
     if (-not (Test-Path (Join-Path $IncludeDir "google\protobuf"))) {
         throw "缺少 protobuf 头文件: $IncludeDir\google\protobuf。下一步：确认目录布局（include\google\protobuf、libprotobuf.lib、bin\protoc.exe）"
     }
 
-    $libFiles = @(Get-ChildItem -Path $LibDir -Filter "*.lib" -ErrorAction SilentlyContinue)
-    if ($libFiles.Count -eq 0) {
-        throw "缺少 .lib: $LibDir。下一步：把 libprotobuf.lib 所在目录作为 -ProtobufRoot 下的 lib，或改用 vcpkg 安装"
+    $LibPaths = @($LibPaths | Where-Object { $_ -and (Test-Path $_) })
+    if ($LibPaths.Count -eq 0) {
+        throw "没有收集到任何 .lib。下一步：确认 -ProtobufRoot 下有 libprotobuf.lib，或改用 vcpkg 安装"
+    }
+
+    $hasCore = $false
+    foreach ($path in $LibPaths) {
+        if ((Split-Path $path -Leaf) -eq "libprotobuf.lib") {
+            $hasCore = $true
+        }
+    }
+    if (-not $hasCore) {
+        throw "收集到的 .lib 里没有 libprotobuf.lib（Build.cs 至少要它）。下一步：确认 -ProtobufRoot 指向的是 protobuf 安装目录"
     }
 
     if (Test-Path $thirdPartyRoot) {
@@ -188,20 +227,18 @@ function Install-FromLayout([string]$IncludeDir, [string]$LibDir, [string]$BinDi
     New-Item -ItemType Directory -Force -Path (Join-Path $thirdPartyRoot "include") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $thirdPartyRoot "lib\win64") | Out-Null
     Copy-Item -Path (Join-Path $IncludeDir "*") -Destination (Join-Path $thirdPartyRoot "include") -Recurse -Force
-    foreach ($lib in $libFiles) {
-        Copy-Item $lib.FullName (Join-Path $thirdPartyRoot "lib\win64") -Force
+    foreach ($libPath in $LibPaths) {
+        Copy-Item $libPath (Join-Path $thirdPartyRoot "lib\win64") -Force
     }
-    Write-Ok "已复制头文件与 $($libFiles.Count) 个 .lib"
+    Write-Ok "已复制头文件与 $($LibPaths.Count) 个 .lib（含 absl_* 依赖）"
 
-    if ($BinDir -and (Test-Path $BinDir)) {
-        $dlls = @(Get-ChildItem -Path $BinDir -Filter "*.dll" -ErrorAction SilentlyContinue)
-        if ($dlls.Count -gt 0) {
-            New-Item -ItemType Directory -Force -Path $binariesDir | Out-Null
-            foreach ($dll in $dlls) {
-                Copy-Item $dll.FullName $binariesDir -Force
-            }
-            Write-Note "已把 $($dlls.Count) 个 DLL 复制到 Client\Binaries\Win64（打包发布时也要带上）"
+    $DllPaths = @($DllPaths | Where-Object { $_ -and (Test-Path $_) })
+    if ($DllPaths.Count -gt 0) {
+        New-Item -ItemType Directory -Force -Path $binariesDir | Out-Null
+        foreach ($dllPath in $DllPaths) {
+            Copy-Item $dllPath $binariesDir -Force
         }
+        Write-Note "已把 $($DllPaths.Count) 个 DLL 复制到 Client\Binaries\Win64（打包发布时也要带上）"
     }
 
     $expected = @(
@@ -406,8 +443,8 @@ Write-Ok "日志文件: $logFile"
 $installMode = ""
 $protoc = $null
 $includeDir = $null
-$libDir = $null
-$binDir = $null
+$libPaths = @()
+$dllPaths = @()
 $installedRoot = $null
 $vcpkgExe = $null
 
@@ -419,15 +456,24 @@ if ($ProtobufRoot) {
 
     $installMode = "existing"
     $includeDir = Join-Path $ProtobufRoot "include"
-    $binDir = Join-Path $ProtobufRoot "bin"
 
     $libFile = Get-ChildItem -Path $ProtobufRoot -Filter "libprotobuf.lib" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $libFile) {
         throw "在 $ProtobufRoot 下找不到 libprotobuf.lib。下一步：确认这是 protobuf 的安装目录（应包含 include\google\protobuf 与 libprotobuf.lib）"
     }
-    $libDir = $libFile.Directory.FullName
+
+    # protobuf 4+/33.x 需要 absl_* 等同目录静态库，这里一并收集（去重按文件名）
+    $libPaths = @(Get-ChildItem -Path $ProtobufRoot -Filter "*.lib" -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^(libprotobuf|absl_|utf8_|libupb)' } |
+        Sort-Object Name -Unique |
+        ForEach-Object { $_.FullName })
+    $dllPaths = @(Get-ChildItem -Path $ProtobufRoot -Filter "*.dll" -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^(libprotobuf|absl_|utf8_)' } |
+        Sort-Object Name -Unique |
+        ForEach-Object { $_.FullName })
     Write-Ok "include: $includeDir"
-    Write-Ok "lib: $libDir"
+    Write-Ok "lib: $($libPaths.Count) 个（含 absl_*）"
+    Write-Ok "dll: $($dllPaths.Count) 个"
 
     $protocFile = Get-ChildItem -Path $ProtobufRoot -Filter "protoc.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($protocFile) {
@@ -495,12 +541,12 @@ else {
     }
 
     $includeDir = Join-Path $installedRoot "include"
-    $libDir = Join-Path $installedRoot "lib"
-    $binDir = Join-Path $installedRoot "bin"
+    $libPaths = @(Get-ChildItem -Path (Join-Path $installedRoot "lib") -Filter "*.lib" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $dllPaths = @(Get-ChildItem -Path (Join-Path $installedRoot "bin") -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 }
 
 Write-Step "复制运行时到 Client\Source\ThirdParty\protobuf"
-Install-FromLayout -IncludeDir $includeDir -LibDir $libDir -BinDir $binDir
+Install-FromLayout -IncludeDir $includeDir -LibPaths $libPaths -DllPaths $dllPaths
 
 $versionFile = Join-Path $thirdPartyRoot "VERSION.txt"
 @(
@@ -545,13 +591,16 @@ $protocVersion = Get-ProtocVersion $protoc
 $headerVersion = Get-HeaderVersion (Join-Path $thirdPartyRoot "include")
 if ($protocVersion -and $headerVersion) {
     Write-Ok "protoc: $($protocVersion.Raw)"
-    Write-Ok "headers: $($headerVersion.Major).$($headerVersion.Minor).x"
-    if ($protocVersion.Major -ne $headerVersion.Major -or $protocVersion.Minor -ne $headerVersion.Minor) {
-        $mismatch = "protoc 版本与头文件版本不一致"
+    Write-Ok "headers: PROTOBUF_VERSION=$($headerVersion.Raw) -> 发布号 $($headerVersion.Display)（运行时主版本 $($headerVersion.RuntimeMajor)）"
+    if (-not (Compare-ProtobufVersions $protocVersion $headerVersion)) {
+        $mismatch = "protoc 与头文件版本不一致（protoc $($protocVersion.Major).$($protocVersion.Minor) vs headers $($headerVersion.Display)）"
         if ($ProtobufRoot) {
-            throw "$mismatch（protoc $($protocVersion.Major).$($protocVersion.Minor) vs headers $($headerVersion.Major).$($headerVersion.Minor)）。下一步：换一个 protoc 与 include 同版本的 -ProtobufRoot，或把匹配的 protoc.exe 放到该目录 bin 下"
+            throw "$mismatch。下一步：换一个 protoc 与 include 同版本的 -ProtobufRoot，或把匹配的 protoc.exe 放到该目录 bin 下"
         }
         Write-Note "$mismatch（vcpkg 的 protoc 可能与头文件不同版本，生成后若编译报错请换成同版本 protoc）"
+    }
+    else {
+        Write-Ok "版本一致（只比较发布主/次版本，允许 patch 差异）"
     }
 }
 else {

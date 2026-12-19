@@ -9,7 +9,7 @@
 
 | 目录 | 用途 | 入库 | 编译 |
 | --- | --- | --- | --- |
-| `protobuf/` | protobuf C++ 运行时：`include/google/protobuf/**`、`lib/win64/libprotobuf.lib` | 否 | 由 Build.cs 检测到 `include/google/protobuf` 后自动加头文件路径与库 |
+| `protobuf/` | protobuf C++ 运行时：`include/google/protobuf/**`（含 protobuf 4+/33.x 需要的 `absl/**`）、`lib/win64/*.lib` | 否 | Build.cs 链接 `lib/win64` 下全部 `.lib`，`libprotobuf.lib` 排最前，跳过 `libprotobuf-lite.lib`/`libprotoc.lib` |
 | `grpc/` | 可选：gRPC C++ 库（客户端不直连业务服务，当前不需要） | 否 | 否 |
 | `<Vendor>/` | 其他需静态链接的库，按 `include/`、`lib/win64/` 布局 | 二进制不入库 | 由 Build.cs 条件链接 |
 
@@ -79,8 +79,10 @@ powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.p
 powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1 -ProtobufRoot D:\grpc_install -EnableSwitch
 ```
 
-要求该目录下能找到：`include\google\protobuf\**`、`libprotobuf.lib`（任意子目录）、`protoc.exe`（`bin` 或任意子目录）。
-脚本会校验 `protoc --version` 与头文件里 `PROTOBUF_VERSION` 的主/次版本，**不一致直接报错**（避免生成出不兼容的 pb 代码）。
+要求该目录下能找到：`include\google\protobuf\**`（及 `absl\**`）、`libprotobuf.lib` 与 `absl_*.lib`（任意子目录）、`protoc.exe`（`bin` 或任意子目录）。
+脚本会把匹配到的 `libprotobuf*`/`absl_*`/`utf8_*`/`libupb` 静态库与 `libprotobuf*`/`absl_*`/`utf8_*` DLL 全部复制过去；
+Build.cs 会链接 `lib/win64` 下全部 `.lib`（`libprotobuf.lib` 最前，`libprotobuf-lite.lib`、`libprotoc.lib` 跳过）。
+脚本会校验 `protoc --version` 与头文件里 `PROTOBUF_VERSION` 的**发布主/次版本**（`6033005` 表示运行时 6、发布号 33.5，对应 `libprotoc 33.5`），允许 patch 差异，不一致直接报错。
 
 ### 日志与排错
 
