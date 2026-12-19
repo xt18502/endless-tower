@@ -135,8 +135,13 @@
       "ItemService": "127.0.0.1:8009"
     }
   },
-  "skill_system": {
-    "season_skill_ids": [5001],
+  "tower": {
+    "layout_ttl_seconds": 1800,
+    "settlement_ttl_seconds": 604800,
+    "gold_per_floor": 50,
+    "exp_per_floor": 100
+  },
+  "skill_system": {    "season_skill_ids": [5001],
     "upgrade_idempotency_ttl_seconds": 604800,
     "skill_tags": {
       "1001": ["fire", "aoe"],

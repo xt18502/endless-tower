@@ -13,7 +13,8 @@
   9. 重复执行编排只生效一次（数据哨兵不被二次重置，领奖单不重复生成）；
  10. 领奖 ClaimReward 以 claim_id 幂等，重复领取返回同一 delivery_ref；
  11. 角色成长纵切：首次查询自动建档、查询→升级（满级 495 点）→加点→重置，重复请求只生效一次；
- 12. 技能系统纵切：列表→装备/卸下→升级→熟练度，重复升级只生效一次。
+ 12. 技能系统纵切：列表→装备/卸下→升级→熟练度，重复升级只生效一次；
+ 13. 爬塔纵切：进度→生成参数→上报布局→结算（重复结算只发一次奖励）→断点续爬→赛季重置。
 
 依赖：MySQL 与 Redis 已启动，且 schema.sql 已导入；需要 mysql / redis-cli 命令。
 凭据可用环境变量覆盖：
@@ -126,6 +127,17 @@ def first_text(fields, field):
 
 def text_list(fields, field):
     return [value.decode("utf-8") for value in fields.get(field, [])]
+
+
+def packed_uints(fields, field):
+    # proto3 的 repeated uint32 默认 packed：wire type 2，内容是连续 varint
+    result = []
+    for payload in fields.get(field, []):
+        offset = 0
+        while offset < len(payload):
+            value, offset = _read_varint(payload, offset)
+            result.append(value)
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -291,6 +303,69 @@ def parse_proficiency(data):
         "error_code": first_uint(fields, 1),
         "proficiency_level": first_uint(fields, 2),
         "current_exp": first_uint(fields, 3),
+    }
+
+
+def build_tower_progress_request(steam_id):
+    return pb_uint(1, steam_id)
+
+
+def build_generate_floor_request(steam_id, floor_number, pcg_version):
+    return pb_uint(1, steam_id) + pb_uint(2, floor_number) + pb_uint(4, pcg_version)
+
+
+def build_report_layout_request(steam_id, floor_number, floor_seed, layout_digest):
+    return (pb_uint(1, steam_id) + pb_uint(2, floor_number) + pb_uint(3, floor_seed)
+            + pb_str(4, layout_digest))
+
+
+def build_complete_floor_request(steam_id, floor_number, settlement_id, is_retry=False):
+    return (pb_uint(1, steam_id) + pb_uint(2, floor_number) + pb_str(3, settlement_id)
+            + pb_uint(4, 1 if is_retry else 0))
+
+
+def build_save_progress_request(steam_id, current_floor):
+    return pb_uint(1, steam_id) + pb_uint(2, current_floor)
+
+
+def parse_tower_progress(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "current_floor": first_uint(fields, 2),
+        "highest_floor": first_uint(fields, 3),
+        "total_play_time": first_uint(fields, 4),
+        "total_defeats": first_uint(fields, 5),
+        "in_progress": first_uint(fields, 6) == 1,
+    }
+
+
+def parse_generate_floor(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "floor_number": first_uint(fields, 2),
+        "floor_type": first_uint(fields, 3),
+        "floor_seed": first_uint(fields, 4),
+        "room_count": first_uint(fields, 5),
+        "monster_pool": packed_uints(fields, 6),
+        "monster_budget": first_uint(fields, 7),
+        "elite_count": first_uint(fields, 8),
+        "boss_id": first_uint(fields, 9),
+        "difficulty": first_uint(fields, 11),
+        "params_digest": first_text(fields, 14),
+        "pcg_version": first_uint(fields, 15),
+        "difficulty_delta": first_uint(fields, 16),
+    }
+
+
+def parse_complete_floor(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "new_floor": first_uint(fields, 2),
+        "exp_gained": first_uint(fields, 3),
+        "items_gained_count": first_uint(fields, 4),
     }
 
 
@@ -1172,6 +1247,156 @@ def main():
             checker.check(max_upgrade["error_code"] != 0 and max_upgrade["new_level"] == 20,
                           "达到技能等级上限后拒绝升级", max_upgrade)
             skill_client.close()
+
+            print("== 18. 爬塔纵切：进度→生成→上报布局→结算→断点续爬→重置 ==")
+            tower_steam = args.steam_id + 5
+            tower_client = WebSocketClient(host, port)
+            json.loads(tower_client.recv_text())
+            tower_client.send_text(json.dumps({"type": "auth", "ticket": "mock:{}".format(tower_steam)}))
+            tower_auth = json.loads(tower_client.recv_text())
+            checker.check(tower_auth.get("type") == "auth_ok",
+                          "爬塔用例角色 {} 登录成功".format(tower_steam), tower_auth)
+
+            mysql_exec("DELETE FROM player_tower_progress WHERE steam_id={}".format(tower_steam))
+            mysql_exec("DELETE FROM player_character WHERE steam_id={}".format(tower_steam))
+            redis_delete("tower:*{}*".format(tower_steam))
+
+            def tower_get_progress():
+                return parse_tower_progress(
+                    call(tower_client, "TowerClimbService", "GetTowerProgress",
+                         build_tower_progress_request(tower_steam))["payload"])
+
+            def tower_call(service_method, payload):
+                return call(tower_client, "TowerClimbService", service_method, payload)
+
+            progress = tower_get_progress()
+            checker.check(progress["error_code"] == 0 and progress["current_floor"] == 1
+                          and progress["highest_floor"] == 0 and not progress["in_progress"],
+                          "首次查询进度自动建档（1 层、未进行中）", progress)
+
+            generated = parse_generate_floor(
+                tower_call("GenerateFloor", build_generate_floor_request(tower_steam, 1, 1))["payload"])
+            expected_seed = (1 * 2654435761) & 0xFFFFFFFF
+            checker.check(generated["error_code"] == 0 and generated["floor_seed"] == expected_seed,
+                          "生成第 1 层返回确定性种子", generated)
+            checker.check(len(generated["monster_pool"]) > 0 and generated["monster_budget"] > 0,
+                          "生成参数包含怪物池与怪物预算", generated)
+            checker.check(len(generated["params_digest"]) == 64 and generated["pcg_version"] == 1,
+                          "生成参数包含参数摘要与 PCG 版本", generated)
+            checker.check(generated["difficulty_delta"] == 0 and generated["difficulty"] == 100,
+                          "等级=层数时难度偏移为 0", generated)
+
+            bad_seed = parse_error_code(
+                tower_call("ReportFloorLayout",
+                           build_report_layout_request(tower_steam, 1, expected_seed + 1, "bad"))["payload"])
+            checker.check(bad_seed == 4008, "上报布局种子不一致被拒绝(4008)", bad_seed)
+
+            report_code = parse_error_code(
+                tower_call("ReportFloorLayout",
+                           build_report_layout_request(tower_steam, 1, expected_seed,
+                                                       "e2e-layout-digest"))["payload"])
+            checker.check(report_code == 0, "上报布局摘要成功", report_code)
+
+            gold_before = 0
+            currency = parse_currency_response(
+                call(tower_client, "ItemService", "GetCurrency",
+                     build_currency_request(tower_steam, ["gold"]))["payload"])
+            gold_before = currency["balances"].get("gold", 0)
+
+            settlement_id = "e2e-tower-{}".format(run_tag)
+            completed = parse_complete_floor(
+                tower_call("CompleteFloor",
+                           build_complete_floor_request(tower_steam, 1, settlement_id))["payload"])
+            checker.check(completed["error_code"] == 0 and completed["new_floor"] == 2
+                          and completed["exp_gained"] == 100,
+                          "结算第 1 层成功并推进到第 2 层", completed)
+
+            replay = parse_complete_floor(
+                tower_call("CompleteFloor",
+                           build_complete_floor_request(tower_steam, 1, settlement_id))["payload"])
+            checker.check(replay["error_code"] == 0 and replay["new_floor"] == 2
+                          and replay["items_gained_count"] == completed["items_gained_count"],
+                          "重复结算返回同一结果（settlement_id 幂等）", replay)
+
+            currency = parse_currency_response(
+                call(tower_client, "ItemService", "GetCurrency",
+                     build_currency_request(tower_steam, ["gold"]))["payload"])
+            gold_after = currency["balances"].get("gold", 0)
+            checker.check(gold_after == gold_before + 50,
+                          "首通奖励通过 ItemService 发放且只发一次", (gold_before, gold_after))
+
+            checker.check(redis_cli("EXISTS", "tower:layout:{}:1".format(
+                tower_steam)).stdout.strip() == "0", "结算后布局摘要凭据已失效")
+
+            no_layout = parse_error_code(
+                tower_call("CompleteFloor",
+                           build_complete_floor_request(tower_steam, 2, "e2e-no-layout"))["payload"])
+            checker.check(no_layout == 4008, "未上报布局不能结算(4008)", no_layout)
+
+            empty_settlement = parse_error_code(
+                tower_call("CompleteFloor",
+                           build_complete_floor_request(tower_steam, 2, ""))["payload"])
+            checker.check(empty_settlement == 4010, "缺少结算凭据被拒绝(4010)", empty_settlement)
+
+            save_code = parse_error_code(
+                tower_call("SaveProgress", build_save_progress_request(tower_steam, 2))["payload"])
+            progress = tower_get_progress()
+            checkpoint = redis_get("tower:checkpoint:{}".format(tower_steam))
+            checker.check(save_code == 0 and progress["current_floor"] == 2 and progress["in_progress"],
+                          "保存断点后进度为第 2 层，in_progress=true", progress)
+            checker.check(checkpoint != "" and json.loads(checkpoint).get("floor") == 2
+                          and json.loads(checkpoint).get("room") == 0,
+                          "层+房间检查点写入 Redis", checkpoint)
+
+            resumed = parse_generate_floor(
+                tower_call("GenerateFloor", build_generate_floor_request(tower_steam, 2, 1))["payload"])
+            checker.check(resumed["error_code"] == 0 and resumed["floor_number"] == 2
+                          and resumed["difficulty_delta"] == 1,
+                          "断点续爬生成第 2 层，难度 +1%", resumed)
+
+            skip_floor = parse_error_code(
+                tower_call("GenerateFloor", build_generate_floor_request(tower_steam, 5, 1))["payload"])
+            checker.check(skip_floor == 4007, "跳层生成被拒绝(4007)", skip_floor)
+
+            # 重置走 SeasonService 编排第 8 步（ResetSeasonProgress 仅限内部调用）
+            reset_season_id = 99
+            mysql_exec("DELETE FROM season_points WHERE season_id IN ({},{})".format(
+                reset_season_id, reset_season_id + 1))
+            mysql_exec("DELETE FROM season_reward_claims WHERE season_id IN ({},{})".format(
+                reset_season_id, reset_season_id + 1))
+            mysql_exec("INSERT INTO season_points (steam_id, season_id, points, update_time)"
+                       " VALUES ({},{},100,{})".format(tower_steam, reset_season_id, int(time.time())))
+            redis_delete("season:reset:{}:*".format(reset_season_id))
+            redis_delete("season:state:{}".format(reset_season_id))
+            redis_delete("season:state:{}".format(reset_season_id + 1))
+
+            reset_config = write_season_config(os.path.join(log_dir, "tower-season-config.json"),
+                                               args.config, "127.0.0.1:8004")
+            reset_entry = start_service(
+                os.path.join(args.bin_dir, "SeasonService"), reset_config, log_dir,
+                {"ENDLESS_TOWER_SEASON_RESET_ON_START": "1",
+                 "ENDLESS_TOWER_SEASON_RESET_SEASON_ID": str(reset_season_id)})
+            processes.append(reset_entry)
+            checker.check(wait_port("127.0.0.1", 8005, 20), "重置用 SeasonService 监听 8005")
+            reset_progress = wait_season_progress(reset_season_id, "completed", 40)
+            checker.check(reset_progress.get("last_step") == 9,
+                          "赛季编排完成（含第 8 步爬塔重置）", reset_progress)
+
+            progress = tower_get_progress()
+            checkpoint = redis_get("tower:checkpoint:{}".format(tower_steam))
+            checker.check(progress["current_floor"] == 1 and not progress["in_progress"],
+                          "赛季重置后 current_floor=1、in_progress=false", progress)
+            checker.check(checkpoint == "", "赛季重置同时清除层+房间检查点", checkpoint)
+            checker.check(mysql_scalar(
+                "SELECT highest_floor FROM player_tower_progress WHERE steam_id={}".format(
+                    tower_steam)) == "1", "全时段最高层保留（不随赛季清空）")
+
+            stop_process(reset_entry)
+            processes.remove(reset_entry)
+            redis_delete("season:reset:{}:*".format(reset_season_id))
+            redis_delete("season:state:*")
+            redis_delete("season:current_id")
+            tower_client.close()
 
         client.close()
     finally:
