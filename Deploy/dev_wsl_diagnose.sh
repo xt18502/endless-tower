@@ -300,6 +300,70 @@ else
     item "状态" "无缓存（首次构建）"
 fi
 
+section "编译命令与预设（-isystem / CMakeUserPresets.json）"
+if [ -f "${BUILD_DIR}/compile_commands.json" ]; then
+    if have python3; then
+        ISYSTEM_LIST="$(python3 - "${BUILD_DIR}/compile_commands.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as handle:
+        entries = json.load(handle)
+except Exception as exc:  # noqa: BLE001
+    print("解析失败: %s" % exc)
+    raise SystemExit(0)
+
+dirs = []
+for entry in entries:
+    args = entry.get("arguments")
+    if args is None:
+        args = entry.get("command", "").split()
+    for index, arg in enumerate(args):
+        if arg == "-isystem" and index + 1 < len(args):
+            dirs.append(args[index + 1])
+        elif arg.startswith("-isystem") and len(arg) > len("-isystem"):
+            dirs.append(arg[len("-isystem"):])
+
+seen = []
+for item in dirs:
+    if item not in seen:
+        seen.append(item)
+
+if not seen:
+    print("（无 -isystem）")
+else:
+    for item in seen:
+        print(item + ("   <-- /mnt 路径" if item.startswith("/mnt/") else ""))
+PY
+)"
+        echo "  -isystem 列表（去重，来自 compile_commands.json）："
+        echo "${ISYSTEM_LIST}" | sed 's/^/    /'
+        if printf '%s\n' "${ISYSTEM_LIST}" | grep -q "/mnt/"; then
+            warn "compile_commands.json 里有 /mnt 路径：编译会用 D 盘头文件，删构建目录重配"
+        fi
+    else
+        echo "  -isystem 列表（python3 缺失，粗提取）："
+        ISYSTEM_RAW="$(grep -o -- "-isystem[^,\"]*" "${BUILD_DIR}/compile_commands.json" | sort -u)"
+        if [ -n "${ISYSTEM_RAW}" ]; then
+            echo "${ISYSTEM_RAW}" | sed 's/^/    /'
+        else
+            echo "    （无 -isystem）"
+        fi
+    fi
+else
+    item "compile_commands.json" "不存在（先 configure）"
+fi
+if [ -f "${SERVER_DIR}/CMakeUserPresets.json" ]; then
+    echo "  CMakeUserPresets.json（前 40 行）："
+    sed -n '1,40p' "${SERVER_DIR}/CMakeUserPresets.json" | sed 's/^/    /'
+    if grep -q "/mnt/" "${SERVER_DIR}/CMakeUserPresets.json"; then
+        warn "CMakeUserPresets.json 含 /mnt 路径，会导致编译混入 D 盘头文件"
+    fi
+else
+    item "CMakeUserPresets.json" "不存在"
+fi
+
 section "配置"
 item "仓库" "${REPO_ROOT}"
 item "构建目录" "${BUILD_DIR}"

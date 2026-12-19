@@ -541,6 +541,80 @@ add_subdirectory(Services/AntiCheat)
 add_subdirectory(Services/Item)
 add_subdirectory(Gateway)
 
+# ------------------------------------------------ /mnt 路径污染扫描（configure 末尾）
+# 最隐蔽的一类混装：CMakeCache / CMakeFiles/*.cmake / compile_commands.json 里残留
+# -isystem /mnt/d/grpc_install/include。此时 gRPC_DIR 可能已经是系统路径，前面的
+# 前缀一致性检查全部通过，但编译实际用的是 D 盘头文件。这里在生成前逐文件扫描，
+# 命中即 FATAL 并打印来源文件与具体变量/行。
+function(endless_scan_mnt file_path label out_list)
+    set(${out_list} "" PARENT_SCOPE)
+    if(NOT EXISTS "${file_path}")
+        return()
+    endif()
+    file(READ "${file_path}" _endless_content)
+    set(_endless_scrubbed "${_endless_content}")
+    # 仓库本身在 /mnt 下时（如 /mnt/c/repo）不算污染
+    string(REPLACE "${CMAKE_SOURCE_DIR}" "<source>" _endless_scrubbed "${_endless_scrubbed}")
+    string(REPLACE "${CMAKE_BINARY_DIR}" "<binary>" _endless_scrubbed "${_endless_scrubbed}")
+    string(FIND "${_endless_scrubbed}" "/mnt/" _endless_pos)
+    if(_endless_pos EQUAL -1)
+        return()
+    endif()
+    # 只截取命中位置附近的片段，避免把整个文件（如 compile_commands.json）打出来
+    math(EXPR _endless_start "${_endless_pos} - 120")
+    if(_endless_start LESS 0)
+        set(_endless_start 0)
+    endif()
+    string(SUBSTRING "${_endless_scrubbed}" ${_endless_start} 320 _endless_excerpt)
+    string(REPLACE "\n" " / " _endless_excerpt "${_endless_excerpt}")
+    set(_endless_hits "")
+    list(APPEND _endless_hits "  [${label}] …${_endless_excerpt}…")
+    set(${out_list} "${_endless_hits}" PARENT_SCOPE)
+endfunction()
+
+set(_endless_mnt_hits "")
+# 注意：configure 期间磁盘上的 CMakeCache.txt 还是上一轮的，必须直接扫内存里的缓存变量
+get_cmake_property(_endless_cache_vars CACHE_VARIABLES)
+foreach(_endless_var IN LISTS _endless_cache_vars)
+    if(_endless_var MATCHES "^(CMAKE_HOME_DIRECTORY|CMAKE_CACHEFILE_DIR|CMAKE_BINARY_DIR|CMAKE_SOURCE_DIR)$")
+        continue()
+    endif()
+    set(_endless_value "${${_endless_var}}")
+    if("${_endless_value}" STREQUAL "")
+        continue()
+    endif()
+    string(REPLACE "${CMAKE_SOURCE_DIR}" "<source>" _endless_scrub "${_endless_value}")
+    string(REPLACE "${CMAKE_BINARY_DIR}" "<binary>" _endless_scrub "${_endless_scrub}")
+    string(FIND "${_endless_scrub}" "/mnt/" _endless_pos)
+    if(_endless_pos GREATER -1)
+        list(APPEND _endless_mnt_hits "  [缓存变量] ${_endless_var}=${_endless_value}")
+    endif()
+endforeach()
+endless_scan_mnt("${CMAKE_BINARY_DIR}/CMakeCache.txt" "CMakeCache.txt" _endless_hits)
+list(APPEND _endless_mnt_hits ${_endless_hits})
+file(GLOB_RECURSE _endless_generated_cmake_files "${CMAKE_BINARY_DIR}/CMakeFiles/*.cmake")
+foreach(_endless_cmake_file IN LISTS _endless_generated_cmake_files)
+    endless_scan_mnt("${_endless_cmake_file}" "${_endless_cmake_file}" _endless_hits)
+    list(APPEND _endless_mnt_hits ${_endless_hits})
+endforeach()
+endless_scan_mnt("${CMAKE_BINARY_DIR}/compile_commands.json" "compile_commands.json" _endless_hits)
+list(APPEND _endless_mnt_hits ${_endless_hits})
+endless_scan_mnt("${CMAKE_SOURCE_DIR}/CMakeUserPresets.json" "CMakeUserPresets.json" _endless_hits)
+list(APPEND _endless_mnt_hits ${_endless_hits})
+
+if(_endless_mnt_hits)
+    string(REPLACE ";" "\n" _endless_mnt_report "${_endless_mnt_hits}")
+    message(FATAL_ERROR
+        "构建目录/预设里残留 Windows 盘路径（/mnt/...），编译会用到 D 盘上的 "
+        "gRPC/protobuf 头文件：\n${_endless_mnt_report}\n"
+        "常见来源：\n"
+        "  - Server/CMakeUserPresets.json 的 cacheVariables / CMAKE_CXX_FLAGS\n"
+        "  - 环境变量 CMAKE_PREFIX_PATH / CPATH / CPLUS_INCLUDE_PATH / LIBRARY_PATH\n"
+        "  - IDE 或命令行 -DCMAKE_CXX_FLAGS / -DgRPC_DIR / -DProtobuf_* 指向 /mnt\n"
+        "  - 旧构建目录遗留的 CMakeCache.txt / compile_commands.json\n"
+        "处理：删除 ${CMAKE_BINARY_DIR}，清掉上述来源后重新 configure。")
+endif()
+
 message(STATUS "Endless Tower Server Build Configuration")
 message(STATUS "  Protocol: gRPC")
 message(STATUS "  Build Type: ${CMAKE_BUILD_TYPE}")

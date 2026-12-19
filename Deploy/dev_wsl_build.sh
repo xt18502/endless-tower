@@ -96,8 +96,49 @@ fi
 
 cd "${SERVER_DIR}"
 
+# /mnt 路径污染：CMakeCache / compile_commands.json 里残留 -isystem /mnt/d/grpc_install/include
+# 时，gRPC_DIR 可能已经是系统路径，configure 的前缀检查看不出来，但编译会用 D 盘头文件。
+# 配置前先扫一遍（旧缓存/旧 compile_commands 会让 configure 自己 FATAL），发现即清空重配。
+scan_mnt_paths() {
+    local f
+    for f in "${BUILD_DIR}/CMakeCache.txt" "${BUILD_DIR}/compile_commands.json"; do
+        [ -f "$f" ] || continue
+        grep -n "/mnt/" "$f" 2>/dev/null | grep -vF "${REPO_ROOT}" | sed "s|^|$(basename "$f"):|"
+    done
+}
+report_mnt_hits() {
+    warn "构建目录里残留 /mnt 路径（编译会用 D 盘上的 gRPC/protobuf 头文件）："
+    echo "$1" | head -10
+    if [ -f "${SERVER_DIR}/CMakeUserPresets.json" ]; then
+        warn "检测到 Server/CMakeUserPresets.json，若其中含 /mnt 请一并清理（前 20 行）："
+        sed -n '1,20p' "${SERVER_DIR}/CMakeUserPresets.json"
+    fi
+}
+
+MNT_HITS="$(scan_mnt_paths || true)"
+if [ -n "${MNT_HITS}" ]; then
+    report_mnt_hits "${MNT_HITS}"
+    rm -rf "${BUILD_DIR}"
+    log "已清空构建目录"
+fi
+
 log "配置（linux-system preset）"
 cmake --preset linux-system "$@"
+
+# 配置后再扫：覆盖 -D 参数/预设把 /mnt 带进来的情况；仍存在则说明来源在预设或环境变量里
+MNT_HITS="$(scan_mnt_paths || true)"
+if [ -n "${MNT_HITS}" ]; then
+    report_mnt_hits "${MNT_HITS}"
+    rm -rf "${BUILD_DIR}"
+    log "已清空构建目录，重新配置"
+    cmake --preset linux-system "$@"
+    MNT_HITS="$(scan_mnt_paths || true)"
+    if [ -n "${MNT_HITS}" ]; then
+        echo "${MNT_HITS}" | head -10 >&2
+        echo "清空构建目录后仍存在 /mnt 路径：请检查 CMakeUserPresets.json、CMAKE_PREFIX_PATH/CPATH 等环境变量或命令行 -D 参数" >&2
+        exit 1
+    fi
+fi
 
 # protoc 版本戳：记录“路径 + --version”。换过 protoc（例如之前用 PATH 里的 33.5，
 # 现在用系统 3.21）但构建目录里的 .pb.h 还是旧版本生成物时，ninja 只按 mtime 判断
