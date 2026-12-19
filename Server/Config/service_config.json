@@ -200,6 +200,7 @@
       "CharacterGrowthService": "127.0.0.1:8001",
       "SkillSystemService": "127.0.0.1:8002",
       "TowerClimbService": "127.0.0.1:8003",
+      "CombatService": "127.0.0.1:8003",
       "SkillResonanceService": "127.0.0.1:8004",
       "SeasonService": "127.0.0.1:8005",
       "TradingService": "127.0.0.1:8006",

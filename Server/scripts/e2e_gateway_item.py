@@ -14,7 +14,8 @@
  10. 领奖 ClaimReward 以 claim_id 幂等，重复领取返回同一 delivery_ref；
  11. 角色成长纵切：首次查询自动建档、查询→升级（满级 495 点）→加点→重置，重复请求只生效一次；
  12. 技能系统纵切：列表→装备/卸下→升级→熟练度，重复升级只生效一次；
- 13. 爬塔纵切：进度→生成参数→上报布局→结算（重复结算只发一次奖励）→断点续爬→赛季重置；
+ 13. 爬塔纵切：进度→生成参数→上报布局→Begin/Submit 出结算单→Complete（奖励只发一次）→
+     重复结算幂等→伪造/未 Begin 凭据被拒→断点续爬→赛季重置；
  14. 共鸣纵切：列表→解锁（幂等）→装备（3 组上限/重复幂等）→基础/进阶/终极匹配→图鉴；
  15. 赛季积分与排行榜：加分→每日上限截断→赛季/爬塔榜单排序→任务进度发奖→领奖幂等。
 
@@ -368,6 +369,69 @@ def parse_complete_floor(data):
         "new_floor": first_uint(fields, 2),
         "exp_gained": first_uint(fields, 3),
         "items_gained_count": first_uint(fields, 4),
+    }
+
+
+def build_begin_combat_request(steam_id, floor_number, floor_seed, params_digest, difficulty,
+                               pcg_version):
+    return (pb_uint(1, steam_id) + pb_uint(2, floor_number) + pb_uint(3, floor_seed)
+            + pb_str(4, params_digest) + pb_uint(5, difficulty) + pb_uint(7, pcg_version))
+
+
+def parse_begin_combat(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "combat_id": first_text(fields, 2),
+        "expire_at": first_uint(fields, 3),
+        "server_time": first_uint(fields, 4),
+    }
+
+
+def build_submit_combat_request(steam_id, combat_id, floor_number, floor_seed, victory=True,
+                                is_retry=False, duration_ms=5000, damage_dealt=1000,
+                                damage_taken=0, layout_digest=""):
+    return (pb_uint(1, steam_id) + pb_str(2, combat_id) + pb_uint(3, floor_number)
+            + pb_uint(4, floor_seed) + pb_uint(5, 1 if victory else 0)
+            + pb_uint(6, 1 if is_retry else 0) + pb_uint(7, duration_ms)
+            + pb_uint(8, damage_dealt) + pb_uint(9, damage_taken)
+            + pb_str(11, layout_digest))
+
+
+def parse_submit_combat(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "settlement_id": first_text(fields, 2),
+        "exp_reward": first_uint(fields, 3),
+        "currency_reward": first_uint(fields, 4),
+        "floor_advanced": first_uint(fields, 6) == 1,
+        "new_floor": first_uint(fields, 7),
+    }
+
+
+def build_get_settlement_request(steam_id, settlement_id):
+    return pb_uint(1, steam_id) + pb_str(2, settlement_id)
+
+
+def parse_get_settlement(data):
+    fields = pb_parse(data)
+    detail = {}
+    values = fields.get(2)
+    if values:
+        inner = pb_parse(values[0])
+        detail = {
+            "error_code": first_uint(inner, 1),
+            "settlement_id": first_text(inner, 2),
+            "exp_reward": first_uint(inner, 3),
+            "currency_reward": first_uint(inner, 4),
+            "floor_advanced": first_uint(inner, 6) == 1,
+            "new_floor": first_uint(inner, 7),
+        }
+    return {
+        "error_code": first_uint(fields, 1),
+        "settlement": detail,
+        "settle_state": first_uint(fields, 3),
     }
 
 
@@ -1521,7 +1585,34 @@ def main():
                      build_currency_request(tower_steam, ["gold"]))["payload"])
             gold_before = currency["balances"].get("gold", 0)
 
-            settlement_id = "e2e-tower-{}".format(run_tag)
+            # 战斗服务与爬塔同进程：Begin -> Submit 产出 settlement_id -> Complete 消费
+            begin = parse_begin_combat(
+                call(tower_client, "CombatService", "BeginCombat",
+                     build_begin_combat_request(tower_steam, 1, expected_seed,
+                                                generated["params_digest"], generated["difficulty"],
+                                                1))["payload"])
+            checker.check(begin["error_code"] == 0 and begin["combat_id"] != ""
+                          and begin["expire_at"] > begin["server_time"],
+                          "BeginCombat 生成 combat_id 与过期时间", begin)
+
+            submit = parse_submit_combat(
+                call(tower_client, "CombatService", "SubmitCombatResult",
+                     build_submit_combat_request(tower_steam, begin["combat_id"], 1, expected_seed,
+                                                 True, False, 5000, 1000, 0,
+                                                 "e2e-layout-digest"))["payload"])
+            settlement_id = submit["settlement_id"]
+            checker.check(submit["error_code"] == 0 and len(settlement_id) == 36
+                          and submit["currency_reward"] == 50 and submit["exp_reward"] == 100,
+                          "SubmitCombatResult 产出 settlement_id 与服务端奖励", submit)
+
+            resubmit = parse_submit_combat(
+                call(tower_client, "CombatService", "SubmitCombatResult",
+                     build_submit_combat_request(tower_steam, begin["combat_id"], 1, expected_seed,
+                                                 True, False, 5000, 1000, 0,
+                                                 "e2e-layout-digest"))["payload"])
+            checker.check(resubmit["error_code"] == 0 and resubmit["settlement_id"] == settlement_id,
+                          "重复 Submit 返回同一 settlement_id（不重复出单）", resubmit)
+
             completed = parse_complete_floor(
                 tower_call("CompleteFloor",
                            build_complete_floor_request(tower_steam, 1, settlement_id))["payload"])
@@ -1546,10 +1637,36 @@ def main():
             checker.check(redis_cli("EXISTS", "tower:layout:{}:1".format(
                 tower_steam)).stdout.strip() == "0", "结算后布局摘要凭据已失效")
 
-            no_layout = parse_error_code(
+            queried = parse_get_settlement(
+                call(tower_client, "CombatService", "GetCombatSettlement",
+                     build_get_settlement_request(tower_steam, settlement_id))["payload"])
+            checker.check(queried["error_code"] == 0
+                          and queried["settlement"].get("settlement_id") == settlement_id
+                          and queried["settlement"].get("currency_reward") == 50,
+                          "GetCombatSettlement 可查询结算单", queried)
+
+            forged = parse_complete_floor(
                 tower_call("CompleteFloor",
-                           build_complete_floor_request(tower_steam, 2, "e2e-no-layout"))["payload"])
-            checker.check(no_layout == 4008, "未上报布局不能结算(4008)", no_layout)
+                           build_complete_floor_request(
+                               tower_steam, 1, "00000000-0000-4000-8000-000000000000"))["payload"])
+            checker.check(forged["error_code"] == 4010, "伪造 settlement_id 被拒绝(4010)", forged)
+
+            # 用 1 层凭据结算 2 层：该层从未 Begin，属于“未 Begin 直接 Complete”
+            not_begun = parse_complete_floor(
+                tower_call("CompleteFloor",
+                           build_complete_floor_request(tower_steam, 2, settlement_id))["payload"])
+            checker.check(not_begun["error_code"] == 4010,
+                          "未 Begin 直接 Complete 被拒绝(4010)", not_begun)
+
+            generated2 = parse_generate_floor(
+                tower_call("GenerateFloor", build_generate_floor_request(tower_steam, 2, 1))["payload"])
+            no_layout_begin = parse_begin_combat(
+                call(tower_client, "CombatService", "BeginCombat",
+                     build_begin_combat_request(tower_steam, 2, generated2["floor_seed"],
+                                                generated2["params_digest"], generated2["difficulty"],
+                                                1))["payload"])
+            checker.check(no_layout_begin["error_code"] == 4008,
+                          "未上报布局不能 BeginCombat(4008)", no_layout_begin)
 
             empty_settlement = parse_error_code(
                 tower_call("CompleteFloor",

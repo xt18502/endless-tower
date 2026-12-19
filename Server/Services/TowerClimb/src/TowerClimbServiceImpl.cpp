@@ -21,6 +21,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <sstream>
+#include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -145,74 +147,131 @@ namespace
         return true;
     }
 
-    struct FloorReward
+    struct SettlementGrant
     {
-        bool ok = true;
+        bool ok = false;
+        bool rpc_failed = false;  // ItemService 发奖失败（可用同一 settlement_id 重试）
         uint32_t item_count = 0;
         uint32_t gold = 0;
+        uint32_t exp = 0;
     };
 
-    // 首通奖励通过 ItemService 发放；回溯挑战（is_retry）不发首通奖励
-    FloorReward GrantFloorReward(uint64_t steam_id, uint32_t floor_number, const std::string& settlement_id,
-                                 bool is_retry)
+    constexpr uint32_t kDefaultSettlementRecordTtlSeconds = 1800;
+
+    std::string SettlementRecordKey(const std::string& settlement_id)
     {
-        FloorReward reward;
-        if (is_retry)
+        return "tower:settlement:" + settlement_id;
+    }
+
+    // 消费 SubmitCombatResult 产出的结算单：校验归属/未消费后经 ItemService 发奖，
+    // 发奖成功才置 consumed=true；失败保持未消费，客户端可用同一 settlement_id 重试。
+    SettlementGrant ConsumeSettlement(uint64_t steam_id, uint32_t floor_number,
+                                      const std::string& settlement_id)
+    {
+        SettlementGrant result;
+        if (!RedisPool::Instance().IsInitialized())
         {
-            return reward;
+            return result;
         }
 
-        const uint32_t gold_per_floor = ConfigManager::Instance().GetUint32("tower", "gold_per_floor", 50);
-        reward.gold = gold_per_floor * floor_number;
-
-        auto client = ServiceClient::Instance().GetClient("ItemService");
-        if (!client)
+        auto raw = RedisPool::Instance().Get(SettlementRecordKey(settlement_id));
+        if (!raw.has_value())
         {
-            reward.ok = false;
-            return reward;
+            return result;
         }
 
-        grpc::ClientContext context;
-        SteamIdentity::ApplyInternalMetadata(context, steam_id);
-        context.set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(5000));
-
-        ::ItemService::GrantItemsRequest request;
-        ::ItemService::GrantItemsResponse response;
-        request.set_steam_id(steam_id);
-        request.set_idempotency_key(settlement_id);
-        request.set_source_type("爬塔");
-        request.set_source_ref("tower:" + std::to_string(floor_number) + ":" + settlement_id);
-
-        auto* currency = request.add_currencies();
-        currency->set_currency_type("gold");
-        currency->set_amount(reward.gold);
-
-        // 精英/首领首通额外给一件道具（道具表由 ItemService 校验）
-        const FloorType floor_type = TowerGenerator::Instance().GetFloorType(floor_number);
-        if (floor_type == FloorType::Boss)
+        nlohmann::json record = nlohmann::json::parse(*raw, nullptr, false);
+        if (record.is_discarded() || !record.is_object())
         {
-            auto* item = request.add_items();
-            item->set_item_id(9001);
-            item->set_count(1);
-            reward.item_count = 1;
+            return result;
         }
-        else if (floor_type == FloorType::Elite)
+        if (record.value("steam_id", std::string()) != std::to_string(steam_id) ||
+            record.value("floor", 0u) != floor_number || record.value("consumed", false))
         {
-            auto* item = request.add_items();
-            item->set_item_id(9002);
-            item->set_count(1);
-            reward.item_count = 1;
+            return result;
         }
 
-        auto stub = ::ItemService::ItemService::NewStub(client->GetChannel());
-        const grpc::Status status = stub->GrantItems(&context, request, &response);
-        if (!status.ok() || response.error_code() != ErrorCode::SUCCESS)
+        result.gold = record.value("gold", 0u);
+        result.exp = record.value("exp", 0u);
+        const std::vector<uint32_t> items = record.value("items", std::vector<uint32_t>{});
+
+        // 回溯/非首通可能出现 0 奖励，此时无需调用 ItemService
+        if (result.gold > 0 || !items.empty())
         {
-            LOG_ERROR("爬塔奖励发放失败: steam_id={} floor={} grpc={} code={}", steam_id, floor_number,
-                      static_cast<int>(status.error_code()), response.error_code());
-            reward.ok = false;
+            auto client = ServiceClient::Instance().GetClient("ItemService");
+            if (!client)
+            {
+                return result;
+            }
+
+            grpc::ClientContext context;
+            SteamIdentity::ApplyInternalMetadata(context, steam_id);
+            context.set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(5000));
+
+            ::ItemService::GrantItemsRequest request;
+            ::ItemService::GrantItemsResponse response;
+            request.set_steam_id(steam_id);
+            request.set_idempotency_key(settlement_id);
+            request.set_source_type("爬塔");
+            request.set_source_ref("tower:" + std::to_string(floor_number) + ":" + settlement_id);
+
+            if (result.gold > 0)
+            {
+                auto* currency = request.add_currencies();
+                currency->set_currency_type("gold");
+                currency->set_amount(result.gold);
+            }
+            for (uint32_t item_id : items)
+            {
+                auto* item = request.add_items();
+                item->set_item_id(item_id);
+                item->set_count(1);
+            }
+
+            auto stub = ::ItemService::ItemService::NewStub(client->GetChannel());
+            const grpc::Status status = stub->GrantItems(&context, request, &response);
+            if (!status.ok() || response.error_code() != ErrorCode::SUCCESS)
+            {
+                LOG_ERROR("爬塔奖励发放失败: steam_id={} floor={} settlement_id={} grpc={} code={}",
+                          steam_id, floor_number, settlement_id, static_cast<int>(status.error_code()),
+                          response.error_code());
+                result.rpc_failed = true;
+                return result;
+            }
         }
-        return reward;
+
+        record["consumed"] = true;
+        record["consumed_at"] = TimeUtil::NowSeconds();
+        const uint32_t ttl = ConfigManager::Instance().GetUint32(
+            "combat", "settlement_ttl_seconds", kDefaultSettlementRecordTtlSeconds);
+        RedisPool::Instance().Set(SettlementRecordKey(settlement_id), record.dump(),
+                                  std::chrono::seconds(ttl));
+
+        result.ok = true;
+        result.item_count = static_cast<uint32_t>(items.size());
+        return result;
+    }
+
+    // 结算单是否可消费：存在、归属一致、尚未消费。用于在任何写操作前快速返回 4010。
+    bool CheckSettlementUsable(uint64_t steam_id, uint32_t floor_number,
+                               const std::string& settlement_id)
+    {
+        if (!RedisPool::Instance().IsInitialized())
+        {
+            return false;
+        }
+        auto raw = RedisPool::Instance().Get(SettlementRecordKey(settlement_id));
+        if (!raw.has_value())
+        {
+            return false;
+        }
+        const nlohmann::json record = nlohmann::json::parse(*raw, nullptr, false);
+        if (record.is_discarded() || !record.is_object())
+        {
+            return false;
+        }
+        return record.value("steam_id", std::string()) == std::to_string(steam_id) &&
+               record.value("floor", 0u) == floor_number && !record.value("consumed", false);
     }
 
     bool ReadReportedLayout(uint64_t steam_id, uint32_t floor_number, std::string& layout_digest)
@@ -458,6 +517,11 @@ grpc::Status TowerClimbServiceImpl::CompleteFloor(
         try
         {
             const auto record = nlohmann::json::parse(cached);
+            // 幂等记录必须与本次层号一致，防止拿 1 层凭据重放到 2 层
+            if (record.value("floor", 0u) != floor_number)
+            {
+                throw std::runtime_error("idem floor mismatch");
+            }
             response->set_error_code(ErrorCode::SUCCESS);
             response->set_new_floor(record.value("new_floor", 0u));
             response->set_exp_gained(record.value("exp", 0u));
@@ -469,6 +533,16 @@ grpc::Status TowerClimbServiceImpl::CompleteFloor(
         {
             // 坏数据按未命中继续处理
         }
+    }
+
+    // 幂等命中优先：已结算过的同一 settlement_id 直接回放，消耗状态不影响重放。
+    // 校验凭据存在/归属/未消费放在布局与进度检查之前，避免被 4008/4007 掩盖。
+    if (!CheckSettlementUsable(steam_id, floor_number, settlement_id))
+    {
+        LOG_WARN("CompleteFloor 结算凭据不可用: steam_id={} floor={} settlement_id={}", steam_id,
+                 floor_number, settlement_id);
+        response->set_error_code(ErrorCode::SETTLEMENT_INVALID);
+        return grpc::Status::OK;
     }
 
     auto progress = TowerProgressManager::Instance().GetProgress(steam_id);
@@ -500,11 +574,12 @@ grpc::Status TowerClimbServiceImpl::CompleteFloor(
         }
     }
 
-    const FloorReward reward =
-        GrantFloorReward(steam_id, floor_number, settlement_id, request->is_retry());
-    if (!reward.ok)
+    // 只接受 SubmitCombatResult 产出且未消费的结算单；无效/过期/已消费一律 4010
+    const SettlementGrant grant =
+        ConsumeSettlement(steam_id, floor_number, settlement_id);
+    if (!grant.ok)
     {
-        response->set_error_code(ErrorCode::RPC_ERROR);
+        response->set_error_code(grant.rpc_failed ? ErrorCode::RPC_ERROR : ErrorCode::SETTLEMENT_INVALID);
         return grpc::Status::OK;
     }
 
@@ -536,20 +611,19 @@ grpc::Status TowerClimbServiceImpl::CompleteFloor(
         RedisPool::Instance().Del(ParamsKey(steam_id, floor_number));
     }
 
-    const uint32_t exp_gained =
-        request->is_retry() ? 0
-                            : ConfigManager::Instance().GetUint32("tower", "exp_per_floor", 100) * floor_number;
+    const uint32_t exp_gained = grant.exp;
 
     nlohmann::json record;
+    record["floor"] = floor_number;
     record["new_floor"] = progress->current_floor;
     record["exp"] = exp_gained;
-    record["items"] = reward.item_count;
+    record["items"] = grant.item_count;
     IdempotencyStore::Save(idem_key, record.dump(), SettlementTtlSeconds());
 
     response->set_error_code(ErrorCode::SUCCESS);
     response->set_new_floor(progress->current_floor);
     response->set_exp_gained(exp_gained);
-    response->set_items_gained_count(reward.item_count);
+    response->set_items_gained_count(grant.item_count);
 
     return grpc::Status::OK;
 }

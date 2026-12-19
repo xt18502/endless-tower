@@ -1,10 +1,12 @@
 add_endless_service(TowerClimbService
     SOURCES
         src/main.cpp
+        src/CombatServiceImpl.cpp
         src/TowerClimbServiceImpl.cpp
         src/TowerGenerator.cpp
         src/TowerProgressManager.cpp
     HEADERS
+        include/CombatServiceImpl.h
         include/TowerClimbServiceImpl.h
         include/TowerGenerator.h
         include/TowerProgressManager.h
