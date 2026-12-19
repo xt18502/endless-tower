@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package TradingService;
 
+// 自由交易：上架走道具托管（ItemService.LockInstance），购买在单事务内完成
+// 扣款/转移/扣税，下架把托管道具退回原主。
 service TradingService {
     rpc CreateListing (CreateListingRequest) returns (CreateListingResponse);
     rpc CancelListing (CancelListingRequest) returns (CancelListingResponse);
@@ -13,10 +15,12 @@ message CreateListingRequest {
     uint64 seller_steam_id = 1;
     uint32 item_id = 2;
     uint32 price = 3;
+    string instance_id = 4;        // 上架的实例 ID（托管锁定对象）
+    string trade_id = 5;           // 幂等键：同一卖家同一 trade_id 只创建一个挂单
 }
 
 message CreateListingResponse {
-    int32 error_code = 1;
+    int32 error_code = 1;          // 0 成功；4118 超出上架限额/冷却；4120 不可交易
     uint64 listing_id = 2;
 }
 
@@ -26,7 +30,8 @@ message CancelListingRequest {
 }
 
 message CancelListingResponse {
-    int32 error_code = 1;
+    int32 error_code = 1;          // 0 成功；4119 挂单不存在或状态非法
+    uint32 escrow_state = 2;       // 2 已退回
 }
 
 message GetListingsRequest {
@@ -42,16 +47,22 @@ message ListingInfo {
     uint64 seller_steam_id = 2;
     uint32 item_id = 3;
     uint32 price = 4;
-    uint32 status = 5;
+    uint32 status = 5;             // 0 在售；1 已售；2 已下架
+    string instance_id = 6;
+    uint64 create_time = 7;
 }
 
 message PurchaseItemRequest {
     uint64 listing_id = 1;
     uint64 buyer_steam_id = 2;
-    uint32 price = 3;
+    uint32 price = 3;              // 客户端期望价；非 0 时必须与挂单价一致
+    string settlement_id = 4;      // 幂等键：同一买家同一结算单号只成交一次
 }
 
 message PurchaseItemResponse {
-    int32 error_code = 1;
+    int32 error_code = 1;          // 0 成功；4105 余额不足；4119 挂单不可购买
     uint32 tax_amount = 2;
+    uint32 tax_rate = 3;           // 百分比：5/8/10
+    uint64 seller_income = 4;      // 卖家实收（扣除税费）
+    string trade_id = 5;           // 交易流水号（settlement_id 或服务端生成）
 }

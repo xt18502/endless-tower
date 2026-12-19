@@ -1,8 +1,9 @@
 #include "TradingManager.h"
 #include "../../../Common/include/Logger.h"
+#include "../../../Common/include/ConfigManager.h"
 #include "../../../Common/include/TimeUtil.h"
-#include "../../../Common/include/DatabasePool.h"
-#include <sstream>
+
+#include <nlohmann/json.hpp>
 
 TradingManager& TradingManager::Instance()
 {
@@ -12,150 +13,112 @@ TradingManager& TradingManager::Instance()
 
 bool TradingManager::Initialize()
 {
-    LOG_INFO("TradingManager initialized");
+    auto& config = ConfigManager::Instance();
+
+    min_price_ = config.GetUint32("trading", "min_price", 100);
+    max_price_ = config.GetUint32("trading", "max_price", 1000000);
+    daily_listing_limit_ = config.GetUint32("trading", "daily_listing_limit", 10);
+    cooldown_seconds_ = config.GetUint32("trading", "cooldown_seconds", 300);
+    max_active_listings_ = config.GetUint32("trading", "max_active_listings", 5);
+    listing_ttl_seconds_ = config.GetUint32("trading", "listing_ttl_seconds", 86400);
+
+    tradeable_items_.clear();
+    item_rarity_.clear();
+    tax_rates_.clear();
+
+    const Json tradeable = config.GetJson("trading", "tradeable_item_ids");
+    if (tradeable.is_array())
+    {
+        for (const auto& item : tradeable)
+        {
+            if (item.is_number_unsigned() || item.is_number_integer())
+            {
+                tradeable_items_.push_back(item.get<uint32_t>());
+            }
+        }
+    }
+    if (tradeable_items_.empty())
+    {
+        LOG_WARN("trading.tradeable_item_ids 未配置，所有道具默认不可交易");
+    }
+
+    const Json rarity = config.GetJson("trading", "item_rarity");
+    if (rarity.is_object())
+    {
+        for (auto it = rarity.begin(); it != rarity.end(); ++it)
+        {
+            if (!it.value().is_string()) continue;
+            try
+            {
+                item_rarity_[static_cast<uint32_t>(std::stoul(it.key()))] = it.value().get<std::string>();
+            }
+            catch (const std::exception&)
+            {
+                LOG_WARN("trading.item_rarity 非法条目: {}", it.key());
+            }
+        }
+    }
+
+    const Json rates = config.GetJson("trading", "tax_rates");
+    if (rates.is_object())
+    {
+        for (auto it = rates.begin(); it != rates.end(); ++it)
+        {
+            if (it.value().is_number_unsigned() || it.value().is_number_integer())
+            {
+                tax_rates_[it.key()] = it.value().get<uint32_t>();
+            }
+        }
+    }
+    if (tax_rates_.empty())
+    {
+        tax_rates_ = {{"common", 5}, {"rare", 8}, {"epic", 10}};
+    }
+
+    LOG_INFO("TradingManager initialized: tradeable={} tax_rates={} daily={} active={} cooldown={}s",
+             tradeable_items_.size(), tax_rates_.size(), daily_listing_limit_, max_active_listings_,
+             cooldown_seconds_);
     return true;
 }
 
 void TradingManager::Shutdown()
 {
-    listings_.clear();
+    tradeable_items_.clear();
+    item_rarity_.clear();
+    tax_rates_.clear();
     LOG_INFO("TradingManager shutdown");
 }
 
-uint64_t TradingManager::CreateListing(uint64_t seller_id, uint32_t item_id, uint32_t price)
+bool TradingManager::IsItemTradeable(uint32_t item_id) const
 {
-    if (price < min_trade_price_ || price > max_trade_price_)
+    for (uint32_t id : tradeable_items_)
     {
-        return 0;
+        if (id == item_id) return true;
     }
-
-    auto listing = std::make_shared<TradeListing>();
-    listing->listing_id = next_listing_id_++;
-    listing->seller_id = seller_id;
-    listing->item_id = item_id;
-    listing->price = price;
-    listing->create_time = GetCurrentTimestamp();
-    listing->expire_time = listing->create_time + (24ULL * 60 * 60);
-    listing->status = TradeStatus::Active;
-
-    listings_[listing->listing_id] = listing;
-
-    auto db = DatabasePool::Instance().GetConnection();
-    if (db)
-    {
-        std::ostringstream sql;
-        sql << "INSERT INTO trade_listings (listing_id, seller_id, item_id, price, create_time, expire_time, status) VALUES ("
-            << listing->listing_id << ", " << seller_id << ", " << item_id << ", " << price << ", "
-            << listing->create_time << ", " << listing->expire_time << ", 0)";
-
-        db->Execute(sql.str());
-        DatabasePool::Instance().ReturnConnection(std::move(db));
-    }
-
-    return listing->listing_id;
+    return false;
 }
 
-bool TradingManager::CancelListing(uint64_t listing_id, uint64_t seller_id)
+std::string TradingManager::RarityOf(uint32_t item_id) const
 {
-    auto it = listings_.find(listing_id);
-    if (it == listings_.end())
-        return false;
-
-    if (it->second->seller_id != seller_id)
-        return false;
-
-    if (it->second->status != TradeStatus::Active)
-        return false;
-
-    it->second->status = TradeStatus::Cancelled;
-
-    auto db = DatabasePool::Instance().GetConnection();
-    if (db)
-    {
-        std::ostringstream sql;
-        sql << "UPDATE trade_listings SET status = 2 WHERE listing_id = " << listing_id;
-        db->Execute(sql.str());
-        DatabasePool::Instance().ReturnConnection(std::move(db));
-    }
-
-    return true;
+    const auto it = item_rarity_.find(item_id);
+    return it != item_rarity_.end() ? it->second : std::string("common");
 }
 
-bool TradingManager::PurchaseItem(uint64_t listing_id, uint64_t buyer_id)
+uint32_t TradingManager::TaxRateFor(uint32_t item_id) const
 {
-    auto it = listings_.find(listing_id);
-    if (it == listings_.end())
-        return false;
-
-    if (it->second->status != TradeStatus::Active)
-        return false;
-
-    if (it->second->expire_time < GetCurrentTimestamp())
-    {
-        it->second->status = TradeStatus::Expired;
-        return false;
-    }
-
-    if (it->second->seller_id == buyer_id)
-        return false;
-
-    it->second->status = TradeStatus::Completed;
-
-    auto db = DatabasePool::Instance().GetConnection();
-    if (db)
-    {
-        std::ostringstream sql;
-        sql << "UPDATE trade_listings SET status = 1 WHERE listing_id = " << listing_id;
-        db->Execute(sql.str());
-
-        sql.str("");
-        sql << "INSERT INTO trade_history (listing_id, seller_id, buyer_id, item_id, price, trade_time, tax) VALUES ("
-            << listing_id << ", " << it->second->seller_id << ", " << buyer_id << ", " << it->second->item_id
-            << ", " << it->second->price << ", " << GetCurrentTimestamp() << ", " << CalculateTax(it->second->price);
-        db->Execute(sql.str());
-
-        DatabasePool::Instance().ReturnConnection(std::move(db));
-    }
-
-    return true;
+    const auto it = tax_rates_.find(RarityOf(item_id));
+    return it != tax_rates_.end() ? it->second : default_tax_rate_;
 }
 
-std::vector<std::shared_ptr<TradeListing>> TradingManager::GetActiveListings()
+uint32_t TradingManager::CalculateTax(uint32_t item_id, uint32_t price) const
 {
-    std::vector<std::shared_ptr<TradeListing>> result;
-
-    for (const auto& pair : listings_)
-    {
-        if (pair.second->status == TradeStatus::Active && pair.second->expire_time > GetCurrentTimestamp())
-        {
-            result.push_back(pair.second);
-        }
-    }
-
-    return result;
+    // 税费向下取整，避免出现小数铜币
+    return static_cast<uint32_t>((static_cast<uint64_t>(price) * TaxRateFor(item_id)) / 100);
 }
 
-std::vector<std::shared_ptr<TradeListing>> TradingManager::GetPlayerListings(uint64_t steam_id)
+uint64_t TradingManager::NextListingId()
 {
-    std::vector<std::shared_ptr<TradeListing>> result;
-
-    for (const auto& pair : listings_)
-    {
-        if (pair.second->seller_id == steam_id)
-        {
-            result.push_back(pair.second);
-        }
-    }
-
-    return result;
-}
-
-bool TradingManager::IsItemTradeable(uint32_t item_id)
-{
-    return item_id >= 1000 && item_id < 2000;
-}
-
-uint32_t TradingManager::CalculateTax(uint32_t price)
-{
-    return (price * tax_rate_) / 100;
+    // 毫秒时间戳左移 20 位 + 进程序列，保证单进程单调且跨重启不冲突
+    const uint64_t stamp = TimeUtil::NowMillis() << 20;
+    return stamp | (sequence_.fetch_add(1) & 0xFFFFF);
 }

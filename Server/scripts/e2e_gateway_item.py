@@ -536,6 +536,57 @@ def parse_season_tasks(data):
     return {"error_code": first_uint(fields, 1), "tasks": tasks}
 
 
+def build_create_listing_request(seller_id, item_id, price, instance_id, trade_id):
+    return (pb_uint(1, seller_id) + pb_uint(2, item_id) + pb_uint(3, price)
+            + pb_str(4, instance_id) + pb_str(5, trade_id))
+
+
+def parse_create_listing(data):
+    fields = pb_parse(data)
+    return {"error_code": first_uint(fields, 1), "listing_id": first_uint(fields, 2)}
+
+
+def build_cancel_listing_request(listing_id, seller_id):
+    return pb_uint(1, listing_id) + pb_uint(2, seller_id)
+
+
+def parse_cancel_listing(data):
+    fields = pb_parse(data)
+    return {"error_code": first_uint(fields, 1), "escrow_state": first_uint(fields, 2)}
+
+
+def build_purchase_request(listing_id, buyer_id, price, settlement_id):
+    return (pb_uint(1, listing_id) + pb_uint(2, buyer_id) + pb_uint(3, price)
+            + pb_str(4, settlement_id))
+
+
+def parse_purchase(data):
+    fields = pb_parse(data)
+    return {
+        "error_code": first_uint(fields, 1),
+        "tax_amount": first_uint(fields, 2),
+        "tax_rate": first_uint(fields, 3),
+        "seller_income": first_uint(fields, 4),
+        "trade_id": first_text(fields, 5),
+    }
+
+
+def parse_listings(data):
+    fields = pb_parse(data)
+    listings = []
+    for entry in fields.get(2, []):
+        info = pb_parse(entry)
+        listings.append({
+            "listing_id": first_uint(info, 1),
+            "seller_id": first_uint(info, 2),
+            "item_id": first_uint(info, 3),
+            "price": first_uint(info, 4),
+            "status": first_uint(info, 5),
+            "instance_id": first_text(info, 6),
+        })
+    return {"error_code": first_uint(fields, 1), "listings": listings}
+
+
 def build_season_request(steam_id, season_id):
     return pb_uint(1, steam_id) + pb_uint(2, season_id)
 
@@ -904,7 +955,7 @@ def main():
         seed_season_fixtures(args.steam_id, other_steam_id, bystander_steam_id)
 
         for name in ("ItemService", "CharacterGrowthService", "SkillSystemService", "TowerClimbService",
-                     "SkillResonanceService", "Gateway", "SeasonService"):
+                     "SkillResonanceService", "TradingService", "Gateway", "SeasonService"):
             binary = os.path.join(args.bin_dir, name)
             if not os.access(binary, os.X_OK):
                 print("FAIL: 找不到可执行文件 {}".format(binary))
@@ -913,7 +964,7 @@ def main():
             processes.append((process, log_file, log_path))
             print("启动 {} (pid {})，日志 {}".format(name, process.pid, log_path))
 
-        for port_number in (8000, 8001, 8002, 8003, 8004, 8005, 8009):
+        for port_number in (8000, 8001, 8002, 8003, 8004, 8005, 8006, 8009):
             if not wait_port("127.0.0.1", port_number, 20):
                 print("FAIL: 服务未在 20s 内监听 {}，请检查日志".format(port_number))
                 for entry in processes:
@@ -1855,6 +1906,155 @@ def main():
 
             points_client.close()
             task_client.close()
+
+            print("== 21. 自由交易：上架托管→购买扣税→重复购买→下架退回→限额 ==")
+            seller_id = args.steam_id + 10
+            buyer_id = args.steam_id + 11
+
+            for pid in (seller_id, buyer_id):
+                redis_delete("trade:*{}*".format(pid))
+            mysql_exec("DELETE FROM trade_tax_detail WHERE seller_id IN ({0},{1}) OR buyer_id IN ({0},{1})".format(
+                seller_id, buyer_id))
+            mysql_exec("DELETE FROM trade_history WHERE seller_id IN ({0},{1}) OR buyer_id IN ({0},{1})".format(
+                seller_id, buyer_id))
+            mysql_exec("DELETE FROM trade_escrow WHERE seller_id IN ({},{})".format(seller_id, buyer_id))
+            mysql_exec("DELETE FROM trade_listings WHERE seller_id IN ({},{})".format(seller_id, buyer_id))
+            mysql_exec("DELETE FROM player_currency WHERE steam_id IN ({},{})".format(seller_id, buyer_id))
+            mysql_exec("DELETE FROM player_inventory WHERE steam_id IN ({},{})".format(seller_id, buyer_id))
+            mysql_exec("DELETE FROM item_instance WHERE steam_id IN ({},{})".format(seller_id, buyer_id))
+
+            seller_client = WebSocketClient(host, port)
+            json.loads(seller_client.recv_text())
+            seller_client.send_text(json.dumps({"type": "auth", "ticket": "mock:{}".format(seller_id)}))
+            checker.check(json.loads(seller_client.recv_text()).get("type") == "auth_ok",
+                          "卖家 {} 登录成功".format(seller_id))
+
+            buyer_client = WebSocketClient(host, port)
+            json.loads(buyer_client.recv_text())
+            buyer_client.send_text(json.dumps({"type": "auth", "ticket": "mock:{}".format(buyer_id)}))
+            checker.check(json.loads(buyer_client.recv_text()).get("type") == "auth_ok",
+                          "买家 {} 登录成功".format(buyer_id))
+
+            grant_seller = parse_error_code(
+                call(seller_client, "ItemService", "GrantItems",
+                     build_grant_request(seller_id, "e2e-trade-grant-{}".format(run_tag), "e2e",
+                                         "trade-seed", [(9001, 1, 0, 0)] * 5, []))["payload"])
+            checker.check(grant_seller == 0, "卖家获得 5 件可交易道具", grant_seller)
+            grant_buyer = parse_error_code(
+                call(buyer_client, "ItemService", "GrantItems",
+                     build_grant_request(buyer_id, "e2e-trade-gold-{}".format(run_tag), "e2e",
+                                         "trade-seed", [], [("gold", 2000)]))["payload"])
+            checker.check(grant_buyer == 0, "买家获得 2000 金币", grant_buyer)
+
+            instances = mysql_exec(
+                "SELECT instance_id FROM item_instance WHERE steam_id={} AND item_id=9001"
+                " ORDER BY instance_id".format(seller_id)).splitlines()
+            checker.check(len(instances) == 5, "卖家持有 5 个道具实例", instances)
+
+            def create_listing(instance_id, item_id, price, trade_id):
+                raw = call(seller_client, "TradingService", "CreateListing",
+                           build_create_listing_request(seller_id, item_id, price, instance_id,
+                                                        trade_id))
+                if "payload" not in raw:
+                    raise SystemExit("CreateListing 网关返回错误: {}".format(json.dumps(raw)))
+                return parse_create_listing(raw["payload"])
+
+            bad_item = create_listing(instances[0], 9999, 1000, "e2e-bad-{}".format(run_tag))
+            checker.check(bad_item["error_code"] == 4120, "非白名单道具上架被拒(4120)", bad_item)
+
+            listing_a = create_listing(instances[0], 9001, 1000, "e2e-list-a-{}".format(run_tag))
+            checker.check(listing_a["error_code"] == 0 and listing_a["listing_id"] != 0,
+                          "上架成功", listing_a)
+            checker.check(int(mysql_scalar(
+                "SELECT status FROM item_instance WHERE instance_id='{}'".format(instances[0]))) == 1,
+                "上架后道具进入托管锁定")
+            checker.check(int(mysql_scalar(
+                "SELECT COUNT(*) FROM trade_escrow WHERE listing_id={} AND escrow_state=0".format(
+                    listing_a["listing_id"]))) == 1, "托管记录已写入")
+
+            cooldown = create_listing(instances[1], 9001, 1000, "e2e-list-b-{}".format(run_tag))
+            checker.check(cooldown["error_code"] == 4118, "5 分钟冷却内再次上架被拒(4118)", cooldown)
+
+            listings = []
+            for index in range(1, 5):
+                redis_cli("DEL", "trade:cooldown:{}".format(seller_id))
+                created = create_listing(instances[index], 9001, 1000,
+                                         "e2e-list-{}-{}".format(index, run_tag))
+                checker.check(created["error_code"] == 0,
+                              "上架第 {} 件道具".format(index + 1), created)
+                listings.append(created["listing_id"])
+
+            redis_cli("DEL", "trade:cooldown:{}".format(seller_id))
+            overflow = create_listing(instances[0], 9001, 1000, "e2e-list-over-{}".format(run_tag))
+            checker.check(overflow["error_code"] == 4118, "同时挂单超过 5 件被拒(4118)", overflow)
+
+            seller_gold_before = int(mysql_scalar(
+                "SELECT COALESCE((SELECT gold FROM player_currency WHERE steam_id={}),0)".format(seller_id)))
+            buy = parse_purchase(
+                call(buyer_client, "TradingService", "PurchaseItem",
+                     build_purchase_request(listing_a["listing_id"], buyer_id, 1000,
+                                            "e2e-settle-{}".format(run_tag)))["payload"])
+            checker.check(buy["error_code"] == 0 and buy["tax_rate"] == 10 and buy["tax_amount"] == 100,
+                          "购买成功，史诗道具税率 10%", buy)
+            checker.check(buy["seller_income"] == 900, "卖家实收 900", buy)
+
+            buyer_gold = int(mysql_scalar(
+                "SELECT gold FROM player_currency WHERE steam_id={}".format(buyer_id)))
+            seller_gold = int(mysql_scalar(
+                "SELECT gold FROM player_currency WHERE steam_id={}".format(seller_id)))
+            checker.check(buyer_gold == 1000, "买家扣款 1000", buyer_gold)
+            checker.check(seller_gold - seller_gold_before == 900, "卖家到账 900", seller_gold)
+            checker.check(mysql_scalar(
+                "SELECT CONCAT(steam_id,'|',status) FROM item_instance WHERE instance_id='{}'".format(
+                    instances[0])) == "{}|0".format(buyer_id), "道具归属转移到买家且解除锁定")
+            checker.check(int(mysql_scalar(
+                "SELECT escrow_state FROM trade_escrow WHERE listing_id={}".format(
+                    listing_a["listing_id"]))) == 1, "托管状态置为已成交")
+            checker.check(int(mysql_scalar(
+                "SELECT COUNT(*) FROM trade_history WHERE listing_id={}".format(
+                    listing_a["listing_id"]))) == 1, "成交流水写入一次")
+            checker.check(mysql_scalar(
+                "SELECT CONCAT(tax_rate,'|',tax_amount,'|',net_amount,'|',currency_type)"
+                " FROM trade_tax_detail WHERE listing_id={}".format(listing_a["listing_id"]))
+                == "10|100|900|gold", "税费明细正确（10%/100/900）")
+
+            replay = parse_purchase(
+                call(buyer_client, "TradingService", "PurchaseItem",
+                     build_purchase_request(listing_a["listing_id"], buyer_id, 1000,
+                                            "e2e-settle-{}".format(run_tag)))["payload"])
+            checker.check(replay["error_code"] == 0 and replay["tax_amount"] == 100,
+                          "重复购买返回同一结果", replay)
+            checker.check(int(mysql_scalar(
+                "SELECT COUNT(*) FROM trade_history WHERE listing_id={}".format(
+                    listing_a["listing_id"]))) == 1, "重复购买只成交一次")
+            checker.check(int(mysql_scalar(
+                "SELECT gold FROM player_currency WHERE steam_id={}".format(buyer_id))) == 1000,
+                "重复购买未再次扣款")
+
+            cancel = parse_cancel_listing(
+                call(seller_client, "TradingService", "CancelListing",
+                     build_cancel_listing_request(listings[0], seller_id))["payload"])
+            checker.check(cancel["error_code"] == 0 and cancel["escrow_state"] == 2,
+                          "下架成功并退回托管", cancel)
+            checker.check(int(mysql_scalar(
+                "SELECT status FROM item_instance WHERE instance_id='{}'".format(instances[1]))) == 0,
+                "下架后退回原主且解除锁定")
+            cancel_again = parse_cancel_listing(
+                call(seller_client, "TradingService", "CancelListing",
+                     build_cancel_listing_request(listings[0], seller_id))["payload"])
+            checker.check(cancel_again["error_code"] == 0 and cancel_again["escrow_state"] == 2,
+                          "重复下架幂等", cancel_again)
+
+            raw_remaining = call(seller_client, "TradingService", "GetListings", pb_uint(1, 0))
+            if "payload" not in raw_remaining:
+                raise SystemExit("GetListings 网关返回错误: {}".format(json.dumps(raw_remaining)))
+            remaining = parse_listings(raw_remaining["payload"])
+            active = [entry for entry in remaining["listings"] if entry["seller_id"] == seller_id]
+            checker.check(remaining["error_code"] == 0 and len(active) == 3,
+                          "购买/下架后在售挂单剩 3 件", active)
+
+            seller_client.close()
+            buyer_client.close()
 
         client.close()
     finally:

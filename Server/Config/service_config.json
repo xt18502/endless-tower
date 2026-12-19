@@ -205,6 +205,26 @@
       "ItemService": "127.0.0.1:8009"
     }
   },
+  "trading": {
+    "min_price": 100,
+    "max_price": 1000000,
+    "daily_listing_limit": 10,
+    "cooldown_seconds": 300,
+    "max_active_listings": 5,
+    "listing_ttl_seconds": 86400,
+    "tradeable_item_ids": [3001, 9001, 9002, 9003],
+    "item_rarity": {
+      "3001": "common",
+      "9001": "epic",
+      "9002": "rare",
+      "9003": "common"
+    },
+    "tax_rates": {
+      "common": 5,
+      "rare": 8,
+      "epic": 10
+    }
+  },
   "item": {
     "db_pool_size": 8,
     "idempotency_ttl_seconds": 604800,
