@@ -1,6 +1,7 @@
 #include "Managers/UIManager.h"
 #include "Blueprint/UserWidget.h"
 #include "Engine/GameEngine.h"
+#include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 
 bool UUIManager::Initialize()

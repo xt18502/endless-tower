@@ -1,4 +1,5 @@
 #include "Managers/NetworkManager.h"
+#include "Misc/DateTime.h"
 
 bool UNetworkManager::Initialize()
 {

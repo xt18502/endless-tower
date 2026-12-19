@@ -1,5 +1,9 @@
 #include "Managers/AudioManager.h"
+
+// FMOD 插件在 T1 基线中关闭；插件恢复后头文件可用时自动启用
+#if __has_include("fmod_studio.hpp")
 #include "fmod_studio.hpp"
+#endif
 
 bool UAudioManager::Initialize()
 {

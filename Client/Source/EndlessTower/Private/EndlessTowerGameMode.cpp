@@ -2,6 +2,7 @@
 #include "EndlessTowerGameInstance.h"
 #include "Managers/SteamManager.h"
 #include "Managers/NetworkManager.h"
+#include "Managers/TowerManager.h"
 #include "Managers/UIManager.h"
 
 AEndlessTowerGameMode::AEndlessTowerGameMode()

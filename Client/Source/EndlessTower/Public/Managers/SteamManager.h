@@ -2,11 +2,12 @@
 
 #include "CoreMinimal.h"
 #include "UObject/NoExportTypes.h"
-#include "SteamManager.generated.h"
 
 #ifdef STEAMWORKS_SDK
 #include "steam/steam_api.h"
 #endif
+
+#include "SteamManager.generated.h"
 
 UCLASS()
 class ENDLESSTOWER_API USteamManager : public UObject
