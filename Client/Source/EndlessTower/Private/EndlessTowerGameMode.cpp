@@ -1,13 +1,14 @@
 #include "EndlessTowerGameMode.h"
-#include "Character/DummyTarget.h"
 #include "Character/EndlessTowerCharacter.h"
 #include "EndlessTowerGameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Managers/SteamManager.h"
 #include "Managers/NetworkManager.h"
 #include "Managers/TowerManager.h"
 #include "Managers/UIManager.h"
 #include "TimerManager.h"
+#include "Tower/TowerFloorActor.h"
 
 AEndlessTowerGameMode::AEndlessTowerGameMode()
 {
@@ -39,59 +40,164 @@ void AEndlessTowerGameMode::BeginPlay()
 
     UE_LOG(LogTemp, Log, TEXT("EndlessTowerGameMode BeginPlay"));
 
-    // 可玩原型：在玩家前方放一个训练假人
-    SpawnTrainingDummy();
+    // 塔层原点取 PlayerStart：每层都在同一位置铺开，便于连续爬层
+    if (APlayerController* PlayerController = GetWorld()->GetFirstPlayerController())
+    {
+        if (AActor* PlayerStart = FindPlayerStart(PlayerController))
+        {
+            FloorOrigin = PlayerStart->GetActorLocation();
+        }
+    }
+
+    BuildFloor(1);
 }
 
-void AEndlessTowerGameMode::SpawnTrainingDummy()
+void AEndlessTowerGameMode::BuildFloor(int32 FloorNumber)
 {
     UWorld* World = GetWorld();
-    if (World == nullptr || TrainingDummy != nullptr)
+    if (World == nullptr)
     {
         return;
     }
 
-    APawn* PlayerPawn = nullptr;
-    if (APlayerController* PlayerController = World->GetFirstPlayerController())
+    if (CurrentFloorActor)
     {
-        PlayerPawn = PlayerController->GetPawn();
+        CurrentFloorActor->Destroy();
+        CurrentFloorActor = nullptr;
     }
 
-    if (PlayerPawn == nullptr)
-    {
-        // GameMode::BeginPlay 可能早于 Pawn 生成：下一帧重试；最多 120 帧，避免无 PlayerStart 时空转
-        if (++DummySpawnRetries <= 120)
-        {
-            World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateUObject(this, &AEndlessTowerGameMode::SpawnTrainingDummy));
-        }
-        else
-        {
-            UE_LOG(LogTemp, Warning, TEXT("[GameMode] 未找到玩家 Pawn，跳过假人生成"));
-        }
-        return;
-    }
-
-    const FVector PlayerLocation = PlayerPawn->GetActorLocation();
-    const FVector Forward = PlayerPawn->GetActorForwardVector();
-    const FVector SpawnLocation(PlayerLocation + Forward * 450.0f + FVector(0.0f, 0.0f, 90.0f));
+    CurrentFloor = FloorNumber;
 
     FActorSpawnParameters SpawnParams;
-    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
-
-    TrainingDummy = World->SpawnActor<ADummyTarget>(
-        ADummyTarget::StaticClass(),
-        SpawnLocation,
-        FRotator(0.0f, 180.0f, 0.0f),
+    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    CurrentFloorActor = World->SpawnActor<ATowerFloorActor>(
+        ATowerFloorActor::StaticClass(),
+        FloorOrigin,
+        FRotator::ZeroRotator,
         SpawnParams);
 
-    UE_LOG(LogTemp, Log, TEXT("[GameMode] 训练假人生成: %s"), TrainingDummy ? TEXT("成功") : TEXT("失败"));
+    if (CurrentFloorActor == nullptr)
+    {
+        UE_LOG(LogTemp, Error, TEXT("[GameMode] 第 %d 层生成失败"), FloorNumber);
+        return;
+    }
+
+    CurrentFloorActor->BuildFloor(CurrentFloor, TowerSeed);
+
+    // Pawn 可能还没生成：标记后由 Tick 完成落地
+    bPlayerPlacedForFloor = false;
+
+    UpdateFloorHUD();
+
+    UE_LOG(LogTemp, Log, TEXT("[GameMode] 进入第 %d 层（seed=%d，原点 %s）"), CurrentFloor, TowerSeed, *FloorOrigin.ToCompactString());
+}
+
+void AEndlessTowerGameMode::AdvanceFloor()
+{
+    if (bAdvancingFloor)
+    {
+        return;
+    }
+    bAdvancingFloor = true;
+
+    const int32 ClearedFloor = CurrentFloor;
+
+    // 奖励先占位：金币 / 经验
+    Gold += 50;
+    Experience += 20;
+
+    if (UEndlessTowerGameInstance* GameInstance = Cast<UEndlessTowerGameInstance>(GetGameInstance()))
+    {
+        if (UUIManager* UIManager = GameInstance->GetUIManager())
+        {
+            UIManager->ShowSuccess(
+                FString::Printf(TEXT("第 %d 层通关：+50 金币 +20 经验（累计 %d 金币 / %d 经验）"), ClearedFloor, Gold, Experience),
+                2.5f);
+        }
+    }
+
+    // 下一帧再拆旧层/铺新层，避免在传送门自己的 Overlap 回调里把它销毁
+    if (UWorld* World = GetWorld())
+    {
+        World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateUObject(this, &AEndlessTowerGameMode::AdvanceFloorInternal));
+    }
+    else
+    {
+        bAdvancingFloor = false;
+    }
+}
+
+void AEndlessTowerGameMode::AdvanceFloorInternal()
+{
+    const int32 NextFloor = FMath::Max(1, CurrentFloor) + 1;
+    BuildFloor(NextFloor);
+
+    if (UEndlessTowerGameInstance* GameInstance = Cast<UEndlessTowerGameInstance>(GetGameInstance()))
+    {
+        if (UUIManager* UIManager = GameInstance->GetUIManager())
+        {
+            UIManager->ShowToast(FText::FromString(FString::Printf(TEXT("进入第 %d 层"), CurrentFloor)), 2.0f);
+        }
+    }
+
+    bAdvancingFloor = false;
+}
+
+void AEndlessTowerGameMode::UpdateFloorHUD()
+{
+    UEndlessTowerGameInstance* GameInstance = Cast<UEndlessTowerGameInstance>(GetGameInstance());
+    UUIManager* UIManager = GameInstance ? GameInstance->GetUIManager() : nullptr;
+    if (UIManager == nullptr)
+    {
+        return;
+    }
+
+    float PlayerHealth = 100.0f;
+    if (UWorld* World = GetWorld())
+    {
+        if (APlayerController* PlayerController = World->GetFirstPlayerController())
+        {
+            if (AEndlessTowerCharacter* Character = Cast<AEndlessTowerCharacter>(PlayerController->GetPawn()))
+            {
+                PlayerHealth = Character->GetHealth();
+            }
+        }
+    }
+
+    UIManager->UpdateHUD(CurrentFloor, FMath::RoundToInt(PlayerHealth), 100, Gold);
 }
 
 void AEndlessTowerGameMode::Tick(float DeltaTime)
 {
     Super::Tick(DeltaTime);
 
-    // Game tick logic
+    if (CurrentFloorActor == nullptr)
+    {
+        return;
+    }
+
+    UWorld* World = GetWorld();
+    APlayerController* PlayerController = World ? World->GetFirstPlayerController() : nullptr;
+    APawn* Pawn = PlayerController ? PlayerController->GetPawn() : nullptr;
+    if (Pawn == nullptr)
+    {
+        return;
+    }
+
+    // Pawn 可能晚于 GameMode::BeginPlay 生成：出现后放到本层起点
+    if (!bPlayerPlacedForFloor)
+    {
+        Pawn->SetActorLocation(CurrentFloorActor->GetStartLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+        bPlayerPlacedForFloor = true;
+        return;
+    }
+
+    // 掉出楼层时拉回本层起点，避免无限坠落
+    if (Pawn->GetActorLocation().Z < FloorOrigin.Z - 1200.0f)
+    {
+        Pawn->SetActorLocation(CurrentFloorActor->GetStartLocation(), false, nullptr, ETeleportType::TeleportPhysics);
+        UE_LOG(LogTemp, Warning, TEXT("[GameMode] 玩家掉出楼层，已拉回本层起点"));
+    }
 }
 
 void AEndlessTowerGameMode::StartGame()

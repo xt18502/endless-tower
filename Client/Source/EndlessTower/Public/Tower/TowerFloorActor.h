@@ -1,0 +1,66 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Math/RandomStream.h"
+#include "TowerFloorActor.generated.h"
+
+class ADummyTarget;
+class APortalActor;
+class UStaticMeshComponent;
+class UStaticMesh;
+
+/**
+ * 一层塔的可玩布局：按 (TowerSeed, FloorNumber) 确定性生成房间 + 走廊（引擎方块），
+ * 在房间里放 3–5 个假人，全部击败后在末房间生成传送门。
+ *
+ * 布局用 FRandomStream(Seed + FloorNumber * 7919)，同一 seed 与层号结果完全一致。
+ */
+UCLASS()
+class ENDLESSTOWER_API ATowerFloorActor : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ATowerFloorActor();
+
+    void BuildFloor(int32 InFloorNumber, int32 InSeed);
+
+    /** 本层玩家出生点（世界坐标） */
+    FVector GetStartLocation() const { return StartLocation; }
+
+    void NotifyDummyDefeated(ADummyTarget* Dummy);
+
+    int32 GetFloorNumber() const { return FloorNumber; }
+    int32 GetAliveDummyCount() const { return AliveDummies; }
+
+protected:
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+    UStaticMeshComponent* AddBox(const FVector& RelativeCenter, const FVector& Size, const TCHAR* BaseName);
+    void AddRoomWalls(const FVector& Center, float Width, float Depth, float WallHeight, float DoorGap, float Thickness, bool bDoorLeft, bool bDoorRight);
+    void SpawnDummies(FRandomStream& Rng, int32 DummyCount);
+    void SpawnPortal();
+
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMeshComponent>> Geometry;
+
+    UPROPERTY()
+    TArray<TObjectPtr<ADummyTarget>> Dummies;
+
+    UPROPERTY()
+    TObjectPtr<APortalActor> Portal;
+
+    UPROPERTY()
+    TObjectPtr<UStaticMesh> BoxMesh;
+
+    int32 FloorNumber = 1;
+    int32 Seed = 0;
+    int32 AliveDummies = 0;
+
+    FVector StartLocation = FVector::ZeroVector;
+    FVector PortalLocation = FVector::ZeroVector;
+
+    /** 每个房间的世界 XY 范围 + 高度，用于放怪与传送门 */
+    TArray<FBox> RoomBounds;
+};

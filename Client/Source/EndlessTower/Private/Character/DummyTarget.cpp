@@ -5,6 +5,7 @@
 #include "Engine/World.h"
 #include "Managers/UIManager.h"
 #include "TimerManager.h"
+#include "Tower/TowerFloorActor.h"
 #include "UObject/ConstructorHelpers.h"
 
 ADummyTarget::ADummyTarget()
@@ -64,6 +65,15 @@ void ADummyTarget::ApplyDamage(float Amount)
 
     if (Health <= 0.0f)
     {
+        // 塔层假人：通知所在层并销毁，由层决定是否生成传送门
+        if (ATowerFloorActor* Floor = OwningFloor.Get())
+        {
+            UE_LOG(LogTemp, Log, TEXT("[Dummy] 假人被击倒，通知塔层"));
+            Floor->NotifyDummyDefeated(this);
+            Destroy();
+            return;
+        }
+
         UE_LOG(LogTemp, Log, TEXT("[Dummy] 假人倒地，2 秒后重置"));
 
         if (UUIManager* UIManager = GetUIManager())
@@ -71,11 +81,21 @@ void ADummyTarget::ApplyDamage(float Amount)
             UIManager->ShowSuccess(TEXT("假人倒地，2 秒后重置"), 2.0f);
         }
 
-        if (UWorld* World = GetWorld())
+        if (bAutoReset)
         {
-            World->GetTimerManager().SetTimer(ResetTimer, this, &ADummyTarget::HandleReset, 2.0f, false);
+            if (UWorld* World = GetWorld())
+            {
+                World->GetTimerManager().SetTimer(ResetTimer, this, &ADummyTarget::HandleReset, 2.0f, false);
+            }
         }
     }
+}
+
+void ADummyTarget::SetOwningFloor(ATowerFloorActor* InFloor)
+{
+    OwningFloor = InFloor;
+    // 塔层假人由层统一管理，不自动重置
+    bAutoReset = false;
 }
 
 void ADummyTarget::HandleReset()
