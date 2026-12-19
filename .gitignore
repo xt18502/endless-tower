@@ -36,3 +36,6 @@ Client/.vs/
 
 # 第三方生成的 proto 代码（Client/Scripts/generate_proto.ps1 生成，不入库）
 Client/Source/EndlessTower/Private/ProtoGen/
+
+# 一键脚本可能自动 bootstrap 的独立 vcpkg（体积大，不入库）
+Client/Source/ThirdParty/vcpkg/

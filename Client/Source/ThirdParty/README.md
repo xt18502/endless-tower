@@ -54,16 +54,23 @@ powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.p
 
 脚本做的事（幂等，可重复执行）：
 
-1. 定位 vcpkg：优先 `PATH` 与 VS2022 自带的 `VC\vcpkg\vcpkg.exe`（用 `vswhere` 找安装路径），
-   找不到时若发现了 `bootstrap-vcpkg.bat` 会自动 bootstrap；都没有则报错并给出两种安装方式；
-2. `vcpkg install protobuf:<Triplet>`（默认 `x64-windows`）；
-3. 把 `installed\<Triplet>\include` 与 `lib\*.lib` 复制到 `Client\Source\ThirdParty\protobuf\{include,lib\win64}`，
+1. 找 vcpkg：`-VcpkgRoot` 指定 > `PATH` 里的独立 vcpkg > VS2022 自带的 `VC\vcpkg\vcpkg.exe`；
+   都没有时自动克隆一份独立 vcpkg 到 `Client\Source\ThirdParty\vcpkg`（已 gitignore）；
+2. VS 自带 vcpkg 是 **manifest-only**（不支持 `vcpkg install pkg:triplet`）：脚本在
+   `%TEMP%\EndlessTowerProtobufVcpkg\vcpkg.json` 里声明 `protobuf` 依赖，执行
+   `vcpkg install --triplet x64-windows`，再从 `vcpkg_installed\<Triplet>` 取 include/lib、
+   从 `tools\protobuf` 取 `protoc.exe`；
+3. manifest 模式失败（baseline / registry / 网络）时，自动 `git clone --depth 1` +
+   `bootstrap-vcpkg.bat` 到 `Client\Source\ThirdParty\vcpkg`，改用 classic
+   `vcpkg install protobuf:<Triplet>` 重试；
+4. 把 include 与 `lib\*.lib` 复制到 `Client\Source\ThirdParty\protobuf\{include,lib\win64}`，
    并校验 `include\google\protobuf\message.h` 与 `lib\win64\libprotobuf.lib` 存在；
-4. 动态 Triplet 额外把 `installed\<Triplet>\bin\*.dll` 复制到 `Client\Binaries\Win64`（打包要一起带）；
-5. 用 vcpkg 的 `protoc.exe` 调 `generate_proto.ps1` 生成 `Private\ProtoGen\*.pb.cc`；
-6. 打印开关设置步骤，或按 `-EnableSwitch` 直接改 `bEnableProtobuf = true`。
+5. 动态 Triplet 额外把 `bin\*.dll` 复制到 `Client\Binaries\Win64`（打包要一起带）；
+6. 用 vcpkg 的 `protoc.exe` 调 `generate_proto.ps1` 生成 `Private\ProtoGen\*.pb.cc`；
+7. 打印开关设置步骤，或按 `-EnableSwitch` 直接改 `bEnableProtobuf = true`。
 
-可选参数：`-VcpkgRoot C:\vcpkg`、`-Triplet x64-windows-static`（静态链接，无 DLL）、`-SkipGenerate`（只装依赖）。
+可选参数：`-VcpkgRoot C:\vcpkg`（独立 vcpkg，支持只给源码目录，脚本会 bootstrap）、
+`-Triplet x64-windows-static`（静态链接，无 DLL）、`-SkipGenerate`（只装依赖）。
 
 > 编码：`Client/Scripts/*.ps1` 均为 **UTF-8 with BOM**（PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 读，导致中文乱码与
 > `Unexpected token`）。若用编辑器另存，请保留 BOM；或用 PowerShell 7 执行：`pwsh -NoProfile -ExecutionPolicy Bypass -File ...`。

@@ -4,35 +4,32 @@
 
 .DESCRIPTION
     流程：
-      1. 定位 vcpkg（优先 VS2022 自带的 VC\vcpkg；找不到会提示安装方式）；
-      2. vcpkg install protobuf 目标包（默认 x64-windows，已装过会秒过）；
-      3. 把 installed\Triplet\include 与 lib\*.lib 复制到
-         Client\Source\ThirdParty\protobuf\{include,lib\win64}（EndlessTower.Build.cs 按此布局接线）；
-         动态 Triplet 额外把 bin\*.dll 复制到 Client\Binaries\Win64；
-      4. 用 vcpkg 的 protoc 调 generate_proto.ps1，生成 Private\ProtoGen\*.pb.cc；
-      5. 打印打开网关开关（bool bEnableProtobuf）的下一步，或加 -EnableSwitch 直接改好。
+      1. 找 vcpkg：-VcpkgRoot 指定 > PATH 里的独立 vcpkg > VS2022 自带的（manifest-only）；
+      2. VS 自带 vcpkg 只支持 manifest 模式：在临时目录写 vcpkg.json，执行
+         vcpkg install --triplet x64-windows，从 vcpkg_installed 目录取产物；
+      3. manifest 失败（baseline/registry/网络等）时，自动把独立 vcpkg 克隆到
+         Client\Source\ThirdParty\vcpkg 并 bootstrap，用 classic 模式重试；
+      4. 复制 include/lib 到 Client\Source\ThirdParty\protobuf（动态 Triplet 额外复制 DLL）；
+      5. 用 vcpkg 的 protoc 调 generate_proto.ps1 生成 Private\ProtoGen；
+      6. 提示打开 bEnableProtobuf，或加 -EnableSwitch 直接改。
 
-    幂等：重复执行会重新安装/覆盖复制/重新生成，不会产生重复文件。
-    回滚：-Clean 删除 ThirdParty\protobuf、ProtoGen，并把 bEnableProtobuf 改回 false。
+    幂等：重复执行会重建 manifest 目录、覆盖复制、重新生成。
+    回滚：-Clean 删除运行时、生成物、manifest 临时目录，并把开关改回 false。
 
 .PARAMETER VcpkgRoot
-    vcpkg 根目录（含 vcpkg.exe）。不传则自动查找。
+    独立 vcpkg 的根目录（含 vcpkg.exe，或只有源码由脚本 bootstrap）。指定后走 classic 模式。
 
 .PARAMETER Triplet
     vcpkg Triplet，默认 x64-windows（动态库，会复制 DLL）。
-    想要纯静态链接可传 x64-windows-static（此时不产生 DLL，但 lib 名可能不同，Build.cs 只认 libprotobuf.lib）。
 
 .PARAMETER Clean
-    回滚：删掉复制的运行时、生成的 pb 代码，并关闭 bEnableProtobuf。
+    回滚：删运行时、pb 代码、manifest 临时目录，并把 bEnableProtobuf 改回 false。
 
 .PARAMETER SkipGenerate
     只装依赖、不生成 pb 代码。
 
 .PARAMETER EnableSwitch
-    自动把 EndlessTower.Build.cs 的 bEnableProtobuf 改成 true（默认只提示，不改文件）。
-
-.EXAMPLE
-    powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1
+    自动把 EndlessTower.Build.cs 的 bEnableProtobuf 改成 true。
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1 -EnableSwitch
@@ -65,9 +62,16 @@ function Write-Note([string]$Message) {
 }
 
 $thirdPartyRoot = Join-Path $RepoRoot "Client\Source\ThirdParty\protobuf"
+$standaloneVcpkgDir = Join-Path $RepoRoot "Client\Source\ThirdParty\vcpkg"
 $buildCs = Join-Path $RepoRoot "Client\Source\EndlessTower\EndlessTower.Build.cs"
 $generateScript = Join-Path $RepoRoot "Client\Scripts\generate_proto.ps1"
 $binariesDir = Join-Path $RepoRoot "Client\Binaries\Win64"
+
+$tempRoot = $env:TEMP
+if (-not $tempRoot) {
+    $tempRoot = Join-Path $RepoRoot "Client\Intermediate"
+}
+$manifestDir = Join-Path $tempRoot "EndlessTowerProtobufVcpkg"
 
 # region 开关读写
 
@@ -76,7 +80,7 @@ function Set-BuildSwitch([bool]$Enabled) {
         throw "找不到 Build.cs: $buildCs"
     }
 
-    # 用 UTF-8 无 BOM 读写，避免中文注释被 PowerShell 5.1 的默认编码破坏
+    # UTF-8 无 BOM 读写，避免破坏中文注释
     $text = [System.IO.File]::ReadAllText($buildCs)
     $pattern = 'bool\s+bEnableProtobuf\s*=\s*(true|false)\s*;'
     if ($text -notmatch $pattern) {
@@ -100,14 +104,16 @@ function Set-BuildSwitch([bool]$Enabled) {
 # region 回滚
 
 if ($Clean) {
-    Write-Step "回滚：删除 protobuf 运行时与生成的 pb 代码"
+    Write-Step "回滚：删除 protobuf 运行时、pb 代码与 manifest 临时目录"
 
-    if (Test-Path $thirdPartyRoot) {
-        Remove-Item -Recurse -Force $thirdPartyRoot
-        Write-Ok "已删除 $thirdPartyRoot"
-    }
-    else {
-        Write-Ok "运行时目录不存在，跳过: $thirdPartyRoot"
+    foreach ($path in @($thirdPartyRoot, $manifestDir)) {
+        if ($path -and (Test-Path $path)) {
+            Remove-Item -Recurse -Force $path
+            Write-Ok "已删除 $path"
+        }
+        else {
+            Write-Ok "不存在，跳过: $path"
+        }
     }
 
     if (Test-Path $generateScript) {
@@ -121,6 +127,10 @@ if ($Clean) {
 
     Set-BuildSwitch -Enabled $false
 
+    if (Test-Path $standaloneVcpkgDir) {
+        Write-Note "独立的 vcpkg 工具目录保留未删（可复用）：$standaloneVcpkgDir"
+    }
+
     Write-Host ""
     Write-Ok "回滚完成：工程回到「不装 protobuf 也能编译」的默认状态（网关调用返回 -11 未启用）"
     return
@@ -128,26 +138,19 @@ if ($Clean) {
 
 # endregion
 
-# region vcpkg 定位
+# region vcpkg 定位与安装
 
-function Find-Vcpkg([string]$ExplicitRoot) {
-    if ($ExplicitRoot) {
-        $exe = Join-Path $ExplicitRoot "vcpkg.exe"
-        if (Test-Path $exe) {
-            return $exe
-        }
-        throw "指定的 -VcpkgRoot 下没有 vcpkg.exe: $ExplicitRoot"
-    }
-
-    $candidates = New-Object System.Collections.Generic.List[string]
-
-    # 1) PATH 里的 vcpkg
+function Find-PathVcpkg {
     $command = Get-Command "vcpkg" -ErrorAction SilentlyContinue
     if ($command) {
-        $candidates.Add($command.Source)
+        return $command.Source
     }
+    return $null
+}
 
-    # 2) VS2022 自带的 vcpkg（vswhere 定位安装路径）
+function Find-VsVcpkg {
+    $candidates = New-Object System.Collections.Generic.List[string]
+
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
     if (Test-Path $vswhere) {
         $installPaths = & $vswhere -latest -products * -property installationPath
@@ -158,42 +161,141 @@ function Find-Vcpkg([string]$ExplicitRoot) {
         }
     }
 
-    # 3) 常见独立安装位置兜底
     $candidates.Add("C:\Program Files\Microsoft Visual Studio\2022\Community\VC\vcpkg\vcpkg.exe")
     $candidates.Add("C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\vcpkg\vcpkg.exe")
     $candidates.Add("C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\vcpkg\vcpkg.exe")
-    $candidates.Add("C:\vcpkg\vcpkg.exe")
-    $candidates.Add((Join-Path $env:USERPROFILE "vcpkg\vcpkg.exe"))
 
     foreach ($candidate in $candidates) {
-        if ($candidate -and (Test-Path $candidate)) {
+        if (Test-Path $candidate) {
             return $candidate
         }
     }
-
     return $null
 }
 
-function Try-BootstrapVcpkg([string]$Root) {
-    if (-not $Root) {
-        return $null
-    }
-    $bootstrap = Join-Path $Root "bootstrap-vcpkg.bat"
-    if (-not (Test-Path $bootstrap)) {
-        return $null
-    }
-
-    Write-Note "在 $Root 下发现 vcpkg 源码但缺少 vcpkg.exe，执行 bootstrap-vcpkg.bat"
-    & $bootstrap
-    if ($LASTEXITCODE -ne 0) {
-        throw "bootstrap-vcpkg.bat 失败（退出码 $LASTEXITCODE）：$bootstrap"
-    }
-
-    $exe = Join-Path $Root "vcpkg.exe"
+function Ensure-StandaloneVcpkg([string]$Dir) {
+    $exe = Join-Path $Dir "vcpkg.exe"
     if (Test-Path $exe) {
         return $exe
     }
-    return $null
+
+    if (-not (Get-Command "git" -ErrorAction SilentlyContinue)) {
+        throw @"
+需要 git 来克隆独立 vcpkg，但 PATH 里没有 git。下一步：
+  A. 安装 Git for Windows: https://git-scm.com/download/win
+  B. 或手动准备一份 classic vcpkg，然后用参数指定：
+     powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1 -VcpkgRoot "C:\vcpkg"
+"@
+    }
+
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+
+    if (-not (Test-Path (Join-Path $Dir "bootstrap-vcpkg.bat"))) {
+        Write-Step "克隆独立 vcpkg 到 $Dir（只需一次）"
+        & git clone --depth 1 https://github.com/microsoft/vcpkg $Dir
+        if ($LASTEXITCODE -ne 0) {
+            throw @"
+git clone vcpkg 失败（退出码 $LASTEXITCODE）。下一步：
+  - 检查网络/代理，或手动执行：
+    git clone --depth 1 https://github.com/microsoft/vcpkg "$Dir"
+    "$Dir\bootstrap-vcpkg.bat"
+    然后重跑本脚本
+"@
+        }
+    }
+
+    Write-Step "bootstrap vcpkg"
+    & (Join-Path $Dir "bootstrap-vcpkg.bat")
+    if ($LASTEXITCODE -ne 0) {
+        throw @"
+bootstrap-vcpkg.bat 失败（退出码 $LASTEXITCODE）。下一步：
+  - 以管理员身份打开 PowerShell 后重跑本脚本；
+  - 或手动执行 "$Dir\bootstrap-vcpkg.bat" 看详细报错
+"@
+    }
+
+    if (-not (Test-Path $exe)) {
+        throw "bootstrap 完成但没找到 $exe。下一步：以管理员身份重跑本脚本，或手动执行该目录下的 bootstrap-vcpkg.bat"
+    }
+
+    return $exe
+}
+
+function Write-Manifest([string]$Dir) {
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    $manifestFile = Join-Path $Dir "vcpkg.json"
+    $json = @'
+{
+  "name": "endless-tower-protobuf-deps",
+  "version-string": "1.0.0",
+  "dependencies": [
+    "protobuf"
+  ]
+}
+'@
+    # JSON 用 UTF-8 无 BOM 写入，避免解析失败
+    [System.IO.File]::WriteAllText($manifestFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+    return $manifestFile
+}
+
+function Install-Manifest([string]$VcpkgExe, [string]$Dir, [string]$TargetTriplet) {
+    $manifestFile = Write-Manifest $Dir
+    Write-Note "manifest: $manifestFile"
+
+    Push-Location $Dir
+    try {
+        & $VcpkgExe install "--triplet" $TargetTriplet
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+
+    if ($exitCode -ne 0) {
+        throw @"
+manifest 模式安装失败（退出码 $exitCode）。下一步：
+  A. 重跑本脚本，会自动改用独立 vcpkg（classic 模式）；
+  B. 或手动指定独立 vcpkg：
+     powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1 -VcpkgRoot "C:\vcpkg"
+  C. 若报 baseline/registry 相关错误，在 $Dir\vcpkg.json 里补 "builtin-baseline" 后手动执行：
+     cd "$Dir"; & "$VcpkgExe" install --triplet $TargetTriplet
+"@
+    }
+
+    $installed = $null
+    if ($env:VCPKG_INSTALLED_DIR) {
+        $candidate = Join-Path $env:VCPKG_INSTALLED_DIR $TargetTriplet
+        if (Test-Path $candidate) {
+            $installed = $candidate
+        }
+    }
+    if (-not $installed) {
+        $candidate = Join-Path $Dir "vcpkg_installed\$TargetTriplet"
+        if (Test-Path $candidate) {
+            $installed = $candidate
+        }
+    }
+    if (-not $installed) {
+        throw "manifest 安装完成但找不到 vcpkg_installed\$TargetTriplet。下一步：检查 $Dir 下的 vcpkg_installed 目录是否生成"
+    }
+
+    return $installed
+}
+
+function Install-Classic([string]$VcpkgExe, [string]$TargetTriplet) {
+    & $VcpkgExe install "protobuf:$TargetTriplet"
+    if ($LASTEXITCODE -ne 0) {
+        throw @"
+classic 模式安装失败（退出码 $LASTEXITCODE）。常见原因：
+  - 没有 VS2022「使用 C++ 的桌面开发」工作负载 / Windows SDK；
+  - 网络/代理问题，vcpkg 下载失败；
+  - Triplet 拼写错误（当前: $TargetTriplet）。
+下一步：手动执行 "$VcpkgExe" install "protobuf:$TargetTriplet" 查看详细报错
+"@
+    }
+
+    $root = Split-Path $VcpkgExe -Parent
+    return (Join-Path $root "installed\$TargetTriplet")
 }
 
 # endregion
@@ -207,84 +309,77 @@ foreach ($required in @($buildCs, $generateScript)) {
 Write-Ok "仓库根目录: $RepoRoot"
 
 Write-Step "定位 vcpkg"
-$vcpkgExe = Find-Vcpkg $VcpkgRoot
+$vcpkgExe = $null
+$installMode = ""
 
-if (-not $vcpkgExe) {
-    # 找到源码但没编译时，自动 bootstrap 一次
-    $bootstrapRoots = @()
-    if ($VcpkgRoot) { $bootstrapRoots += $VcpkgRoot }
-    $bootstrapRoots += "C:\vcpkg"
-    $bootstrapRoots += (Join-Path $env:USERPROFILE "vcpkg")
-
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) {
-        $installPaths = & $vswhere -latest -products * -property installationPath
-        foreach ($path in @($installPaths)) {
-            if ($path) {
-                $bootstrapRoots += (Join-Path $path "VC\vcpkg")
-            }
-        }
+if ($VcpkgRoot) {
+    $vcpkgExe = Ensure-StandaloneVcpkg $VcpkgRoot
+    $installMode = "classic"
+    Write-Ok "使用 -VcpkgRoot 指定的 vcpkg: $vcpkgExe"
+}
+else {
+    $pathVcpkg = Find-PathVcpkg
+    if ($pathVcpkg) {
+        $vcpkgExe = $pathVcpkg
+        $installMode = "classic"
+        Write-Ok "使用 PATH 里的 vcpkg: $vcpkgExe"
     }
-
-    foreach ($root in $bootstrapRoots) {
-        $vcpkgExe = Try-BootstrapVcpkg $root
-        if ($vcpkgExe) {
-            break
+    else {
+        $vsVcpkg = Find-VsVcpkg
+        if ($vsVcpkg) {
+            $vcpkgExe = $vsVcpkg
+            $installMode = "manifest"
+            Write-Ok "使用 VS2022 自带的 vcpkg（manifest 模式）: $vcpkgExe"
         }
     }
 }
 
 if (-not $vcpkgExe) {
-    throw @"
-找不到 vcpkg.exe。二选一：
-
-  A. 用 VS2022 自带的（推荐）
-     Visual Studio Installer -> 修改 -> 单个组件 -> 搜索 "vcpkg"，勾选 "vcpkg 包管理器" -> 安装后重跑本脚本。
-
-  B. 手动装一份
-     git clone https://github.com/microsoft/vcpkg C:\vcpkg
-     C:\vcpkg\bootstrap-vcpkg.bat
-     然后重跑本脚本，或显式指定：-VcpkgRoot C:\vcpkg
-"@
+    Write-Note "没有找到可用的 vcpkg，自动准备独立 vcpkg：$standaloneVcpkgDir"
+    $vcpkgExe = Ensure-StandaloneVcpkg $standaloneVcpkgDir
+    $installMode = "classic"
 }
-Write-Ok "vcpkg: $vcpkgExe"
 
-$vcpkgRootDir = Split-Path $vcpkgExe -Parent
-Write-Ok "vcpkg 根目录: $vcpkgRootDir"
+Write-Step "安装 protobuf:$Triplet（模式: $installMode）"
+$installedRoot = $null
 
-Write-Step "安装 protobuf:$Triplet（首次会编译，可能几分钟；已安装则直接复用）"
-& $vcpkgExe install "protobuf:$Triplet"
-if ($LASTEXITCODE -ne 0) {
-    throw @"
-vcpkg install 失败（退出码 $LASTEXITCODE）。常见原因：
-  - 没有 VS2022「使用 C++ 的桌面开发」工作负载 / Windows SDK；
-  - VS 自带 vcpkg 在 Program Files 下，需要以管理员身份运行 PowerShell；
-  - 网络/代理问题，vcpkg 下载失败；
-  - Triplet 拼写错误（当前: $Triplet）。
-"@
-}
-Write-Ok "vcpkg install 完成"
+if ($installMode -eq "manifest") {
+    try {
+        $installedRoot = Install-Manifest $vcpkgExe $manifestDir $Triplet
+        Write-Ok "manifest 安装完成: $installedRoot"
+    }
+    catch {
+        Write-Note "manifest 模式失败: $($_.Exception.Message)"
+        Write-Note "改用独立 vcpkg（classic 模式）重试"
 
-# vcpkg 的安装根目录允许通过环境变量覆盖
-$installedRoot = Join-Path $vcpkgRootDir "installed\$Triplet"
-if ($env:VCPKG_INSTALLATION_ROOT) {
-    $overrideRoot = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\$Triplet"
-    if (Test-Path $overrideRoot) {
-        $installedRoot = $overrideRoot
+        $vcpkgExe = Ensure-StandaloneVcpkg $standaloneVcpkgDir
+        $installMode = "classic"
+        $installedRoot = Install-Classic $vcpkgExe $Triplet
+        Write-Ok "classic 安装完成: $installedRoot"
     }
 }
-Write-Ok "vcpkg 安装目录: $installedRoot"
+else {
+    $installedRoot = Install-Classic $vcpkgExe $Triplet
+    Write-Ok "classic 安装完成: $installedRoot"
+}
 
 $srcInclude = Join-Path $installedRoot "include"
 $srcLib = Join-Path $installedRoot "lib"
 $srcBin = Join-Path $installedRoot "bin"
 
 if (-not (Test-Path (Join-Path $srcInclude "google\protobuf"))) {
-    throw "vcpkg 安装目录里没有 protobuf 头文件: $srcInclude\google\protobuf（确认 -Triplet $Triplet 与安装结果一致）"
+    throw @"
+安装目录里没有 protobuf 头文件: $srcInclude\google\protobuf
+下一步：
+  - 确认 Triplet：当前 $Triplet
+  - manifest 模式请检查 $manifestDir\vcpkg_installed\$Triplet
+  - 清掉缓存重装：删除 "$manifestDir" 后重跑本脚本
+"@
 }
+
 $libFiles = @(Get-ChildItem -Path $srcLib -Filter "*.lib" -ErrorAction SilentlyContinue)
 if ($libFiles.Count -eq 0) {
-    throw "vcpkg 安装目录里没有 .lib: $srcLib（静态 Triplet 才有无 DLL 的 lib；请确认 Triplet）"
+    throw "安装目录里没有 .lib: $srcLib。下一步：删除 manifest 目录 $manifestDir 后重跑，或换 -Triplet x64-windows"
 }
 
 Write-Step "复制运行时到 Client\Source\ThirdParty\protobuf"
@@ -324,7 +419,9 @@ Write-Ok "Build.cs 需要的布局已就位"
 $versionFile = Join-Path $thirdPartyRoot "VERSION.txt"
 @(
     "triplet=$Triplet",
+    "mode=$installMode",
     "vcpkg=$vcpkgExe",
+    "installedRoot=$installedRoot",
     "installedAt=$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 ) | Set-Content -Path $versionFile -Encoding UTF8
 Write-Ok "已写入 $versionFile"
@@ -332,11 +429,11 @@ Write-Ok "已写入 $versionFile"
 Write-Step "定位 protoc"
 $protocCandidates = @(
     (Join-Path $installedRoot "tools\protobuf\protoc.exe"),
-    (Join-Path $vcpkgRootDir "downloads\tools\protobuf\protoc.exe")
+    (Join-Path (Split-Path $vcpkgExe -Parent) "downloads\tools\protobuf\protoc.exe")
 )
 $protoc = $null
 foreach ($candidate in $protocCandidates) {
-    if (Test-Path $candidate) {
+    if ($candidate -and (Test-Path $candidate)) {
         $protoc = $candidate
         break
     }
@@ -349,11 +446,11 @@ if (-not $protoc) {
 }
 if (-not $protoc) {
     throw @"
-找不到 protoc。vcpkg 的 protoc 一般位于：
-  $installedRoot\tools\protobuf\protoc.exe
-如果确实没有，可自行安装 protoc 3.x 后手动执行：
-  powershell -ExecutionPolicy Bypass -File Client\Scripts\generate_proto.ps1 -Protoc "C:\tools\protoc\bin\protoc.exe"
-或重跑本脚本加 -SkipGenerate 跳过生成。
+找不到 protoc。下一步：
+  A. 手动安装 protoc 3.x 后执行：
+     powershell -ExecutionPolicy Bypass -File Client\Scripts\generate_proto.ps1 -Protoc "C:\tools\protoc\bin\protoc.exe"
+  B. 或重跑本脚本加 -SkipGenerate 跳过生成，先编译验证运行库
+  C. 期望位置：$installedRoot\tools\protobuf\protoc.exe
 "@
 }
 Write-Ok "protoc: $protoc"
@@ -367,7 +464,7 @@ else {
         & $generateScript -Protoc $protoc -RepoRoot $RepoRoot
     }
     catch {
-        throw "generate_proto.ps1 失败: $($_.Exception.Message)"
+        throw "generate_proto.ps1 失败: $($_.Exception.Message)。下一步：确认 Server\Common\proto 下 10 份 .proto 存在，并手动执行生成脚本看详细报错"
     }
     Write-Ok "pb 代码已生成"
 }
@@ -382,15 +479,10 @@ Write-Host "接下来：" -ForegroundColor Cyan
 if (-not $EnableSwitch) {
     Write-Host "  1) 打开 $buildCs"
     Write-Host "     把 bool bEnableProtobuf = false; 改成 true（或重跑本脚本加 -EnableSwitch 自动改）"
-    Write-Host "  2) 右键 EndlessTower.uproject -> Generate Visual Studio project files"
-    Write-Host "  3) 编译 EndlessTowerEditor Win64 Development，启动编辑器"
-    Write-Host "     日志出现 gateway hello 即已接通 ws://127.0.0.1:8000"
 }
-else {
-    Write-Host "  1) 右键 EndlessTower.uproject -> Generate Visual Studio project files"
-    Write-Host "  2) 编译 EndlessTowerEditor Win64 Development，启动编辑器"
-    Write-Host "     日志出现 gateway hello 即已接通 ws://127.0.0.1:8000"
-}
+Write-Host "  2) 右键 EndlessTower.uproject -> Generate Visual Studio project files"
+Write-Host "  3) 编译 EndlessTowerEditor Win64 Development，启动编辑器"
+Write-Host "     日志出现 gateway hello 即已接通 ws://127.0.0.1:8000"
 Write-Host ""
 Write-Host "回滚（删运行时 + 生成物 + 关开关）：" -ForegroundColor DarkGray
 Write-Host "  powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1 -Clean" -ForegroundColor DarkGray
