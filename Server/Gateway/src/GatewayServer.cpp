@@ -46,8 +46,9 @@ namespace gateway
         {
             mock_validator_ = std::make_unique<MockTicketValidator>();
         }
-        web_api_validator_ =
-            std::make_unique<SteamWebApiTicketValidator>(options_.steam_web_api_key, options_.steam_app_id);
+        web_api_validator_ = std::make_unique<SteamWebApiTicketValidator>(
+            options_.steam_web_api_key, options_.steam_app_id, options_.steam_web_api_base,
+            static_cast<long>(options_.steam_web_api_timeout_ms));
     }
 
     GatewayServer::~GatewayServer()

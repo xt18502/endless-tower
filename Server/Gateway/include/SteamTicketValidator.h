@@ -7,15 +7,14 @@
 
 // Steam 票据校验的接口隔离层。
 //
-// 现状：仓库内没有 Steamworks SDK（Client/Plugins 下只有占位），服务端也没有接入
-// Steam Web API 的 HTTP 客户端，因此生产校验无法真正发起网络调用。这里用接口把
-// “校验”与“会话签发”解耦：
-//   - 开发期使用 MockTicketValidator，接受 "mock:<steam_id>" / "dev:<steam_id>" 形式的票据；
-//   - 生产使用 SteamWebApiTicketValidator，接口已就位，缺少 appid/key/HTTP 客户端时
-//     明确返回“未接入”，绝不静默放行。
-// 接入真实校验时只需在 SteamWebApiTicketValidator::Validate 里补一次
-// https://api.steampowered.com/ISteamUserAuth/AuthenticateUserTicket/v1/ 调用（GET/POST 均可），
-// 解析 response.params.steamid 与 response.params.ownersteamid 即可，调用方代码不用改。
+// 开发期使用 MockTicketValidator，接受 "mock:<steam_id>" / "dev:<steam_id>" 形式的票据；
+// 生产使用 SteamWebApiTicketValidator，通过 HTTPS 调用
+// https://api.steampowered.com/ISteamUserAuth/AuthenticateUserTicket/v1/
+// （GET，参数 key/appid/ticket），解析 response.params 里的
+// result/steamid/ownersteamid/vacbanned/publisherbanned。
+// 缺少 appid/key、HTTP 失败、超时、result != OK、VAC/发行商封禁一律返回失败，
+// 绝不静默放行；只有配置了 key 时才会发起网络请求。
+// 测试时可用 steam.web_api_base / ENDLESS_TOWER_STEAM_WEB_API_BASE 指向本地假服务。
 
 namespace gateway
 {
@@ -23,6 +22,9 @@ namespace gateway
     {
         bool ok = false;
         uint64_t steam_id = 0;
+        uint64_t owner_steam_id = 0;  // 家庭共享拥有者（与 steam_id 不同表示共享）
+        bool vac_banned = false;
+        bool publisher_banned = false;
         std::string validator;   // 实际使用的校验器名称，写入日志与响应便于排障
         std::string reason;      // 失败原因
     };
@@ -43,12 +45,17 @@ namespace gateway
         TicketValidationResult Validate(const std::string& ticket) override;
     };
 
-    // 生产票据：Steam Web API 服务端校验（当前为未接入占位）
+    // 生产票据：Steam Web API 服务端校验
     class SteamWebApiTicketValidator final : public ISteamTicketValidator
     {
     public:
-        explicit SteamWebApiTicketValidator(std::string web_api_key, uint32_t app_id)
-            : web_api_key_(std::move(web_api_key)), app_id_(app_id)
+        SteamWebApiTicketValidator(std::string web_api_key, uint32_t app_id,
+                                   std::string base_url = "https://api.steampowered.com",
+                                   long timeout_ms = 5000)
+            : web_api_key_(std::move(web_api_key)),
+              app_id_(app_id),
+              base_url_(std::move(base_url)),
+              timeout_ms_(timeout_ms)
         {
         }
 
@@ -60,6 +67,8 @@ namespace gateway
     private:
         std::string web_api_key_;
         uint32_t app_id_ = 0;
+        std::string base_url_;
+        long timeout_ms_ = 5000;
     };
 
     // 判断票据是否属于开发期 mock 格式

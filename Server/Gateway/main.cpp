@@ -9,6 +9,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -120,10 +121,39 @@ int main(int argc, char** argv)
     {
         options.steam_app_id = config.GetUint32("steam", "app_id", 0);
     }
-    options.steam_web_api_key = config.GetString("gateway", "steam_web_api_key", "");
-    if (!EnvOrEmpty("STEAM_WEB_API_KEY").empty())
+    // Steam Web API 票据校验：密钥只从环境变量或配置读取，代码里不落明文
+    options.steam_web_api_key = config.GetString("steam", "web_api_key", "");
+    if (options.steam_web_api_key.empty())
+    {
+        options.steam_web_api_key = config.GetString("gateway", "steam_web_api_key", "");
+    }
+    if (!EnvOrEmpty("ENDLESS_TOWER_STEAM_WEB_API_KEY").empty())
+    {
+        options.steam_web_api_key = EnvOrEmpty("ENDLESS_TOWER_STEAM_WEB_API_KEY");
+    }
+    else if (!EnvOrEmpty("STEAM_WEB_API_KEY").empty())
     {
         options.steam_web_api_key = EnvOrEmpty("STEAM_WEB_API_KEY");
+    }
+    options.steam_web_api_base =
+        config.GetString("steam", "web_api_base", "https://api.steampowered.com");
+    if (!EnvOrEmpty("ENDLESS_TOWER_STEAM_WEB_API_BASE").empty())
+    {
+        options.steam_web_api_base = EnvOrEmpty("ENDLESS_TOWER_STEAM_WEB_API_BASE");
+    }
+    options.steam_web_api_timeout_ms = config.GetInt32("steam", "web_api_timeout_ms", 5000);
+    if (const std::string timeout_env = EnvOrEmpty("ENDLESS_TOWER_STEAM_WEB_API_TIMEOUT_MS");
+        !timeout_env.empty())
+    {
+        try
+        {
+            options.steam_web_api_timeout_ms = std::stoi(timeout_env);
+        }
+        catch (const std::exception&)
+        {
+            LOG_WARN("ENDLESS_TOWER_STEAM_WEB_API_TIMEOUT_MS={} 不是整数，沿用 {}ms", timeout_env,
+                     options.steam_web_api_timeout_ms);
+        }
     }
 
     options.services = DefaultServiceTargets();
@@ -154,9 +184,23 @@ int main(int argc, char** argv)
     {
         LOG_WARN("检测到开发期 JWT 密钥占位，生产环境务必通过 ENDLESS_TOWER_JWT_SECRET 注入");
     }
-    if (!options.allow_mock_ticket && !options.steam_web_api_key.empty())
+    if (options.steam_web_api_key.empty())
     {
-        LOG_WARN("Steam Web API 校验尚未接入实现，生产模式登录会失败（见 SteamTicketValidator 注释）");
+        LOG_WARN("未配置 Steam Web API 密钥（steam.web_api_key / ENDLESS_TOWER_STEAM_WEB_API_KEY）："
+                 "当前只接受开发期 mock:/dev: 票据，真实票据一律拒绝；生产环境必须注入密钥");
+    }
+    else
+    {
+        LOG_INFO("Steam 票据校验已接入 Web API：app_id={} base={} timeout={}ms",
+                 options.steam_app_id, options.steam_web_api_base, options.steam_web_api_timeout_ms);
+        if (options.allow_mock_ticket)
+        {
+            LOG_WARN("gateway.allow_mock_ticket=true：mock 票据仍可用，生产环境请关闭");
+        }
+        if (options.steam_app_id == 0)
+        {
+            LOG_ERROR("Steam Web API 已配置密钥但 app_id=0，真实票据校验会全部失败（配置 steam.app_id）");
+        }
     }
 
     gateway::GatewayServer server(options);

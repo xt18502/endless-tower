@@ -86,6 +86,9 @@
   },
   "steam": {
     "app_id": 123456,
+    "web_api_key": "",
+    "web_api_base": "https://api.steampowered.com",
+    "web_api_timeout_ms": 5000,
     "sdk_path": "../Client/Plugins/Steamworks SDK",
     "vac_enabled": true,
     "easy_anti_cheat_enabled": true

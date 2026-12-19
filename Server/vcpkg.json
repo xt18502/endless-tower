@@ -11,6 +11,7 @@
     "libmysql",
     "redis-plus-plus",
     "spdlog",
-    "nlohmann-json"
+    "nlohmann-json",
+    "curl"
   ]
 }

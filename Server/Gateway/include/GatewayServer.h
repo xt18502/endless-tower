@@ -58,6 +58,8 @@ namespace gateway
         bool allow_mock_ticket = true;
         uint32_t steam_app_id = 0;
         std::string steam_web_api_key;
+        std::string steam_web_api_base = "https://api.steampowered.com";
+        int steam_web_api_timeout_ms = 5000;
 
         // 服务名 -> host:port
         std::unordered_map<std::string, std::string> services;

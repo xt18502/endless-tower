@@ -47,6 +47,7 @@ ${SUDO} env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recom
     build-essential binutils cmake ninja-build pkg-config git curl ca-certificates \
     libprotobuf-dev protobuf-compiler libgrpc++-dev protobuf-compiler-grpc \
     libssl-dev nlohmann-json3-dev libspdlog-dev \
+    libcurl4-openssl-dev \
     libmariadb-dev libhiredis-dev \
     mariadb-server mariadb-client \
     redis-server redis-tools

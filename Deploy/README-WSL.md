@@ -21,6 +21,8 @@ Deploy/
 | 磁盘 | 建议把仓库放在 WSL 文件系统内（`~/endless-tower`），不要放 `/mnt/c`，否则编译明显变慢 |
 | 网络 | 首次安装需要访问 apt 源；`redis-plus-plus` 缺包时需要访问 GitHub |
 
+真实 Steam 票据校验用 libcurl：`dev_wsl_setup.sh` 会安装 `libcurl4-openssl-dev`，vcpkg 预设在 `Server/vcpkg.json` 里已声明 `curl`。
+
 没装 WSL2 时，在 PowerShell（管理员）执行：
 
 ```powershell
@@ -102,6 +104,9 @@ bash Deploy/dev_down.sh
 | `ENDLESS_TOWER_BUILD_DIR` | 构建目录 | `Server/out/build/linux-system` |
 | `ENDLESS_TOWER_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE` | MariaDB 连接 | `127.0.0.1:3306 endless/EndlessDev123 endless_tower` |
 | `ENDLESS_TOWER_REDIS_HOST/PORT/PASSWORD` | Redis 连接 | `127.0.0.1:6379` 无密码 |
+| `ENDLESS_TOWER_STEAM_WEB_API_KEY` | Steam Web API 密钥（真实票据校验必需） | 空 → 仅 mock 票据 |
+| `ENDLESS_TOWER_STEAM_WEB_API_BASE` | Steam Web API 基地址（测试可指向本地假服务） | `https://api.steampowered.com` |
+| `ENDLESS_TOWER_STEAM_WEB_API_TIMEOUT_MS` | 票据校验 HTTP 超时 | `5000` |
 
 本地密钥可以放在 `Deploy/dev.env`（`dev_up.sh` 会自动加载，**该文件不要提交**）：
 
@@ -131,6 +136,22 @@ python3 scripts/e2e_gateway_item.py --gateway 127.0.0.1:8000
 ```
 
 需要注意：`x-steam-id` 由网关按 JWT 注入 gRPC metadata，请求体里的 `steam_id` 必须与之一致，否则返回 `PERMISSION_DENIED`。
+
+### 5.1 真实 Steam 票据校验
+
+配置 `steam.web_api_key`（推荐用 `ENDLESS_TOWER_STEAM_WEB_API_KEY` 注入）与 `steam.app_id` 后，非 `mock:`/`dev:` 前缀的票据会走
+`GET https://api.steampowered.com/ISteamUserAuth/AuthenticateUserTicket/v1/`，解析 `response.params` 的
+`result/steamid/ownersteamid/vacbanned/publisherbanned`：
+
+- `result != "OK"`、HTTP 非 200、请求超时、响应不是合法 JSON、`vacbanned`/`publisherbanned` 为真 → **一律拒绝**（40100），不会静默放行；
+- `ownersteamid != steamid` 视为家庭共享，允许登录但写 WARN 日志；
+- 未配置密钥时只接受 `mock:`/`dev:` 票据，真实票据被拒绝，启动日志会明确提示。
+
+不依赖真实 key 的验证脚本（本地假 Steam HTTP 服务，覆盖成功/票据无效/VAC 封禁/超时 + 无 key 的 mock 兜底）：
+
+```bash
+python3 Server/scripts/test_steam_ticket.py --bin-dir Server/out/build/linux-system/bin
+```
 
 ## 6. 端到端测试
 
