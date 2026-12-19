@@ -39,20 +39,59 @@
 - **FMOD Studio 插件**：`Client/Plugins/FMODStudio`（uproject 中当前 `Enabled: false`）。
 - **UE5.3 引擎**：Epic Launcher 安装或源码构建，不入仓。
 
+## 一条命令准备环境（Windows）
+
+```powershell
+# 装 protobuf 运行时 + 生成 pb 代码（默认只提示开关，不改 Build.cs）
+powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1
+
+# 连开关一起打开（一条命令到位）
+powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1 -EnableSwitch
+
+# 回滚：删运行时 + 删生成物 + 把开关改回 false
+powershell -ExecutionPolicy Bypass -File Client\Scripts\setup_protobuf_windows.ps1 -Clean
+```
+
+脚本做的事（幂等，可重复执行）：
+
+1. 定位 vcpkg：优先 `PATH` 与 VS2022 自带的 `VC\vcpkg\vcpkg.exe`（用 `vswhere` 找安装路径），
+   找不到时若发现了 `bootstrap-vcpkg.bat` 会自动 bootstrap；都没有则报错并给出两种安装方式；
+2. `vcpkg install protobuf:<Triplet>`（默认 `x64-windows`）；
+3. 把 `installed\<Triplet>\include` 与 `lib\*.lib` 复制到 `Client\Source\ThirdParty\protobuf\{include,lib\win64}`，
+   并校验 `include\google\protobuf\message.h` 与 `lib\win64\libprotobuf.lib` 存在；
+4. 动态 Triplet 额外把 `installed\<Triplet>\bin\*.dll` 复制到 `Client\Binaries\Win64`（打包要一起带）；
+5. 用 vcpkg 的 `protoc.exe` 调 `generate_proto.ps1` 生成 `Private\ProtoGen\*.pb.cc`；
+6. 打印开关设置步骤，或按 `-EnableSwitch` 直接改 `bEnableProtobuf = true`。
+
+可选参数：`-VcpkgRoot C:\vcpkg`、`-Triplet x64-windows-static`（静态链接，无 DLL）、`-SkipGenerate`（只装依赖）。
+
+> 未验证点：该脚本编写环境无 Windows / vcpkg / UE，**未实际执行过**。首次运行时请确认
+> vcpkg 版本能正常装 `protobuf`、Triplet 产物名确实是 `libprotobuf.lib`，
+> 以及 VS 自带 vcpkg 位于 `Program Files` 时需要管理员权限。
+
 ## 本地需要准备的环境
 
 1. Windows 10/11 x64 + VS2022（“使用 C++ 的桌面开发” + Windows 10/11 SDK）；
-2. UE5.3（Win64 编辑器，工程仅 `TargetPlatforms: Windows`）；
-3. protobuf 运行时（headers + `libprotobuf.lib`，与引擎 `_ITERATOR_DEBUG_LEVEL`/运行库一致）；
-4. `protoc` 3.x（仅生成代码时需要）；
-5. 可选：Steamworks SDK 1.59、FMOD Studio 插件。
+2. UE5.3 / UE5.9 编辑器（工程仅 `TargetPlatforms: Windows`）；
+3. vcpkg（VS2022 自带即可）——用于装 protobuf 运行时；
+4. 可选：Steamworks SDK 1.59、FMOD Studio 插件。
 
-## 生成步骤
+## 手动步骤（不想用脚本时）
 
 ```powershell
-# 1) 放好 Client/Source/ThirdParty/protobuf/{include,lib/win64}
-# 2) 生成 pb 代码（缺运行时会直接报错）
-powershell -ExecutionPolicy Bypass -File Client/Scripts/generate_proto.ps1
+# 1) 装 protobuf（任选其一）
+vcpkg install protobuf:x64-windows
+# 或从 protobuf release 取预编译包
+
+# 2) 放到约定布局
+#    Client\Source\ThirdParty\protobuf\include\google\protobuf\**
+#    Client\Source\ThirdParty\protobuf\lib\win64\libprotobuf.lib
+
+# 3) 生成 pb 代码（缺运行时会直接报错）
+powershell -ExecutionPolicy Bypass -File Client\Scripts\generate_proto.ps1
+
+# 4) 把 EndlessTower.Build.cs 的 bEnableProtobuf 改成 true，重新生成工程文件并编译
+# 5) 关回关：generate_proto.ps1 -Clean，再把开关改成 false
 ```
 
 服务端契约以 `Server/Common/proto` 为准，客户端不得修改或复制 proto。
