@@ -63,6 +63,30 @@ namespace ETErrorCode
 
     ENDLESSTOWER_API bool IsSuccess(int32 Code);
 
-    /** 业务错误（4000 段及以上），与框架级负数码区分 */
+    /** 业务错误（4000–39999，如 4101 道具不足），由下游服务在 payload 内 error_code 返回 */
     ENDLESSTOWER_API bool IsBusinessError(int32 Code);
+
+    /** 网关错误（40000–50300，见 error 帧），客户端不重试同 id */
+    ENDLESSTOWER_API bool IsGatewayError(int32 Code);
+}
+
+/**
+ * 网关错误码（error 帧的 code 字段），口径见网关协议 §6.1 / gateway-protocol.md。
+ * 与业务码区分：网关错误发生在路由/鉴权/限流层，业务码在 payload 内。
+ */
+namespace ETGatewayErrorCode
+{
+    enum : int32
+    {
+        BAD_REQUEST = 40000,
+        UNAUTHORIZED = 40100,
+        FORBIDDEN = 40300,
+        NOT_FOUND = 40400,
+        REPLAY_DETECTED = 40900,
+        RATE_LIMITED = 42900,
+        UPSTREAM_ERROR = 50200,
+        SERVICE_UNAVAILABLE = 50300
+    };
+
+    ENDLESSTOWER_API FString GetErrorMessage(int32 Code);
 }

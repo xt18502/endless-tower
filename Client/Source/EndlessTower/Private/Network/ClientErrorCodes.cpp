@@ -55,6 +55,30 @@ namespace ETErrorCode
 
     bool IsBusinessError(int32 Code)
     {
-        return Code >= 4000;
+        return Code >= 4000 && Code < 40000;
+    }
+
+    bool IsGatewayError(int32 Code)
+    {
+        return Code >= 40000;
+    }
+}
+
+namespace ETGatewayErrorCode
+{
+    FString GetErrorMessage(int32 Code)
+    {
+        switch (Code)
+        {
+        case BAD_REQUEST: return TEXT("请求不合法（JSON/base64/缺少必填字段）");
+        case UNAUTHORIZED: return TEXT("未认证或票据校验失败");
+        case FORBIDDEN: return TEXT("禁止访问（mock 票据被禁用）");
+        case NOT_FOUND: return TEXT("服务未在网关路由表中");
+        case REPLAY_DETECTED: return TEXT("重复的请求 id（防重放命中）");
+        case RATE_LIMITED: return TEXT("请求过于频繁，请退避后换新 id 重试");
+        case UPSTREAM_ERROR: return TEXT("下游服务返回错误");
+        case SERVICE_UNAVAILABLE: return TEXT("下游服务响应超时或不可用");
+        default: return FString::Printf(TEXT("Unknown gateway error (%d)"), Code);
+        }
     }
 }

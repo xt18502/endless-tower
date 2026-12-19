@@ -1,31 +1,41 @@
 <#
 .SYNOPSIS
-    从 Server/Common/proto 生成 C++ 代码到 Client/Source/ThirdParty/ProtoGen。
+    从 Server/Common/proto 生成客户端可序列化的 C++ protobuf 代码。
 
 .DESCRIPTION
-    客户端与网关之间走 WebSocket + JSON，生成物不参与 EndlessTower 模块编译：
-    它们只用于核对契约（字段名/错误码）以及后续接入 gRPC 客户端时复用。
-    服务端契约以 Server/Common/proto 为准，禁止在客户端改动或复制 proto。
+    网关协议 v1 的 call.payload 是 base64(protobuf 序列化字节)，客户端需要 pb 代码做
+    SerializeAsString() / ParseFromArray()。本脚本用 protoc 生成到
+    Client/Source/EndlessTower/Private/ProtoGen（UBT 会自动编译该目录，目录已在 .gitignore 中排除）。
+
+    前置条件：Client/Source/ThirdParty/protobuf 下已放好 protobuf 运行时
+    （include/google/protobuf 与 lib/win64/libprotobuf.lib），EndlessTower.Build.cs 会自动接线。
+    运行时缺失时脚本直接报错退出：先生成再补运行时会编译失败。
+
+    只生成 protobuf 消息代码，不生成 gRPC 桩（客户端不直连业务服务）。
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File Client/Scripts/generate_proto.ps1
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File Client/Scripts/generate_proto.ps1 -Protoc "C:\protoc\bin\protoc.exe" -WithGrpc
+    powershell -ExecutionPolicy Bypass -File Client/Scripts/generate_proto.ps1 -Protoc "C:\protoc\bin\protoc.exe"
 #>
 param(
     [string]$Protoc = "protoc",
-    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
-    [switch]$WithGrpc
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 )
 
 $ErrorActionPreference = "Stop"
 
 $protoDir = Join-Path $RepoRoot "Server\Common\proto"
-$outDir = Join-Path $RepoRoot "Client\Source\ThirdParty\ProtoGen"
+$outDir = Join-Path $RepoRoot "Client\Source\EndlessTower\Private\ProtoGen"
+$protobufRuntime = Join-Path $RepoRoot "Client\Source\ThirdParty\protobuf\include\google\protobuf"
 
 if (-not (Test-Path $protoDir)) {
     throw "找不到 proto 目录: $protoDir"
+}
+
+if (-not (Test-Path $protobufRuntime)) {
+    throw "缺少 protobuf 运行时: $protobufRuntime（先放 include/ 与 lib/win64/libprotobuf.lib，见 Client/Source/ThirdParty/README.md）"
 }
 
 $protocFound = (Get-Command $Protoc -ErrorAction SilentlyContinue) -ne $null
@@ -40,18 +50,7 @@ if ($protos.Count -eq 0) {
     throw "proto 目录为空: $protoDir"
 }
 
-$protocArgs = @("--proto_path=$protoDir", "--cpp_out=$outDir")
-
-if ($WithGrpc) {
-    $grpcPlugin = Join-Path (Split-Path $Protoc) "grpc_cpp_plugin.exe"
-    if (-not (Test-Path $grpcPlugin)) {
-        throw "开启 -WithGrpc 需要 grpc_cpp_plugin.exe 与 protoc 同目录: $grpcPlugin"
-    }
-    $protocArgs += "--grpc_out=$outDir"
-    $protocArgs += "--plugin=protoc-gen-grpc=$grpcPlugin"
-}
-
-$protocArgs += $protos.FullName
+$protocArgs = @("--proto_path=$protoDir", "--cpp_out=$outDir") + $protos.FullName
 
 & $Protoc @protocArgs
 if ($LASTEXITCODE -ne 0) {
@@ -59,3 +58,4 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "已生成 $($protos.Count) 份 proto -> $outDir"
+Write-Host "包名即服务名（如 ItemService），C++ 代码按 package 生成命名空间，可直接序列化 call.payload"

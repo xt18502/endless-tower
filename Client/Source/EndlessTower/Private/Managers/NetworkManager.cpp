@@ -11,8 +11,11 @@ namespace
     const TCHAR* const GatewayUrlKey = TEXT("GatewayUrl");
     const TCHAR* const ReconnectAttemptsKey = TEXT("ReconnectAttempts");
     const TCHAR* const ReconnectDelayKey = TEXT("ReconnectDelaySeconds");
+    const TCHAR* const HeartbeatIntervalKey = TEXT("HeartbeatIntervalSeconds");
+    const TCHAR* const RateLimitPerSecondKey = TEXT("RateLimitPerSecond");
+    const TCHAR* const RateLimitBurstKey = TEXT("RateLimitBurst");
 
-    // 网关端口固定 8000（Doc/概要设计/…（可落地版）4.2）；路径与正式环境 WSS 域名待确认
+    // 网关端口固定 8000（网关协议 §1）；正式环境 WSS 域名由配置覆盖
     const TCHAR* const DefaultGatewayUrl = TEXT("ws://127.0.0.1:8000");
 }
 
@@ -29,19 +32,30 @@ bool UNetworkManager::Initialize()
 
     GConfig->GetInt(NetworkSection, ReconnectAttemptsKey, MaxReconnectAttempts, ConfigPath);
     GConfig->GetFloat(NetworkSection, ReconnectDelayKey, ReconnectDelaySeconds, ConfigPath);
+    GConfig->GetFloat(NetworkSection, HeartbeatIntervalKey, HeartbeatIntervalSeconds, ConfigPath);
+    GConfig->GetInt(NetworkSection, RateLimitPerSecondKey, RateLimitPerSecond, ConfigPath);
+    GConfig->GetInt(NetworkSection, RateLimitBurstKey, RateLimitBurst, ConfigPath);
 
-    Transport = FGatewayTransport::Create(ConfiguredGatewayUrl, MaxReconnectAttempts, ReconnectDelaySeconds);
+    FGatewayTransport::FOptions Options;
+    Options.Url = ConfiguredGatewayUrl;
+    Options.MaxReconnectAttempts = MaxReconnectAttempts;
+    Options.ReconnectDelaySeconds = ReconnectDelaySeconds;
+    Options.HeartbeatIntervalSeconds = HeartbeatIntervalSeconds;
+    Options.RateLimitPerSecond = RateLimitPerSecond;
+    Options.RateLimitBurst = RateLimitBurst;
 
-    AuthClient = MakeShared<FAuthServiceClient>(Transport);
-    CharacterClient = MakeShared<FCharacterServiceClient>(Transport);
-    SkillClient = MakeShared<FSkillServiceClient>(Transport);
-    TowerClient = MakeShared<FTowerServiceClient>(Transport);
-    CombatClient = MakeShared<FCombatServiceClient>(Transport);
-    SeasonClient = MakeShared<FSeasonServiceClient>(Transport);
-    TradeClient = MakeShared<FTradeServiceClient>(Transport);
-    ItemClient = MakeShared<FItemServiceClient>(Transport);
-    SteamClient = MakeShared<FSteamServiceClient>(Transport);
-    AntiCheatClient = MakeShared<FAntiCheatServiceClient>(Transport);
+    Transport = FGatewayTransport::Create(Options);
+
+    CharacterGrowthClient = MakeShared<FCharacterGrowthClient>(Transport);
+    SkillSystemClient = MakeShared<FSkillSystemClient>(Transport);
+    TowerClimbClient = MakeShared<FTowerClimbClient>(Transport);
+    CombatClient = MakeShared<FCombatClient>(Transport);
+    SkillResonanceClient = MakeShared<FSkillResonanceClient>(Transport);
+    SeasonClient = MakeShared<FSeasonClient>(Transport);
+    TradingClient = MakeShared<FTradingClient>(Transport);
+    ItemClient = MakeShared<FItemClient>(Transport);
+    SteamClient = MakeShared<FSteamClient>(Transport);
+    AntiCheatClient = MakeShared<FAntiCheatClient>(Transport);
 
     UE_LOG(LogTemp, Log, TEXT("NetworkManager initialized, gateway=%s"), *ConfiguredGatewayUrl);
     return true;
@@ -54,13 +68,13 @@ void UNetworkManager::Shutdown()
         Transport->Disconnect();
     }
 
-    AuthClient.Reset();
-    CharacterClient.Reset();
-    SkillClient.Reset();
-    TowerClient.Reset();
+    CharacterGrowthClient.Reset();
+    SkillSystemClient.Reset();
+    TowerClimbClient.Reset();
     CombatClient.Reset();
+    SkillResonanceClient.Reset();
     SeasonClient.Reset();
-    TradeClient.Reset();
+    TradingClient.Reset();
     ItemClient.Reset();
     SteamClient.Reset();
     AntiCheatClient.Reset();
@@ -78,7 +92,19 @@ bool UNetworkManager::ConnectToGateway()
     }
 
     UE_LOG(LogTemp, Log, TEXT("NetworkManager: 连接网关 %s"), *Transport->GetUrl());
-    Transport->Connect();
+    Transport->Connect(EGatewayTokenCarrier::AuthFrame);
+    return true;
+}
+
+bool UNetworkManager::ConnectToGatewayWithToken(const FString& JwtToken, bool bUseHeader)
+{
+    if (!Transport.IsValid() || JwtToken.IsEmpty())
+    {
+        UE_LOG(LogTemp, Error, TEXT("NetworkManager: 连接参数无效"));
+        return false;
+    }
+
+    Transport->Connect(bUseHeader ? EGatewayTokenCarrier::Header : EGatewayTokenCarrier::Query, JwtToken);
     return true;
 }
 
@@ -95,6 +121,54 @@ bool UNetworkManager::IsConnected() const
     return Transport.IsValid() && Transport->IsConnected();
 }
 
+bool UNetworkManager::IsAuthenticated() const
+{
+    return Transport.IsValid() && Transport->IsAuthenticated();
+}
+
+FString UNetworkManager::SendAuth(const FString& Ticket, FOnGatewayFrame OnResponse)
+{
+    if (!Transport.IsValid())
+    {
+        FGatewayFrame Failure;
+        Failure.Type = EGatewayFrameType::Error;
+        Failure.Code = ETErrorCode::SERVICE_UNAVAILABLE;
+        Failure.Message = TEXT("传输层未初始化");
+        if (OnResponse)
+        {
+            OnResponse(Failure);
+        }
+        return FString();
+    }
+
+    return Transport->SendAuth(Ticket, MoveTemp(OnResponse));
+}
+
+FString UNetworkManager::SendCall(
+    const FString& Service,
+    const FString& Method,
+    const TArray<uint8>& Payload,
+    FOnGatewayFrame OnResponse,
+    const FString& PathOverride)
+{
+    if (!Transport.IsValid())
+    {
+        FGatewayFrame Failure;
+        Failure.Type = EGatewayFrameType::Error;
+        Failure.Service = Service;
+        Failure.Method = Method;
+        Failure.Code = ETErrorCode::SERVICE_UNAVAILABLE;
+        Failure.Message = TEXT("传输层未初始化");
+        if (OnResponse)
+        {
+            OnResponse(Failure);
+        }
+        return FString();
+    }
+
+    return Transport->SendCall(Service, Method, Payload, MoveTemp(OnResponse), PathOverride);
+}
+
 FString UNetworkManager::GetGatewayUrl() const
 {
     return Transport.IsValid() ? Transport->GetUrl() : ConfiguredGatewayUrl;
@@ -102,14 +176,19 @@ FString UNetworkManager::GetGatewayUrl() const
 
 FString UNetworkManager::GetSessionToken() const
 {
-    return Transport.IsValid() ? Transport->GetSessionToken() : FString();
+    return Transport.IsValid() ? Transport->GetToken() : FString();
 }
 
-void UNetworkManager::SetOnPush(FOnGatewayPush Handler)
+uint64 UNetworkManager::GetGatewaySteamId() const
+{
+    return Transport.IsValid() ? Transport->GetSteamId() : 0;
+}
+
+void UNetworkManager::SetOnHello(FOnGatewayHello Handler)
 {
     if (Transport.IsValid())
     {
-        Transport->OnPush = MoveTemp(Handler);
+        Transport->OnHello = MoveTemp(Handler);
     }
 }
 
@@ -121,32 +200,13 @@ void UNetworkManager::SetOnStateChanged(FOnGatewayStateChanged Handler)
     }
 }
 
-int32 UNetworkManager::SendRaw(const FString& MessageId, const TSharedPtr<FJsonObject>& Payload, FOnGatewayResponse OnResponse)
-{
-    if (!Transport.IsValid())
-    {
-        FGatewayEnvelope Failure;
-        Failure.bIsResponse = true;
-        Failure.MessageId = MessageId;
-        Failure.Code = ETErrorCode::SERVICE_UNAVAILABLE;
-        Failure.ErrorMessage = TEXT("传输层未初始化");
-        if (OnResponse)
-        {
-            OnResponse(Failure);
-        }
-        return 0;
-    }
-
-    return Transport->SendRequest(MessageId, Payload, MoveTemp(OnResponse));
-}
-
-FAuthServiceClient* UNetworkManager::GetAuthClient() const { return AuthClient.Get(); }
-FCharacterServiceClient* UNetworkManager::GetCharacterClient() const { return CharacterClient.Get(); }
-FSkillServiceClient* UNetworkManager::GetSkillClient() const { return SkillClient.Get(); }
-FTowerServiceClient* UNetworkManager::GetTowerClient() const { return TowerClient.Get(); }
-FCombatServiceClient* UNetworkManager::GetCombatClient() const { return CombatClient.Get(); }
-FSeasonServiceClient* UNetworkManager::GetSeasonClient() const { return SeasonClient.Get(); }
-FTradeServiceClient* UNetworkManager::GetTradeClient() const { return TradeClient.Get(); }
-FItemServiceClient* UNetworkManager::GetItemClient() const { return ItemClient.Get(); }
-FSteamServiceClient* UNetworkManager::GetSteamClient() const { return SteamClient.Get(); }
-FAntiCheatServiceClient* UNetworkManager::GetAntiCheatClient() const { return AntiCheatClient.Get(); }
+FCharacterGrowthClient* UNetworkManager::GetCharacterGrowthClient() const { return CharacterGrowthClient.Get(); }
+FSkillSystemClient* UNetworkManager::GetSkillSystemClient() const { return SkillSystemClient.Get(); }
+FTowerClimbClient* UNetworkManager::GetTowerClimbClient() const { return TowerClimbClient.Get(); }
+FCombatClient* UNetworkManager::GetCombatClient() const { return CombatClient.Get(); }
+FSkillResonanceClient* UNetworkManager::GetSkillResonanceClient() const { return SkillResonanceClient.Get(); }
+FSeasonClient* UNetworkManager::GetSeasonClient() const { return SeasonClient.Get(); }
+FTradingClient* UNetworkManager::GetTradingClient() const { return TradingClient.Get(); }
+FItemClient* UNetworkManager::GetItemClient() const { return ItemClient.Get(); }
+FSteamClient* UNetworkManager::GetSteamClient() const { return SteamClient.Get(); }
+FAntiCheatClient* UNetworkManager::GetAntiCheatClient() const { return AntiCheatClient.Get(); }

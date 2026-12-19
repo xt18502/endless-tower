@@ -1,25 +1,42 @@
 #include "Network/GatewayTransport.h"
 
 #include "Async/Async.h"
+#include "HAL/PlatformTime.h"
 #include "IWebSocket.h"
 #include "Misc/DateTime.h"
+#include "Misc/Guid.h"
 #include "Network/ClientErrorCodes.h"
 #include "WebSocketsModule.h"
 
-TSharedRef<FGatewayTransport, ESPMode::ThreadSafe> FGatewayTransport::Create(
-    const FString& InUrl,
-    int32 InMaxReconnectAttempts,
-    float InReconnectDelaySeconds)
+namespace
 {
-    return MakeShareable(new FGatewayTransport(InUrl, InMaxReconnectAttempts, InReconnectDelaySeconds));
+    FString NewFrameId()
+    {
+        // 网关按 (steam_id, id) 做 300s 防重放，id 必须是新值：这里每次都用新 UUID
+        return FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphens);
+    }
+
+    int64 NowMs()
+    {
+        return FDateTime::UtcNow().ToUnixTimestamp() * 1000;
+    }
 }
 
-FGatewayTransport::FGatewayTransport(const FString& InUrl, int32 InMaxReconnectAttempts, float InReconnectDelaySeconds)
-    : Url(InUrl)
-    , MaxReconnectAttempts(FMath::Max(0, InMaxReconnectAttempts))
-    , ReconnectAttemptsLeft(FMath::Max(0, InMaxReconnectAttempts))
-    , ReconnectDelaySeconds(FMath::Max(0.0f, InReconnectDelaySeconds))
+TSharedRef<FGatewayTransport, ESPMode::ThreadSafe> FGatewayTransport::Create(const FOptions& InOptions)
 {
+    return MakeShareable(new FGatewayTransport(InOptions));
+}
+
+FGatewayTransport::FGatewayTransport(const FOptions& InOptions)
+    : Options(InOptions)
+{
+    Options.MaxReconnectAttempts = FMath::Max(0, Options.MaxReconnectAttempts);
+    Options.HeartbeatIntervalSeconds = FMath::Max(1.0f, Options.HeartbeatIntervalSeconds);
+    Options.RateLimitPerSecond = FMath::Max(1, Options.RateLimitPerSecond);
+    Options.RateLimitBurst = FMath::Max(1, Options.RateLimitBurst);
+
+    ReconnectAttemptsLeft = Options.MaxReconnectAttempts;
+    AvailableTokens = static_cast<double>(Options.RateLimitBurst);
 }
 
 FGatewayTransport::~FGatewayTransport()
@@ -27,10 +44,24 @@ FGatewayTransport::~FGatewayTransport()
     Disconnect();
 }
 
-void FGatewayTransport::Connect()
+FString FGatewayTransport::BuildConnectUrl() const
+{
+    FString Result = Options.Url;
+    if (ConnectCarrier == EGatewayTokenCarrier::Query && !ConnectToken.IsEmpty())
+    {
+        // token 是 HS256 JWT，只含 URL 安全字符，无需转义
+        Result += Result.Contains(TEXT("?")) ? TEXT("&") : TEXT("?");
+        Result += FString::Printf(TEXT("token=%s"), *ConnectToken);
+    }
+    return Result;
+}
+
+void FGatewayTransport::Connect(EGatewayTokenCarrier Carrier, const FString& InToken)
 {
     bShuttingDown = false;
-    ReconnectAttemptsLeft = MaxReconnectAttempts;
+    ReconnectAttemptsLeft = Options.MaxReconnectAttempts;
+    ConnectCarrier = Carrier;
+    ConnectToken = InToken;
     ConnectSocket();
 }
 
@@ -38,12 +69,20 @@ void FGatewayTransport::Disconnect()
 {
     bShuttingDown = true;
 
+    StopHeartbeat();
+
     if (ReconnectHandle.IsValid())
     {
         FTSTicker::GetCoreTicker().RemoveTicker(ReconnectHandle);
         ReconnectHandle.Reset();
     }
+    if (DrainHandle.IsValid())
+    {
+        FTSTicker::GetCoreTicker().RemoveTicker(DrainHandle);
+        DrainHandle.Reset();
+    }
 
+    SendQueue.Reset();
     FailAllPending(ETErrorCode::SERVICE_UNAVAILABLE, TEXT("连接已关闭"));
 
     if (Socket.IsValid())
@@ -53,6 +92,7 @@ void FGatewayTransport::Disconnect()
     }
 
     bConnected = false;
+    bAuthenticated = false;
 }
 
 void FGatewayTransport::ConnectSocket()
@@ -63,8 +103,14 @@ void FGatewayTransport::ConnectSocket()
         Socket.Reset();
     }
 
+    TMap<FString, FString> UpgradeHeaders;
+    if (ConnectCarrier == EGatewayTokenCarrier::Header && !ConnectToken.IsEmpty())
+    {
+        UpgradeHeaders.Add(TEXT("Authorization"), FString::Printf(TEXT("Bearer %s"), *ConnectToken));
+    }
+
     const TWeakPtr<FGatewayTransport, ESPMode::ThreadSafe> WeakSelf = AsWeak();
-    Socket = FWebSocketsModule::Get().CreateWebSocket(Url, FString());
+    Socket = FWebSocketsModule::Get().CreateWebSocket(BuildConnectUrl(), FString(), UpgradeHeaders);
 
     Socket->OnConnected().AddLambda([WeakSelf]()
     {
@@ -101,38 +147,171 @@ void FGatewayTransport::ConnectSocket()
     Socket->Connect();
 }
 
-int32 FGatewayTransport::SendRequest(
-    const FString& InMessageId,
-    const TSharedPtr<FJsonObject>& InPayload,
-    FOnGatewayResponse OnResponse)
+FString FGatewayTransport::SendAuth(const FString& Ticket, FOnGatewayFrame OnResponse)
 {
-    if (!bConnected || !Socket.IsValid())
+    const FString Id = NewFrameId();
+
+    FGatewayFrame Frame;
+    Frame.Type = EGatewayFrameType::Auth;
+    Frame.Id = Id;
+    Frame.Ticket = Ticket;
+
+    if (!Dispatch(Id, Frame.ToJsonString()))
     {
-        FGatewayEnvelope Failure;
-        Failure.bIsResponse = true;
-        Failure.MessageId = InMessageId;
-        Failure.Code = ETErrorCode::SERVICE_UNAVAILABLE;
-        Failure.ErrorMessage = ETErrorCode::GetErrorMessage(ETErrorCode::SERVICE_UNAVAILABLE);
+        FGatewayFrame Failure;
+        Failure.Type = EGatewayFrameType::Error;
+        Failure.Id = Id;
+        Failure.Code = IsConnected() ? ETGatewayErrorCode::RATE_LIMITED : ETErrorCode::SERVICE_UNAVAILABLE;
+        Failure.Message = ETGatewayErrorCode::GetErrorMessage(Failure.Code);
         if (OnResponse)
         {
             OnResponse(Failure);
         }
-        return 0;
+        return Id;
     }
 
-    const int32 RequestId = NextRequestId++;
-    PendingRequests.Add(RequestId, MoveTemp(OnResponse));
+    Pending.Add(Id, MoveTemp(OnResponse));
+    return Id;
+}
 
-    FGatewayEnvelope Envelope;
-    Envelope.MessageId = InMessageId;
-    Envelope.RequestId = RequestId;
-    Envelope.Sequence = ++SendSequence;
-    Envelope.TimestampMs = FDateTime::UtcNow().ToUnixTimestamp() * 1000;
-    Envelope.SessionToken = SessionToken;
-    Envelope.Payload = InPayload;
+FString FGatewayTransport::SendCall(
+    const FString& Service,
+    const FString& Method,
+    const TArray<uint8>& Payload,
+    FOnGatewayFrame OnResponse,
+    const FString& PathOverride)
+{
+    const FString Id = NewFrameId();
 
-    Socket->Send(Envelope.ToJsonString());
-    return RequestId;
+    FGatewayFrame Frame;
+    Frame.Type = EGatewayFrameType::Call;
+    Frame.Id = Id;
+    Frame.Service = Service;
+    Frame.Method = Method;
+    Frame.Path = PathOverride;
+    Frame.Payload = Payload;
+    Frame.TimestampMs = NowMs();
+
+    if (!Dispatch(Id, Frame.ToJsonString()))
+    {
+        FGatewayFrame Failure;
+        Failure.Type = EGatewayFrameType::Error;
+        Failure.Id = Id;
+        Failure.Service = Service;
+        Failure.Method = Method;
+        Failure.Code = IsConnected() ? ETGatewayErrorCode::RATE_LIMITED : ETErrorCode::SERVICE_UNAVAILABLE;
+        Failure.Message = ETGatewayErrorCode::GetErrorMessage(Failure.Code);
+        if (OnResponse)
+        {
+            OnResponse(Failure);
+        }
+        return Id;
+    }
+
+    Pending.Add(Id, MoveTemp(OnResponse));
+    return Id;
+}
+
+void FGatewayTransport::SendPing()
+{
+    if (!bConnected || !Socket.IsValid())
+    {
+        return;
+    }
+
+    const FString Id = NewFrameId();
+
+    FGatewayFrame Frame;
+    Frame.Type = EGatewayFrameType::Ping;
+    Frame.Id = Id;
+    Frame.TimestampMs = NowMs();
+
+    Dispatch(Id, Frame.ToJsonString());
+}
+
+bool FGatewayTransport::Dispatch(const FString& Id, const FString& FrameJson)
+{
+    if (!bConnected || !Socket.IsValid())
+    {
+        return false;
+    }
+
+    if (TryConsumeToken())
+    {
+        Socket->Send(FrameJson);
+        return true;
+    }
+
+    if (SendQueue.Num() >= MaxQueuedFrames)
+    {
+        return false;
+    }
+
+    SendQueue.Add(FQueuedFrame{ Id, FrameJson });
+
+    if (!DrainHandle.IsValid())
+    {
+        const TWeakPtr<FGatewayTransport, ESPMode::ThreadSafe> WeakSelf = AsWeak();
+        DrainHandle = FTSTicker::GetCoreTicker().AddTicker(
+            FTickerDelegate::CreateLambda([WeakSelf](float DeltaTime) -> bool
+            {
+                if (const TSharedPtr<FGatewayTransport, ESPMode::ThreadSafe> Self = WeakSelf.Pin())
+                {
+                    return Self->TickDrain(DeltaTime);
+                }
+                return false;
+            }),
+            0.02f);
+    }
+
+    return true;
+}
+
+bool FGatewayTransport::TickDrain(float /*DeltaTime*/)
+{
+    if (!bConnected || !Socket.IsValid())
+    {
+        SendQueue.Reset();
+        DrainHandle.Reset();
+        return false;
+    }
+
+    while (SendQueue.Num() > 0 && TryConsumeToken())
+    {
+        const FQueuedFrame Frame = SendQueue[0];
+        SendQueue.RemoveAt(0);
+        Socket->Send(Frame.Json);
+    }
+
+    if (SendQueue.Num() == 0)
+    {
+        DrainHandle.Reset();
+        return false;
+    }
+
+    return true;
+}
+
+bool FGatewayTransport::TryConsumeToken()
+{
+    const double Now = FPlatformTime::Seconds();
+    if (LastRefillSeconds <= 0.0)
+    {
+        LastRefillSeconds = Now;
+    }
+
+    const double Elapsed = FMath::Max(0.0, Now - LastRefillSeconds);
+    LastRefillSeconds = Now;
+    AvailableTokens = FMath::Min(static_cast<double>(Options.RateLimitBurst),
+                                  AvailableTokens + Elapsed * static_cast<double>(Options.RateLimitPerSecond));
+
+    if (AvailableTokens < 1.0)
+    {
+        return false;
+    }
+
+    AvailableTokens -= 1.0;
+    return true;
 }
 
 void FGatewayTransport::HandleConnected()
@@ -143,7 +322,11 @@ void FGatewayTransport::HandleConnected()
     }
 
     bConnected = true;
-    ReconnectAttemptsLeft = MaxReconnectAttempts;
+    ReconnectAttemptsLeft = Options.MaxReconnectAttempts;
+    AvailableTokens = static_cast<double>(Options.RateLimitBurst);
+    LastRefillSeconds = FPlatformTime::Seconds();
+
+    StartHeartbeat();
 
     if (OnStateChanged)
     {
@@ -153,41 +336,66 @@ void FGatewayTransport::HandleConnected()
 
 void FGatewayTransport::HandleMessage(const FString& RawMessage)
 {
-    FGatewayEnvelope Envelope;
-    if (!FGatewayEnvelope::FromJsonString(RawMessage, Envelope))
+    FGatewayFrame Frame;
+    if (!FGatewayFrame::FromJsonString(RawMessage, Frame))
     {
-        UE_LOG(LogTemp, Warning, TEXT("GatewayTransport: 非法的网关消息 %s"), *RawMessage);
+        UE_LOG(LogTemp, Warning, TEXT("GatewayTransport: 非法的网关帧 %s"), *RawMessage);
         return;
     }
 
-    if (!Envelope.SessionToken.IsEmpty())
+    switch (Frame.Type)
     {
-        SessionToken = Envelope.SessionToken;
-    }
-
-    if (Envelope.RequestId != 0)
-    {
-        FOnGatewayResponse Response;
-        if (PendingRequests.RemoveAndCopyValue(Envelope.RequestId, Response))
+    case EGatewayFrameType::Hello:
+        bAuthenticated = Frame.bAuthenticated;
+        if (bAuthenticated)
         {
-            if (Response)
+            if (ConnectCarrier != EGatewayTokenCarrier::AuthFrame)
             {
-                Response(Envelope);
+                Token = ConnectToken;
             }
+            SteamId = Frame.SteamId;
+        }
+        if (OnHello)
+        {
+            OnHello(Frame);
+        }
+        break;
+
+    case EGatewayFrameType::AuthOk:
+        Token = Frame.Token;
+        SteamId = Frame.SteamId;
+        bAuthenticated = true;
+        break;
+
+    case EGatewayFrameType::Pong:
+        OutstandingPings = 0;
+        break;
+
+    case EGatewayFrameType::Error:
+        if (Frame.Id.IsEmpty())
+        {
+            UE_LOG(LogTemp, Warning, TEXT("GatewayTransport: 网关错误 %d %s"), Frame.Code, *Frame.Message);
             return;
         }
+        break;
+
+    default:
+        break;
     }
 
-    // 无对应请求：服务器推送
-    if (OnPush)
+    FOnGatewayFrame Callback;
+    if (!Frame.Id.IsEmpty() && Pending.RemoveAndCopyValue(Frame.Id, Callback) && Callback)
     {
-        OnPush(Envelope);
+        Callback(Frame);
     }
 }
 
 void FGatewayTransport::HandleClosed(const FString& Reason)
 {
     bConnected = false;
+    bAuthenticated = false;
+    SendQueue.Reset();
+    StopHeartbeat();
     FailAllPending(ETErrorCode::SERVICE_UNAVAILABLE, Reason.IsEmpty() ? TEXT("连接已断开") : Reason);
 
     if (!bShuttingDown && OnStateChanged)
@@ -201,6 +409,9 @@ void FGatewayTransport::HandleClosed(const FString& Reason)
 void FGatewayTransport::HandleConnectionError(const FString& Error)
 {
     bConnected = false;
+    bAuthenticated = false;
+    SendQueue.Reset();
+    StopHeartbeat();
     FailAllPending(ETErrorCode::SERVICE_UNAVAILABLE, Error);
 
     if (!bShuttingDown && OnStateChanged)
@@ -213,26 +424,26 @@ void FGatewayTransport::HandleConnectionError(const FString& Error)
 
 void FGatewayTransport::FailAllPending(int32 Code, const FString& Reason)
 {
-    if (PendingRequests.Num() == 0)
+    if (Pending.Num() == 0)
     {
         return;
     }
 
-    TMap<int32, FOnGatewayResponse> Requests = MoveTemp(PendingRequests);
-    PendingRequests.Reset();
+    TMap<FString, FOnGatewayFrame> Requests = MoveTemp(Pending);
+    Pending.Reset();
 
-    for (TPair<int32, FOnGatewayResponse>& Pair : Requests)
+    for (TPair<FString, FOnGatewayFrame>& Pair : Requests)
     {
         if (!Pair.Value)
         {
             continue;
         }
 
-        FGatewayEnvelope Failure;
-        Failure.bIsResponse = true;
-        Failure.RequestId = Pair.Key;
+        FGatewayFrame Failure;
+        Failure.Type = EGatewayFrameType::Error;
+        Failure.Id = Pair.Key;
         Failure.Code = Code;
-        Failure.ErrorMessage = Reason;
+        Failure.Message = Reason;
         Pair.Value(Failure);
     }
 }
@@ -257,5 +468,59 @@ void FGatewayTransport::ScheduleReconnect()
             }
             return false;
         }),
-        ReconnectDelaySeconds);
+        Options.ReconnectDelaySeconds);
+}
+
+void FGatewayTransport::StartHeartbeat()
+{
+    StopHeartbeat();
+
+    OutstandingPings = 0;
+
+    const TWeakPtr<FGatewayTransport, ESPMode::ThreadSafe> WeakSelf = AsWeak();
+    HeartbeatHandle = FTSTicker::GetCoreTicker().AddTicker(
+        FTickerDelegate::CreateLambda([WeakSelf](float DeltaTime) -> bool
+        {
+            if (const TSharedPtr<FGatewayTransport, ESPMode::ThreadSafe> Self = WeakSelf.Pin())
+            {
+                return Self->TickHeartbeat(DeltaTime);
+            }
+            return false;
+        }),
+        Options.HeartbeatIntervalSeconds);
+}
+
+void FGatewayTransport::StopHeartbeat()
+{
+    if (HeartbeatHandle.IsValid())
+    {
+        FTSTicker::GetCoreTicker().RemoveTicker(HeartbeatHandle);
+        HeartbeatHandle.Reset();
+    }
+    OutstandingPings = 0;
+}
+
+bool FGatewayTransport::TickHeartbeat(float /*DeltaTime*/)
+{
+    if (!bConnected)
+    {
+        HeartbeatHandle.Reset();
+        return false;
+    }
+
+    // 协议建议：连续 2 次无 pong 视为断线，交给关闭流程触发重连
+    if (OutstandingPings >= 2)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("GatewayTransport: 心跳超时，重连网关 %s"), *Options.Url);
+        HeartbeatHandle.Reset();
+        if (Socket.IsValid())
+        {
+            Socket->Close();
+        }
+        return false;
+    }
+
+    SendPing();
+    ++OutstandingPings;
+    return true;
 }

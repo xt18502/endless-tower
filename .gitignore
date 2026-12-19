@@ -35,4 +35,4 @@ Client/.vs/
 *.VC.db
 
 # 第三方生成的 proto 代码（Client/Scripts/generate_proto.ps1 生成，不入库）
-Client/Source/ThirdParty/ProtoGen/
+Client/Source/EndlessTower/Private/ProtoGen/

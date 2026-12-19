@@ -37,6 +37,23 @@ public class EndlessTower : ModuleRules
             }
         }
 
+        // protobuf 运行时：放 Client/Source/ThirdParty/protobuf/{include,lib/win64}，缺失时跳过；
+        // 生成的 pb 代码在 Private/ProtoGen，由 generate_proto.ps1 产出，二者需配套存在
+        if (Target.ProjectFile != null)
+        {
+            string ProtobufRoot = Path.Combine(Target.ProjectFile.Directory.FullName, "Source", "ThirdParty", "protobuf");
+            if (Directory.Exists(Path.Combine(ProtobufRoot, "include", "google", "protobuf")))
+            {
+                PublicIncludePaths.Add(Path.Combine(ProtobufRoot, "include"));
+
+                string ProtobufLib = Path.Combine(ProtobufRoot, "lib", "win64", "libprotobuf.lib");
+                if (File.Exists(ProtobufLib))
+                {
+                    PublicAdditionalLibraries.Add(ProtobufLib);
+                }
+            }
+        }
+
         // Enable C++20 features
         CppStandard = CppStandardVersion.Cpp20;
         bUseRTTI = true;

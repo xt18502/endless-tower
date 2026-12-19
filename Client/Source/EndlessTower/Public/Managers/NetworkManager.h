@@ -1,31 +1,30 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Dom/JsonObject.h"
 #include "Network/GatewayTransport.h"
 #include "UObject/NoExportTypes.h"
 #include "NetworkManager.generated.h"
 
-class FAuthServiceClient;
-class FCharacterServiceClient;
-class FSkillServiceClient;
-class FTowerServiceClient;
-class FCombatServiceClient;
-class FSeasonServiceClient;
-class FTradeServiceClient;
-class FItemServiceClient;
-class FSteamServiceClient;
-class FAntiCheatServiceClient;
+class FCharacterGrowthClient;
+class FSkillSystemClient;
+class FTowerClimbClient;
+class FCombatClient;
+class FSkillResonanceClient;
+class FSeasonClient;
+class FTradingClient;
+class FItemClient;
+class FSteamClient;
+class FAntiCheatClient;
 
 /**
- * 网络门面。
+ * 网络门面（网关协议 v1）。
  *
- * 客户端只与网关（8000）建立一条 WebSocket，业务服务（8001–8009）一律不直连：
- *  - 传输、消息号路由、请求/响应关联、重连、GameThread 回调都在 FGatewayTransport；
- *  - 各业务接口按服务拆到 ServiceClients.h 的客户端封装里；
- *  - 网关地址、重连参数从 Config/DefaultGame.ini 的 [Network] 段读取。
+ * 客户端只与网关（8000）保持一条 WebSocket，业务服务 8001–8009 一律不直连：
+ *  - 传输、帧编解码、心跳、发送节流、重连都在 FGatewayTransport；
+ *  - 业务调用按 proto 服务拆到 ServiceClients.h 的客户端封装里；
+ *  - 网关地址、心跳与限流参数从 Config/DefaultGame.ini 的 [Network] 段读取。
  *
- * 本类不解析业务载荷：网关 JSON 字段名尚待契约确认（见 Client/Docs/接入层契约待确认项.md）。
+ * 载荷是 protobuf 字节（base64 由传输层负责），本类不做业务解析。
  */
 UCLASS()
 class ENDLESSTOWER_API UNetworkManager : public UObject
@@ -36,47 +35,61 @@ public:
     bool Initialize();
     void Shutdown();
 
-    // 连接管理
+    // 连接：默认连接后用 auth 帧登录
     bool ConnectToGateway();
+    /** 用已有 JWT 握手（两种方式：query 或 Authorization 头），成功后无需再发 auth */
+    bool ConnectToGatewayWithToken(const FString& JwtToken, bool bUseHeader);
     void Disconnect();
     bool IsConnected() const;
+    bool IsAuthenticated() const;
+
+    // 帧发送
+    /** Steam 票据登录；开发期 ticket 可用 mock:<steam_id> */
+    FString SendAuth(const FString& Ticket, FOnGatewayFrame OnResponse);
+    FString SendCall(
+        const FString& Service,
+        const FString& Method,
+        const TArray<uint8>& Payload,
+        FOnGatewayFrame OnResponse,
+        const FString& PathOverride = FString());
+
     FString GetGatewayUrl() const;
     FString GetSessionToken() const;
+    uint64 GetGatewaySteamId() const;
 
-    // 服务器推送与连接状态
-    void SetOnPush(FOnGatewayPush Handler);
+    void SetOnHello(FOnGatewayHello Handler);
     void SetOnStateChanged(FOnGatewayStateChanged Handler);
 
-    // 通用发送（文档未登记消息号的接口使用）
-    int32 SendRaw(const FString& MessageId, const TSharedPtr<FJsonObject>& Payload, FOnGatewayResponse OnResponse);
-
     // 各 service 客户端封装
-    FAuthServiceClient* GetAuthClient() const;
-    FCharacterServiceClient* GetCharacterClient() const;
-    FSkillServiceClient* GetSkillClient() const;
-    FTowerServiceClient* GetTowerClient() const;
-    FCombatServiceClient* GetCombatClient() const;
-    FSeasonServiceClient* GetSeasonClient() const;
-    FTradeServiceClient* GetTradeClient() const;
-    FItemServiceClient* GetItemClient() const;
-    FSteamServiceClient* GetSteamClient() const;
-    FAntiCheatServiceClient* GetAntiCheatClient() const;
+    FCharacterGrowthClient* GetCharacterGrowthClient() const;
+    FSkillSystemClient* GetSkillSystemClient() const;
+    FTowerClimbClient* GetTowerClimbClient() const;
+    FCombatClient* GetCombatClient() const;
+    FSkillResonanceClient* GetSkillResonanceClient() const;
+    FSeasonClient* GetSeasonClient() const;
+    FTradingClient* GetTradingClient() const;
+    FItemClient* GetItemClient() const;
+    FSteamClient* GetSteamClient() const;
+    FAntiCheatClient* GetAntiCheatClient() const;
 
 private:
     TSharedPtr<FGatewayTransport, ESPMode::ThreadSafe> Transport;
 
-    TSharedPtr<FAuthServiceClient> AuthClient;
-    TSharedPtr<FCharacterServiceClient> CharacterClient;
-    TSharedPtr<FSkillServiceClient> SkillClient;
-    TSharedPtr<FTowerServiceClient> TowerClient;
-    TSharedPtr<FCombatServiceClient> CombatClient;
-    TSharedPtr<FSeasonServiceClient> SeasonClient;
-    TSharedPtr<FTradeServiceClient> TradeClient;
-    TSharedPtr<FItemServiceClient> ItemClient;
-    TSharedPtr<FSteamServiceClient> SteamClient;
-    TSharedPtr<FAntiCheatServiceClient> AntiCheatClient;
+    TSharedPtr<FCharacterGrowthClient> CharacterGrowthClient;
+    TSharedPtr<FSkillSystemClient> SkillSystemClient;
+    TSharedPtr<FTowerClimbClient> TowerClimbClient;
+    TSharedPtr<FCombatClient> CombatClient;
+    TSharedPtr<FSkillResonanceClient> SkillResonanceClient;
+    TSharedPtr<FSeasonClient> SeasonClient;
+    TSharedPtr<FTradingClient> TradingClient;
+    TSharedPtr<FItemClient> ItemClient;
+    TSharedPtr<FSteamClient> SteamClient;
+    TSharedPtr<FAntiCheatClient> AntiCheatClient;
 
     FString ConfiguredGatewayUrl;
     int32 MaxReconnectAttempts = 3;
     float ReconnectDelaySeconds = 2.0f;
+    float HeartbeatIntervalSeconds = 25.0f;
+    int32 RateLimitPerSecond = 30;
+    int32 RateLimitBurst = 60;
 };
