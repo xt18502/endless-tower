@@ -166,8 +166,8 @@ bool FGatewayFrame::FromJsonString(const FString& InJson, FGatewayFrame& OutFram
     {
     case EGatewayFrameType::Hello:
         Root->TryGetStringField(FieldServer, OutFrame.Server);
-        Root->TryGetBoolField(FieldAuthenticated, OutFrame.bAuthenticated);
-        Root->TryGetBoolField(FieldMockTicket, OutFrame.bMockTicket);
+        OutFrame.bAuthenticated = Root->HasTypedField<EJson::Boolean>(FieldAuthenticated) && Root->GetBoolField(FieldAuthenticated);
+        OutFrame.bMockTicket = Root->HasTypedField<EJson::Boolean>(FieldMockTicket) && Root->GetBoolField(FieldMockTicket);
         if (Root->HasField(FieldVersion))
         {
             OutFrame.Version = static_cast<int32>(Root->GetNumberField(FieldVersion));

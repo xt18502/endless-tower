@@ -383,10 +383,15 @@ void FGatewayTransport::HandleMessage(const FString& RawMessage)
         break;
     }
 
-    FOnGatewayFrame Callback;
-    if (!Frame.Id.IsEmpty() && Pending.RemoveAndCopyValue(Frame.Id, Callback) && Callback)
+    FOnGatewayFrame* Found = Frame.Id.IsEmpty() ? nullptr : Pending.Find(Frame.Id);
+    if (Found != nullptr)
     {
-        Callback(Frame);
+        FOnGatewayFrame Callback = MoveTemp(*Found);
+        Pending.Remove(Frame.Id);
+        if (Callback)
+        {
+            Callback(Frame);
+        }
     }
 }
 
