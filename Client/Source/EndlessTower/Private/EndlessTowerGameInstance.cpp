@@ -10,10 +10,7 @@
 #include "Network/GatewayEnvelope.h"
 #include "Network/ServiceClients.h"
 
-#if ENDLESTOWER_WITH_PROTOBUF
-#include "ProtoGen/character_growth.pb.h"
-#include "ProtoGen/item.pb.h"
-#endif
+#include "ProtoGenSupport/EndlessTowerProto.h"
 
 void UEndlessTowerGameInstance::Init()
 {

@@ -75,4 +75,30 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "已生成 $($protos.Count) 份 proto -> $outDir"
+
+# protobuf 33.x 的 absl / utf8_validity 头里有 `void verify() const;`，会撞上 UE 的 verify 宏（C2062）。
+# 生成物在 UBT 下会被强制包含 PCH（verify 宏已定义），因此给每个生成文件加 push/undef/pop 包裹。
+$verifyPrelude = @'
+// ==== EndlessTower: protobuf 33.x 与 UE 的 verify 宏冲突，编译期间临时取消 ====
+#pragma push_macro("verify")
+#undef verify
+'@
+
+$verifyFooter = @'
+// ==== EndlessTower: 恢复 verify 宏 ====
+#pragma pop_macro("verify")
+'@
+
+$patched = 0
+foreach ($generated in Get-ChildItem -Path $outDir -Filter "*.pb.*" -File) {
+    $text = [System.IO.File]::ReadAllText($generated.FullName)
+    if ($text.Contains('push_macro("verify")')) {
+        continue
+    }
+    $newText = $verifyPrelude + [Environment]::NewLine + $text + [Environment]::NewLine + $verifyFooter + [Environment]::NewLine
+    [System.IO.File]::WriteAllText($generated.FullName, $newText, (New-Object System.Text.UTF8Encoding($false)))
+    $patched++
+}
+Write-Host "已给 $patched 个生成文件加上 verify 宏保护（配合 Private/ProtoGenSupport/EndlessTowerProto.h）"
+
 Write-Host "包名即服务名（如 ItemService），C++ 代码按 package 生成命名空间，可直接序列化 call.payload"
