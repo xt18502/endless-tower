@@ -83,7 +83,8 @@ void UMainMenuWidget::HandleStartClicked()
         if (UUIManager* UIManager = GameInstance->GetUIManager())
         {
             UIManager->HideRoute(UIRoutes::MainMenu);
-            UIManager->ShowRoute(UIRoutes::HUD, EUIInputMode::GameAndUI);
+            // ShowHUD 会切到 GameOnly（隐藏鼠标、鼠标视角可用）
+            UIManager->ShowHUD(true);
             UIManager->ShowToast(FText::FromString(TEXT("进入第 1 层")), 2.0f);
         }
     }

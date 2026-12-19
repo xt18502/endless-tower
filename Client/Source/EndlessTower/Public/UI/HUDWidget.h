@@ -7,7 +7,7 @@
 
 class UTextBlock;
 
-/** HUD 占位：左上角显示层数/血量/蓝量/金币 */
+/** HUD 占位：左上角显示层数/资源，下面两行显示玩家与假人血量 */
 UCLASS()
 class ENDLESSTOWER_API UHUDWidget : public UEndlessTowerWidgetBase
 {
@@ -15,6 +15,8 @@ class ENDLESSTOWER_API UHUDWidget : public UEndlessTowerWidgetBase
 
 public:
     void SetStatus(int32 Floor, int32 Health, int32 Mana, int32 Gold);
+    void SetPlayerHealth(float Health, float MaxHealth);
+    void SetDummyHealth(float Health, float MaxHealth);
 
 protected:
     virtual void BuildContent(UCanvasPanel* Root) override;
@@ -22,4 +24,10 @@ protected:
 private:
     UPROPERTY()
     TObjectPtr<UTextBlock> StatusText;
+
+    UPROPERTY()
+    TObjectPtr<UTextBlock> PlayerHealthText;
+
+    UPROPERTY()
+    TObjectPtr<UTextBlock> DummyHealthText;
 };
