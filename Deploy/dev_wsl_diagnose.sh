@@ -34,6 +34,12 @@ for arg in "$@"; do
     esac
 done
 
+# --fresh：先清构建目录，再采集信息，避免 CMakeCache 里的旧路径/旧 protoc 造成误判
+if [ "${FRESH}" -eq 1 ]; then
+    printf '[fresh] 删除构建目录 %s\n' "${BUILD_DIR}"
+    rm -rf "${BUILD_DIR}"
+fi
+
 section() { printf '\n\033[1;36m== %s ==\033[0m\n' "$*"; }
 item() { printf '  %-22s %s\n' "$1" "$2"; }
 warn() { printf '  [warn] %s\n' "$*" >&2; }
@@ -298,11 +304,6 @@ section "配置"
 item "仓库" "${REPO_ROOT}"
 item "构建目录" "${BUILD_DIR}"
 item "配置日志" "${CONFIG_LOG}"
-
-if [ "${FRESH}" -eq 1 ]; then
-    echo "  清空构建目录..."
-    rm -rf "${BUILD_DIR}"
-fi
 
 section "复现：cmake --preset linux-system"
 if ! have cmake; then
