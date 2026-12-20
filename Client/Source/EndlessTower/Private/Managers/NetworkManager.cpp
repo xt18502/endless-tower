@@ -48,7 +48,7 @@ namespace
         return Url;
     }
 
-    /** Saved/Config/**/Game.ini 里写过 GatewayUrl 的行（含空值），用于定位覆盖来源 */
+    /** 扫描 Saved/Config/<任意子目录>/Game.ini 里写过 GatewayUrl 的行（含空值），用于定位覆盖来源 */
     void CollectSavedGatewayOverrides(TArray<FString>& OutLines)
     {
         const FString SavedConfigDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Config"));
