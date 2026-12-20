@@ -12,6 +12,12 @@
 
 #include "ProtoGenSupport/EndlessTowerProto.h"
 
+#include "HAL/FileManager.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "CoreGlobals.h"
+
 void UEndlessTowerGameInstance::Init()
 {
     Super::Init();
@@ -132,29 +138,31 @@ void UEndlessTowerGameInstance::SetIsLoggedIn(bool bInLoggedIn)
     UE_LOG(LogTemp, Log, TEXT("Login status changed: %s"), bInLoggedIn ? TEXT("true") : TEXT("false"));
 }
 
-void UEndlessTowerGameInstance::StartDevGatewaySession()
+bool UEndlessTowerGameInstance::StartDevGatewaySession()
 {
+    LogDevConfigResolution();
+
     if (!bDevMockLogin)
     {
-        UE_LOG(LogTemp, Log, TEXT("[DevLogin] bDevMockLogin=false，跳过开发期登录"));
-        return;
+        UE_LOG(LogTemp, Warning, TEXT("[DevLogin] bDevMockLogin=false，跳过开发期登录（服务端爬塔不会开始）"));
+        return false;
     }
 
     if (bDevSessionStarted)
     {
-        return;
+        return true;
     }
 
     if (NetworkManager == nullptr)
     {
         UE_LOG(LogTemp, Warning, TEXT("[DevLogin] NetworkManager 不可用，跳过开发期登录"));
-        return;
+        return false;
     }
 
     if (!NetworkManager->IsGatewayEnabled())
     {
         UE_LOG(LogTemp, Warning, TEXT("[DevLogin] 网关未启用（ENDLESTOWER_WITH_PROTOBUF=0），跳过开发期登录"));
-        return;
+        return false;
     }
 
     bDevSessionStarted = true;
@@ -169,6 +177,12 @@ void UEndlessTowerGameInstance::StartDevGatewaySession()
         else
         {
             UE_LOG(LogTemp, Warning, TEXT("[DevLogin] 网关连接断开: %s"), *Reason);
+
+            // auth 都没完成就断开：服务端爬塔不可能开始，让 GameMode 走本地兜底
+            if (!bIsLoggedIn && TowerManager)
+            {
+                TowerManager->ReportServerUnavailable(FString::Printf(TEXT("网关连接失败/断开：%s"), *Reason));
+            }
         }
     });
 
@@ -176,7 +190,55 @@ void UEndlessTowerGameInstance::StartDevGatewaySession()
     {
         UE_LOG(LogTemp, Warning, TEXT("[DevLogin] ConnectToGateway 返回 false，检查 [Network] GatewayUrl 与 protobuf 开关"));
         bDevSessionStarted = false;
+        return false;
     }
+
+    UE_LOG(LogTemp, Log, TEXT("[DevLogin] 已发起网关连接：%s，等待 auth_ok"),
+        *NetworkManager->GetGatewayUrl());
+    return true;
+}
+
+void UEndlessTowerGameInstance::LogDevConfigResolution()
+{
+    const TCHAR* Section = TEXT("/Script/EndlessTower.EndlessTowerGameInstance");
+
+    // 合并后的 Game.ini（DefaultGame.ini + Saved/Config/<Platform>/Game.ini）
+    bool bMergedValue = false;
+    const bool bFoundInIni = GConfig->GetBool(Section, TEXT("bDevMockLogin"), bMergedValue, GGameIni);
+
+    // 用户本地覆盖文件：Saved/Config 下的 Game.ini
+    TArray<FString> OverrideFiles;
+    const FString SavedConfigDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Config"));
+    TArray<FString> GameIniFiles;
+    IFileManager::Get().FindFilesRecursive(GameIniFiles, *SavedConfigDir, TEXT("Game.ini"), true, false);
+
+    for (const FString& File : GameIniFiles)
+    {
+        FString Content;
+        if (FFileHelper::LoadFileToString(Content, *File) && Content.Contains(TEXT("bDevMockLogin")))
+        {
+            OverrideFiles.Add(File);
+        }
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[Config] bDevMockLogin 最终值=%s（Game.ini %s，合并值=%s）；Saved/Config 覆盖文件 %d 个"),
+        bDevMockLogin ? TEXT("True") : TEXT("False"),
+        bFoundInIni ? TEXT("含该键") : TEXT("无该键"),
+        bMergedValue ? TEXT("True") : TEXT("False"),
+        OverrideFiles.Num());
+
+    for (const FString& File : OverrideFiles)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[Config] 本地配置覆盖：%s 设置了 bDevMockLogin，以最终值为准"), *File);
+    }
+
+    if (bFoundInIni && bMergedValue != bDevMockLogin)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[Config] bDevMockLogin 运行时值(%s)与合并配置(%s)不一致，可能被代码/蓝图默认值覆盖"),
+            bDevMockLogin ? TEXT("True") : TEXT("False"), bMergedValue ? TEXT("True") : TEXT("False"));
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[Config] DevMockSteamId=%s（auth 票据 mock:<steam_id>）"), *DevMockSteamId);
 }
 
 void UEndlessTowerGameInstance::SendDevAuth()
@@ -187,9 +249,9 @@ void UEndlessTowerGameInstance::SendDevAuth()
     }
 
     const FString Ticket = FString::Printf(TEXT("mock:%s"), *DevMockSteamId);
-    UE_LOG(LogTemp, Log, TEXT("[DevLogin] 发送 auth 帧 ticket=%s"), *Ticket);
+    UE_LOG(LogTemp, Log, TEXT("[DevLogin] → auth ticket=%s"), *Ticket);
 
-    NetworkManager->SendAuth(Ticket, [this](const FGatewayFrame& Frame)
+    const FString FrameId = NetworkManager->SendAuth(Ticket, [this](const FGatewayFrame& Frame)
     {
         if (Frame.Type == EGatewayFrameType::AuthOk)
         {
@@ -221,7 +283,26 @@ void UEndlessTowerGameInstance::SendDevAuth()
             UIManager->ShowError(FString::Printf(TEXT("网关登录失败 %d %s"),
                 Frame.Code, *ETGatewayErrorCode::GetErrorMessage(Frame.Code)));
         }
+
+        // auth 失败：客户端不可能拿到 steam_id，服务端爬塔无法开始 → 走本地兜底
+        if (TowerManager)
+        {
+            TowerManager->ReportServerUnavailable(FString::Printf(TEXT("auth 失败 %d"), Frame.Code));
+        }
     });
+
+    if (FrameId.IsEmpty())
+    {
+        UE_LOG(LogTemp, Error, TEXT("[DevLogin] auth 帧发送失败（网关未连接或已停用）"));
+        if (UIManager)
+        {
+            UIManager->ShowError(TEXT("auth 帧发送失败，网关不可用"));
+        }
+        if (TowerManager)
+        {
+            TowerManager->ReportServerUnavailable(TEXT("auth 帧发送失败"));
+        }
+    }
 }
 
 void UEndlessTowerGameInstance::RefreshPlayerSnapshotFromGateway()

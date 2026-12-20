@@ -73,6 +73,16 @@ protected:
     /** 服务端模式下按 GenerateFloor 下发的参数铺层（含布局摘要回填） */
     void BuildFloorFromServer(const FTowerFloorParams& Params);
 
+    /** 服务端链路失败时的本地兜底层（默认 seed / 3 房间 / 3 假人），保证不空场 */
+    void EnsurePlaceholderFloor(const FString& Reason);
+    void BuildPlaceholderFloor(const FString& Reason);
+
+    /** 打印实际生效的 bDevMockLogin / bUseServerTower / GatewayUrl（受 Saved/Config 覆盖） */
+    void LogEffectiveConfig();
+
+    /** 等服务端楼层参数超时：仍无层则铺占位层 */
+    void OnServerFloorTimeout();
+
     UTowerManager* GetTowerManager();
 
     /** 下一帧真正销毁旧层并铺新层，避免在传送门自身的 Overlap 回调里销毁它 */
@@ -110,6 +120,12 @@ protected:
     TObjectPtr<APlayerStart> SafePlayerStart;
 
     bool bAdvancingFloor = false;
+
+    /** 当前层是「服务端不可用」时的本地占位层：传送门走本地推进，服务端回包后自动替换 */
+    bool bUsingPlaceholderFloor = false;
+
+    /** 服务端楼层参数等待超时：超时仍无层就铺占位层，保证不空场 */
+    FTimerHandle ServerFloorTimeoutHandle;
 
     void ResolveFloorOrigin();
     void SpawnSafePlayerStart(const FVector& Location, const FRotator& Rotation);

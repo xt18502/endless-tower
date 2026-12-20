@@ -128,10 +128,31 @@ void ATowerFloorActor::BuildLayout(const FTowerFloorParams& Params)
     Portal = nullptr;
     AliveDummies = 0;
 
-    // 同一 (Seed, Floor) 必然得到同一布局；服务端模式下种子由 GenerateFloor 下发
-    FRandomStream Rng(Params.FloorSeed);
+    // 服务端字段可能在 0/缺失时被上层兜底，这里再守一道，绝不铺出 0 房间 / 0 假人
+    if (Seed == 0)
+    {
+        Seed = 20261219 + FMath::Max(1, FloorNumber) * 7919;
+        UE_LOG(LogTemp, Warning, TEXT("[TowerFloor] 种子为 0，回退默认种子 seed=%d"), Seed);
+    }
 
-    const int32 NumRooms = FMath::Clamp(Params.RoomCount, 1, 12);
+    int32 NumRooms = Params.RoomCount;
+    if (NumRooms <= 0)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[TowerFloor] RoomCount=%d 非法，回退 3 间房"), Params.RoomCount);
+        NumRooms = 3;
+    }
+    NumRooms = FMath::Clamp(NumRooms, 1, 12);
+
+    int32 DummyCount = Params.MonsterBudget;
+    if (DummyCount <= 0)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[TowerFloor] MonsterBudget=%d 非法，回退 3 只怪"), Params.MonsterBudget);
+        DummyCount = 3;
+    }
+
+    // 同一 (Seed, Floor) 必然得到同一布局；服务端模式下种子由 GenerateFloor 下发
+    FRandomStream Rng(Seed);
+
     // 墙高 600：角色跳跃约 90cm，任何跳跃都翻不出去
     constexpr float WallHeight = 600.0f;
     constexpr float DoorGap = 300.0f;
@@ -213,7 +234,6 @@ void ATowerFloorActor::BuildLayout(const FTowerFloorParams& Params)
     UE_LOG(LogTemp, Log, TEXT("[TowerFloor] 出生点 (%.0f, %.0f, %.0f)，距最近墙 %.0fcm"),
         StartLocation.X, StartLocation.Y, StartLocation.Z, GetDistanceToNearestWall(StartLocation));
 
-    const int32 DummyCount = FMath::Max(1, Params.MonsterBudget);
     SpawnDummies(Rng, DummyCount);
     AliveDummies = Dummies.Num();
 

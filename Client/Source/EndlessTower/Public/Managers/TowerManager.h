@@ -139,6 +139,12 @@ public:
 
     const FTowerFloorParams& GetServerFloorParams() const { return ServerFloorParams; }
 
+    /** 服务端链路不可用（auth / GenerateFloor / RPC 失败）时回调，GameMode 用它铺本地占位层 */
+    void SetServerFailureHandler(TFunction<void(const FString&)> InHandler);
+
+    /** 上报服务端链路不可用：只记录并回调，不自动重试（重试由玩家再次进传送门触发） */
+    void ReportServerUnavailable(const FString& Reason);
+
 protected:
     FPlayerTowerProgress TowerProgress;
     const int32 EliteInterval = 10;
@@ -198,4 +204,7 @@ private:
     FString CombatId;
 
     TFunction<void(const FTowerFloorParams&)> FloorReadyHandler;
+
+    /** 服务端链路失败回调：GameMode 收到后铺本地占位层，避免空场 */
+    TFunction<void(const FString&)> ServerFailureHandler;
 };

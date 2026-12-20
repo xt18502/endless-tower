@@ -9,6 +9,16 @@
 #include "Network/ServiceClients.h"
 #include "ProtoGenSupport/EndlessTowerProto.h"
 
+namespace
+{
+    /** 服务端回包缺字段时的兜底值：避免铺出 0 房间 / 0 假人的空层 */
+    constexpr int32 DefaultRoomCount = 3;
+    constexpr int32 DefaultMonsterBudget = 3;
+
+    /** 服务端没下发种子时的本地回退种子（与服务端模式无关，仅用于占位层） */
+    constexpr int32 DefaultFloorSeed = 20261219;
+}
+
 #if ENDLESTOWER_WITH_PROTOBUF
 namespace
 {
@@ -263,6 +273,7 @@ void UTowerManager::StartServerTower(uint64 InSteamId)
     if (ServerSteamId == 0)
     {
         UE_LOG(LogTemp, Warning, TEXT("[Tower] steam_id 为 0（尚未登录），跳过服务端爬塔"));
+        ReportServerUnavailable(TEXT("尚未登录（steam_id=0）"));
         return;
     }
 
@@ -274,6 +285,7 @@ void UTowerManager::StartServerTower(uint64 InSteamId)
             bLoggedServerDisabled = true;
             UE_LOG(LogTemp, Warning, TEXT("[Tower] 网关不可用，服务端爬塔停用（检查 bEnableProtobuf 与 [Network] GatewayUrl）"));
         }
+        ReportServerUnavailable(TEXT("网关不可用（protobuf 未启用或未连接）"));
         return;
     }
 
@@ -285,7 +297,23 @@ void UTowerManager::StartServerTower(uint64 InSteamId)
         bLoggedServerDisabled = true;
         UE_LOG(LogTemp, Warning, TEXT("[Tower] ENDLESTOWER_WITH_PROTOBUF=0，服务端爬塔停用（客户端保持本地塔层）"));
     }
+    ReportServerUnavailable(TEXT("ENDLESTOWER_WITH_PROTOBUF=0（编译开关未开）"));
 #endif
+}
+
+void UTowerManager::SetServerFailureHandler(TFunction<void(const FString&)> InHandler)
+{
+    ServerFailureHandler = MoveTemp(InHandler);
+}
+
+void UTowerManager::ReportServerUnavailable(const FString& Reason)
+{
+    UE_LOG(LogTemp, Warning, TEXT("[Tower] 服务端链路不可用：%s"), *Reason);
+
+    if (ServerFailureHandler)
+    {
+        ServerFailureHandler(Reason);
+    }
 }
 
 void UTowerManager::RequestProgress()
@@ -306,11 +334,14 @@ void UTowerManager::RequestProgress()
     TowerClimbService::GetTowerProgressRequest Request;
     Request.set_steam_id(ServerSteamId);
 
+    UE_LOG(LogTemp, Log, TEXT("[Tower] → GetTowerProgress steam_id=%llu"), static_cast<unsigned long long>(ServerSteamId));
+
     TowerClient->GetTowerProgress(SerializeTowerProto(Request), [this](const FGatewayFrame& Frame)
     {
         if (Frame.Type == EGatewayFrameType::Error)
         {
             HandleGatewayError(TEXT("GetTowerProgress"), Frame);
+            ReportServerUnavailable(FString::Printf(TEXT("GetTowerProgress 网关错误 %d"), Frame.Code));
             // 拉不到进度也继续请求第 1 层，由服务端判定 4007/-9
             RequestGenerateFloor(1);
             return;
@@ -320,6 +351,8 @@ void UTowerManager::RequestProgress()
         if (!Response.ParseFromArray(Frame.Payload.GetData(), Frame.Payload.Num()))
         {
             UE_LOG(LogTemp, Error, TEXT("[Tower] GetTowerProgress 响应解析失败（%d 字节）"), Frame.Payload.Num());
+            Notify(TEXT("GetTowerProgress 响应解析失败"), true);
+            ReportServerUnavailable(TEXT("GetTowerProgress 响应解析失败"));
             RequestGenerateFloor(1);
             return;
         }
@@ -372,11 +405,15 @@ void UTowerManager::RequestGenerateFloor(int32 FloorNumber)
     // 注意：std::string 字段不能塞 TEXT()（MSVC 下 wchar_t* 无法转换）
     Request.set_client_version("0.1.0-dev");
 
+    UE_LOG(LogTemp, Log, TEXT("[Tower] → GenerateFloor floor=%d pcg_version=%u client_version=0.1.0-dev steam_id=%llu"),
+        TargetFloor, TowerPcgVersion, static_cast<unsigned long long>(ServerSteamId));
+
     TowerClient->GenerateFloor(SerializeTowerProto(Request), [this](const FGatewayFrame& Frame)
     {
         if (Frame.Type == EGatewayFrameType::Error)
         {
             HandleGatewayError(TEXT("GenerateFloor"), Frame);
+            ReportServerUnavailable(FString::Printf(TEXT("GenerateFloor 网关错误 %d"), Frame.Code));
             return;
         }
 
@@ -385,12 +422,14 @@ void UTowerManager::RequestGenerateFloor(int32 FloorNumber)
         {
             UE_LOG(LogTemp, Error, TEXT("[Tower] GenerateFloor 响应解析失败（%d 字节）"), Frame.Payload.Num());
             Notify(TEXT("楼层参数解析失败"), true);
+            ReportServerUnavailable(TEXT("GenerateFloor 响应解析失败"));
             return;
         }
 
         if (Response.error_code() != 0)
         {
             HandleBusinessError(TEXT("GenerateFloor"), Response.error_code());
+            ReportServerUnavailable(FString::Printf(TEXT("GenerateFloor 业务错误 %d"), Response.error_code()));
             return;
         }
 
@@ -418,11 +457,41 @@ void UTowerManager::RequestGenerateFloor(int32 FloorNumber)
             Params.ItemPool.Add(static_cast<int32>(Response.item_pool(Index)));
         }
 
+        if (Params.FloorNumber <= 0)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[Tower] GenerateFloor 未下发 floor_number，按请求层 %d 处理"), ServerFloor);
+            Params.FloorNumber = ServerFloor;
+        }
+
+        if (Params.FloorSeed == 0)
+        {
+            Params.FloorSeed = DefaultFloorSeed + Params.FloorNumber * 7919;
+            UE_LOG(LogTemp, Warning, TEXT("[Tower] GenerateFloor 未下发 floor_seed（0/缺失），回退默认种子 %d"), Params.FloorSeed);
+        }
+
+        if (Params.RoomCount <= 0)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[Tower] GenerateFloor 未下发 room_count（0/缺失），使用默认 %d 间房"), DefaultRoomCount);
+            Params.RoomCount = DefaultRoomCount;
+        }
+
+        if (Params.MonsterBudget <= 0)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[Tower] GenerateFloor 未下发 monster_budget（0/缺失），使用默认 %d 只怪"), DefaultMonsterBudget);
+            Params.MonsterBudget = DefaultMonsterBudget;
+        }
+
+        if (Params.MonsterPool.Num() == 0)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[Tower] GenerateFloor 未下发 monster_pool，怪物 id 用层号派生占位值"));
+        }
+
         if (!Params.IsValid())
         {
             UE_LOG(LogTemp, Error, TEXT("[Tower] GenerateFloor 回包参数非法（floor=%d seed=%d）"),
                 Params.FloorNumber, Params.FloorSeed);
             Notify(TEXT("楼层参数非法"), true);
+            ReportServerUnavailable(TEXT("GenerateFloor 回包参数非法"));
             return;
         }
 
@@ -433,8 +502,8 @@ void UTowerManager::RequestGenerateFloor(int32 FloorNumber)
         bFloorBlocked = false;
         bAwaitingLayoutReport = false;
 
-        UE_LOG(LogTemp, Log, TEXT("[Tower] GenerateFloor OK floor=%d type=%d seed=%d rooms=%d budget=%d pool=%d difficulty=%d(%+d%%) digest=%s pcg=%d"),
-            Params.FloorNumber, Params.FloorType, Params.FloorSeed, Params.RoomCount, Params.MonsterBudget,
+        UE_LOG(LogTemp, Log, TEXT("[Tower] GenerateFloor OK error_code=%d floor=%d type=%d seed=%d rooms=%d budget=%d pool=%d difficulty=%d(%+d%%) digest=%s pcg=%d"),
+            Response.error_code(), Params.FloorNumber, Params.FloorType, Params.FloorSeed, Params.RoomCount, Params.MonsterBudget,
             Params.MonsterPool.Num(), Params.Difficulty, Params.DifficultyDelta, *Params.ParamsDigest, Params.PcgVersion);
 
         if (FloorReadyHandler)
@@ -494,6 +563,9 @@ void UTowerManager::ReportLayout()
     Request.set_floor_seed(static_cast<uint32>(ServerFloorParams.FloorSeed));
     Request.set_layout_digest(TCHAR_TO_UTF8(*LayoutDigest));
 
+    UE_LOG(LogTemp, Log, TEXT("[Tower] → ReportFloorLayout floor=%d seed=%d digest=%s"),
+        ServerFloor, ServerFloorParams.FloorSeed, *LayoutDigest);
+
     bAwaitingLayoutReport = true;
 
     TowerClient->ReportFloorLayout(SerializeTowerProto(Request), [this](const FGatewayFrame& Frame)
@@ -510,6 +582,7 @@ void UTowerManager::ReportLayout()
         if (!Response.ParseFromArray(Frame.Payload.GetData(), Frame.Payload.Num()))
         {
             UE_LOG(LogTemp, Error, TEXT("[Tower] ReportFloorLayout 响应解析失败（%d 字节）"), Frame.Payload.Num());
+            Notify(TEXT("ReportFloorLayout 响应解析失败"), true);
             return;
         }
 
@@ -599,6 +672,10 @@ void UTowerManager::BeginCombat()
     Request.set_difficulty(static_cast<uint32>(FMath::Max(0, ServerFloorParams.Difficulty)));
     Request.set_pcg_version(static_cast<uint32>(FMath::Max<int32>(0, ServerFloorParams.PcgVersion)));
 
+    UE_LOG(LogTemp, Log, TEXT("[Tower] → BeginCombat floor=%d seed=%d params_digest=%s difficulty=%d pcg=%d"),
+        ServerFloor, ServerFloorParams.FloorSeed, *ServerFloorParams.ParamsDigest,
+        ServerFloorParams.Difficulty, ServerFloorParams.PcgVersion);
+
     CombatClient->BeginCombat(SerializeTowerProto(Request), [this](const FGatewayFrame& Frame)
     {
         if (Frame.Type == EGatewayFrameType::Error)
@@ -686,6 +763,9 @@ void UTowerManager::SubmitCombatResult()
         Request.add_defeated_monster_ids(static_cast<uint32>(MonsterId));
     }
 
+    UE_LOG(LogTemp, Log, TEXT("[Tower] → SubmitCombatResult combat_id=%s floor=%d 怪物=%d duration=%ums digest=%s"),
+        *CombatId, ServerFloor, ServerMonsterIds.Num(), DurationMs, *LayoutDigest);
+
     CombatClient->SubmitCombatResult(SerializeTowerProto(Request), [this](const FGatewayFrame& Frame)
     {
         if (Frame.Type == EGatewayFrameType::Error)
@@ -760,6 +840,9 @@ void UTowerManager::CompleteFloorOnServer(const FString& SettlementId, int32 Att
     Request.set_is_retry(false);
 
     const int32 ClearedFloor = ServerFloor;
+
+    UE_LOG(LogTemp, Log, TEXT("[Tower] → CompleteFloor floor=%d settlement_id=%s attempt=%d"),
+        ClearedFloor, *SettlementId, Attempt);
 
     TowerClient->CompleteFloor(SerializeTowerProto(Request), [this, SettlementId, ClearedFloor, Attempt](const FGatewayFrame& Frame)
     {

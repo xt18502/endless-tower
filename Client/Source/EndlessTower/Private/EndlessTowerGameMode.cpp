@@ -30,8 +30,9 @@ void AEndlessTowerGameMode::BeginPlay()
     // Initialize game systems
     InitializeGameSystems();
 
-    // Show main menu
     UEndlessTowerGameInstance* GameInstance = Cast<UEndlessTowerGameInstance>(GetGameInstance());
+
+    // Show main menu
     if (GameInstance)
     {
         UUIManager* UIManager = GameInstance->GetUIManager();
@@ -39,9 +40,6 @@ void AEndlessTowerGameMode::BeginPlay()
         {
             UIManager->ShowMainMenu();
         }
-
-        // 开发期登录（默认关闭，见 DefaultGame.ini）：连网关 → auth(mock:<id>) → 拉金币/等级刷 HUD
-        GameInstance->StartDevGatewaySession();
     }
 
     UE_LOG(LogTemp, Log, TEXT("EndlessTowerGameMode BeginPlay"));
@@ -49,28 +47,156 @@ void AEndlessTowerGameMode::BeginPlay()
     // 塔层原点：默认取地图 PlayerStart，也可用固定点（地图自带墙体压住出生点时）
     ResolveFloorOrigin();
 
+    // 先打印实际生效的配置（DefaultGame.ini 可能被 Saved/Config 覆盖）
+    LogEffectiveConfig();
+
     if (UTowerManager* Tower = GetTowerManager())
     {
         Tower->SetServerDriven(bUseServerTower);
-    }
+        // 服务端链路任何一步失败：立刻铺本地占位层，避免空场
+        Tower->SetServerFailureHandler([this](const FString& Reason)
+        {
+            EnsurePlaceholderFloor(Reason);
+        });
 
-    if (bUseServerTower)
-    {
-        // 服务端驱动：楼层参数要等 auth_ok 之后由 TowerClimbService.GenerateFloor 下发，
-        // 这里只注册铺层回调；连不上网关或 protobuf 关闭时 TowerManager 会打印原因并停在本层
-        if (UTowerManager* Tower = GetTowerManager())
+        if (bUseServerTower)
         {
             Tower->OnFloorReady([this](const FTowerFloorParams& Params)
             {
                 BuildFloorFromServer(Params);
             });
         }
+    }
 
-        UE_LOG(LogTemp, Log, TEXT("[GameMode] 服务端爬塔模式：等待 auth_ok 后由 TowerClimbService 下发楼层参数"));
+    if (bUseServerTower)
+    {
+        // 服务端驱动：楼层参数要等 auth_ok 之后由 TowerClimbService.GenerateFloor 下发。
+        // 开发登录没能启动（开关关闭 / protobuf 未编译 / 网关不可达）时不空等，直接给占位层。
+        const bool bSessionStarted = GameInstance ? GameInstance->StartDevGatewaySession() : false;
+        if (!bSessionStarted)
+        {
+            EnsurePlaceholderFloor(TEXT("开发登录未启动（bDevMockLogin 关闭 / protobuf 未启用 / 网关不可达）"));
+        }
+        else
+        {
+            // 连上了但迟迟没有回包（服务端 8003 未起 / 卡在 auth）也要兜底
+            GetWorldTimerManager().SetTimer(
+                ServerFloorTimeoutHandle, this, &AEndlessTowerGameMode::OnServerFloorTimeout, 5.0f, false);
+        }
+
+        UE_LOG(LogTemp, Log, TEXT("[GameMode] 服务端爬塔模式：会话%s，等待 GenerateFloor 下发楼层参数"),
+            bSessionStarted ? TEXT("已启动") : TEXT("未启动"));
     }
     else
     {
         BuildFloor(1);
+    }
+}
+
+void AEndlessTowerGameMode::OnServerFloorTimeout()
+{
+    if (CurrentFloorActor)
+    {
+        return;
+    }
+
+    EnsurePlaceholderFloor(TEXT("等待服务端楼层参数超时（5s）"));
+}
+
+void AEndlessTowerGameMode::LogEffectiveConfig()
+{
+    UEndlessTowerGameInstance* GameInstance = Cast<UEndlessTowerGameInstance>(GetGameInstance());
+    const bool bDevMockLogin = GameInstance ? GameInstance->IsDevMockLoginEnabled() : false;
+
+    FString GatewayUrl = TEXT("<NetworkManager 不可用>");
+    if (GameInstance && GameInstance->GetNetworkManager())
+    {
+        GatewayUrl = GameInstance->GetNetworkManager()->GetGatewayUrl();
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[Config] bDevMockLogin=%s bUseServerTower=%s bUseFixedFloorOrigin=%s FloorOrigin=(%.0f,%.0f,%.0f) GatewayUrl=%s"),
+        bDevMockLogin ? TEXT("True") : TEXT("False"),
+        bUseServerTower ? TEXT("True") : TEXT("False"),
+        bUseFixedFloorOrigin ? TEXT("True") : TEXT("False"),
+        FloorOrigin.X, FloorOrigin.Y, FloorOrigin.Z, *GatewayUrl);
+}
+
+void AEndlessTowerGameMode::EnsurePlaceholderFloor(const FString& Reason)
+{
+    // 已有服务端层不覆盖（那是玩家正在玩的层）；占位层已存在也不重复重建
+    if (CurrentFloorActor && !bUsingPlaceholderFloor)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[Fallback] 服务端链路失败（%s），但当前层来自服务端，保持不动"), *Reason);
+        return;
+    }
+
+    if (bUsingPlaceholderFloor && CurrentFloorActor)
+    {
+        UE_LOG(LogTemp, Log, TEXT("[Fallback] 已在本地占位层（%s）"), *Reason);
+        return;
+    }
+
+    BuildPlaceholderFloor(Reason);
+}
+
+void AEndlessTowerGameMode::BuildPlaceholderFloor(const FString& Reason)
+{
+    UWorld* World = GetWorld();
+    if (World == nullptr)
+    {
+        return;
+    }
+
+    if (CurrentFloorActor)
+    {
+        CurrentFloorActor->Destroy();
+        CurrentFloorActor = nullptr;
+    }
+
+    // 默认 seed / 3 房间 / 3 假人：服务端参数缺失时也能正常操作
+    FTowerFloorParams Placeholder;
+    Placeholder.FloorNumber = 1;
+    Placeholder.FloorType = 1;
+    Placeholder.FloorSeed = TowerSeed;
+    Placeholder.RoomCount = 3;
+    Placeholder.MonsterBudget = 3;
+    Placeholder.PcgVersion = 0;
+
+    CurrentFloor = Placeholder.FloorNumber;
+
+    FActorSpawnParameters SpawnParams;
+    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    CurrentFloorActor = World->SpawnActor<ATowerFloorActor>(
+        ATowerFloorActor::StaticClass(),
+        FloorOrigin,
+        FRotator::ZeroRotator,
+        SpawnParams);
+
+    if (CurrentFloorActor == nullptr)
+    {
+        UE_LOG(LogTemp, Error, TEXT("[Fallback] 本地占位层生成失败"));
+        return;
+    }
+
+    CurrentFloorActor->BuildFloorFromParams(Placeholder);
+
+    GetWorldTimerManager().ClearTimer(ServerFloorTimeoutHandle);
+
+    SpawnSafePlayerStart(CurrentFloorActor->GetStartLocation(), FRotator::ZeroRotator);
+    PlaceLocalPlayerAtStart();
+    UpdateFloorHUD();
+
+    bUsingPlaceholderFloor = true;
+
+    UE_LOG(LogTemp, Warning, TEXT("[Fallback] 服务端不可用（%s），已铺本地占位层：seed=%d 房间=%d 假人=%d"),
+        *Reason, Placeholder.FloorSeed, Placeholder.RoomCount, CurrentFloorActor->GetAliveDummyCount());
+
+    if (UEndlessTowerGameInstance* GameInstance = Cast<UEndlessTowerGameInstance>(GetGameInstance()))
+    {
+        if (UUIManager* UIManager = GameInstance->GetUIManager())
+        {
+            UIManager->ShowError(FString::Printf(TEXT("服务端不可用，已进入本地占位层（%s）"), *Reason), 6.0f);
+        }
     }
 }
 
@@ -122,6 +248,14 @@ void AEndlessTowerGameMode::BuildFloorFromServer(const FTowerFloorParams& Params
     {
         return;
     }
+
+    if (bUsingPlaceholderFloor)
+    {
+        UE_LOG(LogTemp, Log, TEXT("[Fallback] 服务端参数已到达，用服务端第 %d 层替换本地占位层"), Params.FloorNumber);
+        bUsingPlaceholderFloor = false;
+    }
+
+    GetWorldTimerManager().ClearTimer(ServerFloorTimeoutHandle);
 
     if (CurrentFloorActor)
     {
@@ -186,6 +320,14 @@ UTowerManager* AEndlessTowerGameMode::GetTowerManager()
 
 void AEndlessTowerGameMode::HandlePortalEntered()
 {
+    // 占位层没有服务端凭据：本地推进下一层，玩家可以继续玩
+    if (bUsingPlaceholderFloor)
+    {
+        UE_LOG(LogTemp, Log, TEXT("[Fallback] 占位层通关，本地推进下一层"));
+        AdvanceFloor();
+        return;
+    }
+
     if (UTowerManager* Tower = GetTowerManager())
     {
         if (Tower->IsServerDriven())
@@ -201,6 +343,8 @@ void AEndlessTowerGameMode::HandlePortalEntered()
 
 void AEndlessTowerGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    GetWorldTimerManager().ClearTimer(ServerFloorTimeoutHandle);
+
     // 退出前把当前层进度写回服务端（本地模式不联网）
     if (UTowerManager* Tower = GetTowerManager())
     {
