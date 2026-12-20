@@ -8,6 +8,12 @@ service SkillResonanceService {
     rpc GetResonanceBonus (GetResonanceBonusRequest) returns (GetResonanceBonusResponse);
     // 赛季重置同步编排第 7 步：由 SeasonService 同步调用，只清赛季标记、图鉴解锁状态保留
     rpc ResetSeasonCodex (ResetSeasonCodexRequest) returns (ResetSeasonCodexResponse);
+    // 解锁共鸣：写入 player_resonance，并登记图鉴（resonance_codex）
+    rpc UnlockResonance (UnlockResonanceRequest) returns (UnlockResonanceResponse);
+    // 装备/卸下共鸣：最多 3 组，priority 数值越小优先级越高
+    rpc EquipResonance (EquipResonanceRequest) returns (EquipResonanceResponse);
+    // 共鸣图鉴
+    rpc GetResonanceCodex (GetResonanceCodexRequest) returns (GetResonanceCodexResponse);
 }
 
 message CheckResonanceRequest {
@@ -57,4 +63,50 @@ message ResetSeasonCodexRequest {
 message ResetSeasonCodexResponse {
     int32 error_code = 1;
     uint32 reset_state = 2;     // 0 已重置（仅清 season_id 标记）；1 已跳过（幂等命中）
+}
+
+// 解锁共鸣：条件不满足返回 4115；重复解锁按幂等键返回 reset_state=1
+message UnlockResonanceRequest {
+    uint64 steam_id = 1;
+    uint32 resonance_id = 2;
+    string idempotency_key = 3;   // 业务单号，缺省使用 resonance:unlock:{steam}:{id}
+}
+
+message UnlockResonanceResponse {
+    int32 error_code = 1;         // 0 成功；4115 不满足解锁条件
+    uint32 resonance_id = 2;
+    bool unlocked = 3;
+    uint32 reset_state = 4;       // 0 本次解锁；1 幂等命中
+}
+
+// 装备共鸣：槽位 0~2，最多 3 组；4116 未解锁；4117 槽位已满/越界
+message EquipResonanceRequest {
+    uint64 steam_id = 1;
+    uint32 resonance_id = 2;
+    uint32 slot_index = 3;
+    uint32 priority = 4;          // 数值越小优先级越高
+    bool equip = 5;               // false 表示卸下
+}
+
+message EquipResonanceResponse {
+    int32 error_code = 1;
+    uint32 equipped_count = 2;
+}
+
+message GetResonanceCodexRequest {
+    uint64 steam_id = 1;
+}
+
+message GetResonanceCodexResponse {
+    int32 error_code = 1;
+    repeated CodexEntry entries = 2;
+}
+
+message CodexEntry {
+    uint32 codex_id = 1;
+    uint32 resonance_level = 2;
+    bool unlocked = 3;
+    repeated string skill_tag_set = 4;
+    uint32 season_id = 5;
+    uint64 unlock_time = 6;
 }

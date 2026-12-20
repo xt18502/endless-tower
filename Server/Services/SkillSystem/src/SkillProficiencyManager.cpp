@@ -1,5 +1,6 @@
 #include "SkillProficiencyManager.h"
 #include "../../../Common/include/Logger.h"
+#include "../../../Common/include/TimeUtil.h"
 #include "../../../Common/include/DatabasePool.h"
 #include <sstream>
 
@@ -85,7 +86,7 @@ std::shared_ptr<PlayerProficiency> SkillProficiencyManager::GetProficiency(uint6
 
     if (db->Query(sql.str()) && db->NextRow())
     {
-        MYSQL_ROW row = mysql_fetch_row(db->GetResult());
+        MYSQL_ROW row = db->GetRow();
         proficiency->steam_id = std::stoull(row[0]);
         proficiency->skill_id = std::stoul(row[1]);
         proficiency->proficiency_level = std::stoul(row[2]);

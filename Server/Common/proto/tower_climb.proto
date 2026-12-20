@@ -52,6 +52,7 @@ message GenerateFloorResponse {
     uint32 recommended_power = 13;
     string params_digest = 14;         // 参数摘要，BeginCombat 必须回传
     uint32 pcg_version = 15;
+    int32 difficulty_delta = 16;       // 相对玩家等级的难度偏移（百分比，-15~+15）
 }
 
 // 客户端生成完成后登记布局摘要（服务端不保存布局明细，只保存摘要用于结算比对）

@@ -22,6 +22,14 @@ public:
     bool GetBool(const std::string& section, const std::string& key, bool default_value = false);
     Json GetJson(const std::string& section, const std::string& key);
 
+    // service_config.json 中 services 数组的查询
+    Json GetServiceConfig(const std::string& service_name) const;
+    uint16_t GetServicePort(const std::string& service_name, uint16_t default_port) const;
+    std::string GetServiceHost(const std::string& service_name, const std::string& default_host = "0.0.0.0") const;
+
+    const std::string& GetConfigPath() const { return config_path_; }
+    bool IsLoaded() const { return !config_.is_null() && !config_.empty(); }
+
 private:
     ConfigManager() = default;
     ~ConfigManager() = default;

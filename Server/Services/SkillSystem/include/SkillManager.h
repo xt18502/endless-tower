@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -60,9 +61,16 @@ public:
 
     bool IsSkillAvailable(uint64_t steam_id, uint32_t skill_id);
     bool CanEquipSkill(uint64_t steam_id, uint32_t slot_index);
+    static uint32_t MaxEquipSlots() { return 6; }
 
     std::vector<std::shared_ptr<PlayerSkill>> GetPlayerSkills(uint64_t steam_id);
+    std::shared_ptr<PlayerSkill> GetPlayerSkill(uint64_t steam_id, uint32_t skill_id);
     bool SavePlayerSkill(const PlayerSkill& skill);
+
+    // 装备：同一槽位已有技能时先卸下（事务内完成），槽位冲突不报错
+    bool EquipSkill(uint64_t steam_id, uint32_t skill_id, uint32_t slot_index);
+    // 卸下：未装备时也返回成功（幂等）
+    bool UnequipSkill(uint64_t steam_id, uint32_t skill_id);
 
 private:
     SkillManager() = default;

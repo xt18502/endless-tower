@@ -1,0 +1,9 @@
+add_endless_service(ItemService
+    SOURCES
+        src/main.cpp
+        src/ItemServiceImpl.cpp
+        src/ItemIdempotency.cpp
+    HEADERS
+        include/ItemServiceImpl.h
+        include/ItemIdempotency.h
+)

@@ -19,7 +19,8 @@ void ServiceClient::Initialize()
         {"SeasonService", "127.0.0.1:8005"},
         {"TradingService", "127.0.0.1:8006"},
         {"SteamService", "127.0.0.1:8007"},
-        {"AntiCheatService", "127.0.0.1:8008"}
+        {"AntiCheatService", "127.0.0.1:8008"},
+        {"ItemService", "127.0.0.1:8009"}
     };
 
     for (const auto& [name, addr] : addresses_)

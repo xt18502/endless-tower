@@ -148,3 +148,40 @@ Json ConfigManager::GetJson(const std::string& section, const std::string& key)
     }
     return Json();
 }
+
+Json ConfigManager::GetServiceConfig(const std::string& service_name) const
+{
+    if (!config_.contains("services") || !config_["services"].is_array())
+    {
+        return Json();
+    }
+
+    for (const auto& service : config_["services"])
+    {
+        if (service.value("name", std::string()) == service_name)
+        {
+            return service;
+        }
+    }
+    return Json();
+}
+
+uint16_t ConfigManager::GetServicePort(const std::string& service_name, uint16_t default_port) const
+{
+    Json service = GetServiceConfig(service_name);
+    if (!service.is_null() && service.contains("port"))
+    {
+        return static_cast<uint16_t>(service.value("port", static_cast<int>(default_port)));
+    }
+    return default_port;
+}
+
+std::string ConfigManager::GetServiceHost(const std::string& service_name, const std::string& default_host) const
+{
+    Json service = GetServiceConfig(service_name);
+    if (!service.is_null() && service.contains("host"))
+    {
+        return service.value("host", default_host);
+    }
+    return default_host;
+}

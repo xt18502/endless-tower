@@ -49,6 +49,16 @@ namespace ErrorCode
     constexpr int32_t SEASON_POINTS_LIMIT = 4111;        // 赛季积分已达上限
     constexpr int32_t SEASON_CLAIM_INVALID = 4113;       // 奖励不存在或已过期
     constexpr int32_t SEASON_CLAIM_NOT_ALLOWED = 4114;   // 不满足领取条件
+
+    // 4115-4117：技能共鸣（skill_resonance.proto）
+    constexpr int32_t RESONANCE_CONDITION_NOT_MET = 4115;  // 不满足解锁条件
+    constexpr int32_t RESONANCE_NOT_UNLOCKED = 4116;       // 共鸣未解锁
+    constexpr int32_t RESONANCE_SLOT_FULL = 4117;          // 共鸣槽位已满或越界
+
+    // 4118-4120：自由交易（trading.proto）
+    constexpr int32_t TRADE_LIMIT_EXCEEDED = 4118;   // 超出每日/挂单/冷却限额
+    constexpr int32_t TRADE_LISTING_INVALID = 4119;  // 挂单不存在、已售或已下架
+    constexpr int32_t TRADE_ITEM_NOT_ALLOWED = 4120; // 不在可交易白名单
 }
 
 namespace ServicePort

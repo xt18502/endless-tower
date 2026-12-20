@@ -39,3 +39,8 @@ Client/Source/EndlessTower/Private/ProtoGen/
 
 # 一键脚本可能自动 bootstrap 的独立 vcpkg（体积大，不入库）
 Client/Source/ThirdParty/vcpkg/
+
+# 服务端构建产物与运行日志
+Server/build/
+Server/out/
+Server/logs/

@@ -67,13 +67,15 @@
       "port": 3306,
       "username": "root",
       "password": "password",
-      "database": "endless_tower"
+      "database": "endless_tower",
+      "pool_size": 8
     },
     "redis": {
       "host": "127.0.0.1",
       "port": 6379,
       "password": "",
-      "db": 0
+      "db": 0,
+      "pool_size": 4
     },
     "tcaplusdb": {
       "endpoint": "http://tcaplusdb.example.com",
@@ -84,8 +86,156 @@
   },
   "steam": {
     "app_id": 123456,
+    "web_api_key": "",
+    "web_api_base": "https://api.steampowered.com",
+    "web_api_timeout_ms": 5000,
     "sdk_path": "../Client/Plugins/Steamworks SDK",
     "vac_enabled": true,
     "easy_anti_cheat_enabled": true
+  },
+  "security": {
+    "internal_service_token": "dev-only-change-me"
+  },
+  "season": {
+    "current_season_id": 1,
+    "season_name": "Season 1: The Beginning",
+    "start_time": 0,
+    "end_time": 0,
+    "state": 1,
+    "daily_points_limit": 300,
+    "weekly_points_limit": 1000,
+    "task_points": 100,
+    "tier_thresholds": [0, 300, 800, 1500, 3000],
+    "initial_points": 0,
+    "step_timeout_ms": 30000,
+    "batch_size": 5000,
+    "reward_tiers": [
+      {
+        "max_rank": 1,
+        "reward_id": 1001,
+        "reward_type": 1,
+        "items": [{ "item_id": 9001, "count": 1 }],
+        "currencies": [{ "currency_type": "diamond", "amount": 500 }]
+      },
+      {
+        "max_rank": 10,
+        "reward_id": 1002,
+        "reward_type": 2,
+        "items": [{ "item_id": 9002, "count": 1 }],
+        "currencies": [{ "currency_type": "gold", "amount": 1000 }]
+      },
+      {
+        "max_rank": 100,
+        "reward_id": 1003,
+        "reward_type": 3,
+        "items": [],
+        "currencies": [{ "currency_type": "gold", "amount": 200 }]
+      }
+    ],
+    "services": {
+      "CharacterGrowthService": "127.0.0.1:8001",
+      "SkillSystemService": "127.0.0.1:8002",
+      "TowerClimbService": "127.0.0.1:8003",
+      "SkillResonanceService": "127.0.0.1:8004",
+      "ItemService": "127.0.0.1:8009"
+    }
+  },
+  "tower": {
+    "layout_ttl_seconds": 1800,
+    "settlement_ttl_seconds": 604800,
+    "gold_per_floor": 50,
+    "exp_per_floor": 100,
+    "points_per_floor": 10
+  },
+  "skill_system": {
+    "season_skill_ids": [5001],
+    "upgrade_idempotency_ttl_seconds": 604800,
+    "skill_tags": {
+      "1": ["damage", "physical"],
+      "2": ["fire", "aoe"],
+      "3": ["swift", "control"],
+      "4": ["lightning", "ice", "shadow"],
+      "1001": ["fire", "aoe"],
+      "1002": ["ice", "control"],
+      "5001": ["season", "frost"]
+    }
+  },
+  "resonance": {
+    "max_slots": 3,
+    "skill_level_bonus_per_level": 0.01,
+    "proficiency_bonus_per_level": 0.005,
+    "entries": [
+      { "id": 1, "type": "basic", "tags": ["damage", "physical"], "bonus": 0.10 },
+      { "id": 2, "type": "basic", "tags": ["fire", "aoe"], "bonus": 0.10 },
+      {
+        "id": 101,
+        "type": "advanced",
+        "skill_ids": [1, 2, 3],
+        "tags": ["damage", "fire", "swift"],
+        "bonus": 0.25
+      },
+      {
+        "id": 201,
+        "type": "ultimate",
+        "tags": ["lightning", "ice", "shadow"],
+        "bonus": 0.50
+      }
+    ]
+  },
+  "character_growth": {
+    "cache_ttl_seconds": 7200,
+    "levelup_idempotency_ttl_seconds": 604800
+  },
+  "gateway": {
+    "jwt_secret": "dev-only-change-me",
+    "token_ttl_seconds": 7200,
+    "rate_limit_per_second": 30,
+    "rate_limit_burst": 60,
+    "replay_window_seconds": 300,
+    "rpc_timeout_ms": 5000,
+    "allow_mock_ticket": true,
+    "steam_app_id": 0,
+    "steam_web_api_key": "",
+    "services": {
+      "CharacterGrowthService": "127.0.0.1:8001",
+      "SkillSystemService": "127.0.0.1:8002",
+      "TowerClimbService": "127.0.0.1:8003",
+      "SkillResonanceService": "127.0.0.1:8004",
+      "SeasonService": "127.0.0.1:8005",
+      "TradingService": "127.0.0.1:8006",
+      "SteamService": "127.0.0.1:8007",
+      "AntiCheatService": "127.0.0.1:8008",
+      "ItemService": "127.0.0.1:8009"
+    }
+  },
+  "trading": {
+    "min_price": 100,
+    "max_price": 1000000,
+    "daily_listing_limit": 10,
+    "cooldown_seconds": 300,
+    "max_active_listings": 5,
+    "listing_ttl_seconds": 86400,
+    "tradeable_item_ids": [3001, 9001, 9002, 9003],
+    "item_rarity": {
+      "3001": "common",
+      "9001": "epic",
+      "9002": "rare",
+      "9003": "common"
+    },
+    "tax_rates": {
+      "common": 5,
+      "rare": 8,
+      "epic": 10
+    }
+  },
+  "item": {
+    "db_pool_size": 8,
+    "idempotency_ttl_seconds": 604800,
+    "default_bag_type": 1,
+    "bag_capacity": {
+      "1": 200,
+      "2": 200,
+      "3": 100
+    }
   }
 }
