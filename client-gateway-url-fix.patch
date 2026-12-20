@@ -1,0 +1,254 @@
+diff --git a/Client/Source/EndlessTower/Private/EndlessTowerGameMode.cpp b/Client/Source/EndlessTower/Private/EndlessTowerGameMode.cpp
+index 1b543bcbf510e847aed4c73d67cb19c60ef2f7b6..4a7279c8f49a7ab694ca57894e58229ab25771de 100644
+--- a/Client/Source/EndlessTower/Private/EndlessTowerGameMode.cpp
++++ b/Client/Source/EndlessTower/Private/EndlessTowerGameMode.cpp
+@@ -111,7 +111,9 @@ void AEndlessTowerGameMode::LogEffectiveConfig()
+     FString GatewayUrl = TEXT("<NetworkManager 不可用>");
+     if (GameInstance && GameInstance->GetNetworkManager())
+     {
+-        GatewayUrl = GameInstance->GetNetworkManager()->GetGatewayUrl();
++        GatewayUrl = FString::Printf(TEXT("%s（来源：%s）"),
++            *GameInstance->GetNetworkManager()->GetGatewayUrl(),
++            *GameInstance->GetNetworkManager()->GetGatewayUrlSource());
+     }
+ 
+     UE_LOG(LogTemp, Log, TEXT("[Config] bDevMockLogin=%s bUseServerTower=%s bUseFixedFloorOrigin=%s FloorOrigin=(%.0f,%.0f,%.0f) GatewayUrl=%s"),
+diff --git a/Client/Source/EndlessTower/Private/Managers/NetworkManager.cpp b/Client/Source/EndlessTower/Private/Managers/NetworkManager.cpp
+index 4af5c0b790743f48c3326d9ba990e9e2fea2172d..3752393c40f1a1a5a51ea976e06c57b0fc815e5b 100644
+--- a/Client/Source/EndlessTower/Private/Managers/NetworkManager.cpp
++++ b/Client/Source/EndlessTower/Private/Managers/NetworkManager.cpp
+@@ -1,6 +1,9 @@
+ #include "Managers/NetworkManager.h"
+ 
++#include "CoreGlobals.h"
++#include "HAL/FileManager.h"
+ #include "Misc/ConfigCacheIni.h"
++#include "Misc/FileHelper.h"
+ #include "Misc/Paths.h"
+ #include "Network/ClientErrorCodes.h"
+ #include "Network/ServiceClients.h"
+@@ -17,24 +20,123 @@ namespace
+ 
+     // 网关端口固定 8000（网关协议 §1）；正式环境 WSS 域名由配置覆盖
+     const TCHAR* const DefaultGatewayUrl = TEXT("ws://127.0.0.1:8000");
++
++    /**
++     * 规整网关地址：
++     *  - 去掉首尾空白（ini 里 `GatewayUrl=` 后面跟空格会得到 " "）；
++     *  - 允许只写 `127.0.0.1:8000`，自动补 `ws://`；
++     *  - 只接受 ws/wss，其它协议一律视为无效（返回空串）。
++     */
++    FString NormalizeGatewayUrl(const FString& InUrl)
++    {
++        FString Url = InUrl.TrimStartAndEnd();
++        if (Url.IsEmpty())
++        {
++            return FString();
++        }
++
++        if (!Url.Contains(TEXT("://")))
++        {
++            Url = FString::Printf(TEXT("ws://%s"), *Url);
++        }
++
++        if (!Url.StartsWith(TEXT("ws://")) && !Url.StartsWith(TEXT("wss://")))
++        {
++            return FString();
++        }
++
++        return Url;
++    }
++
++    /** Saved/Config/**/Game.ini 里写过 GatewayUrl 的行（含空值），用于定位覆盖来源 */
++    void CollectSavedGatewayOverrides(TArray<FString>& OutLines)
++    {
++        const FString SavedConfigDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Config"));
++
++        TArray<FString> GameIniFiles;
++        IFileManager::Get().FindFilesRecursive(GameIniFiles, *SavedConfigDir, TEXT("Game.ini"), true, false);
++
++        for (const FString& File : GameIniFiles)
++        {
++            FString Content;
++            if (!FFileHelper::LoadFileToString(Content, *File))
++            {
++                continue;
++            }
++
++            TArray<FString> Lines;
++            Content.ParseIntoArrayLines(Lines, false);
++            for (const FString& Line : Lines)
++            {
++                if (Line.Contains(GatewayUrlKey))
++                {
++                    // 原样打出 "文件 :: GatewayUrl=..."，空值一眼可见
++                    OutLines.Add(FString::Printf(TEXT("%s :: %s"), *File, *Line.TrimStartAndEnd()));
++                    break;
++                }
++            }
++        }
++    }
+ }
+ 
+ bool UNetworkManager::Initialize()
+ {
+-    const FString ConfigPath = FPaths::ProjectConfigDir() / TEXT("DefaultGame.ini");
++    const FString ProjectIni = FPaths::ProjectConfigDir() / TEXT("DefaultGame.ini");
++
++    // 1) 合并配置：DefaultGame.ini + Saved/Config/<Platform>/Game.ini（编辑器里改的设置落这里）
++    FString MergedValue;
++    const bool bMergedFound = GConfig->GetString(NetworkSection, GatewayUrlKey, MergedValue, GGameIni);
+ 
+-    GConfig->GetString(NetworkSection, GatewayUrlKey, ConfiguredGatewayUrl, ConfigPath);
+-    if (ConfiguredGatewayUrl.IsEmpty())
++    // 2) 项目 ini 里的原始值（Saved 覆盖为空时用它兜底）
++    FString ProjectValue;
++    const bool bProjectFound = GConfig->GetString(NetworkSection, GatewayUrlKey, ProjectValue, ProjectIni);
++
++    TArray<FString> OverrideFiles;
++    CollectSavedGatewayOverrides(OverrideFiles);
++
++    const FString MergedUrl = NormalizeGatewayUrl(MergedValue);
++    const FString ProjectUrl = NormalizeGatewayUrl(ProjectValue);
++
++    FString UrlSource;
++    if (!MergedUrl.IsEmpty())
++    {
++        ConfiguredGatewayUrl = MergedUrl;
++        UrlSource = (MergedUrl == ProjectUrl) ? TEXT("项目 ini [Network]") : TEXT("Saved/Config 覆盖");
++    }
++    else if (!ProjectUrl.IsEmpty())
++    {
++        ConfiguredGatewayUrl = ProjectUrl;
++        UrlSource = TEXT("项目 ini [Network]（合并值为空或非法，已忽略覆盖）");
++    }
++    else
+     {
+         ConfiguredGatewayUrl = DefaultGatewayUrl;
+-        UE_LOG(LogTemp, Warning, TEXT("NetworkManager: [Network] GatewayUrl 未配置，回退到 %s"), DefaultGatewayUrl);
++        UrlSource = TEXT("默认值（配置缺失或为空）");
++        UE_LOG(LogTemp, Warning, TEXT("[Config] [Network] GatewayUrl 未配置或为空，回退默认 %s"), DefaultGatewayUrl);
++    }
++
++    UE_LOG(LogTemp, Log, TEXT("[Config] GatewayUrl section=%s key=%s project='%s'(found=%d) merged='%s'(found=%d) -> value=%s source=%s"),
++        NetworkSection, GatewayUrlKey, *ProjectValue, bProjectFound ? 1 : 0,
++        *MergedValue, bMergedFound ? 1 : 0, *ConfiguredGatewayUrl, *UrlSource);
++
++    ConfiguredGatewaySource = UrlSource;
++
++    if (bMergedFound && MergedValue.TrimStartAndEnd().IsEmpty())
++    {
++        UE_LOG(LogTemp, Warning, TEXT("[Config] Saved/Config 里的 GatewayUrl 是空串，已回退到 %s；"
++            "建议删掉该行或填 ws://127.0.0.1:8000"), *ConfiguredGatewayUrl);
++    }
++
++    for (const FString& OverrideLine : OverrideFiles)
++    {
++        UE_LOG(LogTemp, Warning, TEXT("[Config] 本地配置覆盖：%s（空值请删掉该行或填 ws://127.0.0.1:8000）"), *OverrideLine);
+     }
+ 
+-    GConfig->GetInt(NetworkSection, ReconnectAttemptsKey, MaxReconnectAttempts, ConfigPath);
+-    GConfig->GetFloat(NetworkSection, ReconnectDelayKey, ReconnectDelaySeconds, ConfigPath);
+-    GConfig->GetFloat(NetworkSection, HeartbeatIntervalKey, HeartbeatIntervalSeconds, ConfigPath);
+-    GConfig->GetInt(NetworkSection, RateLimitPerSecondKey, RateLimitPerSecond, ConfigPath);
+-    GConfig->GetInt(NetworkSection, RateLimitBurstKey, RateLimitBurst, ConfigPath);
++    GConfig->GetInt(NetworkSection, ReconnectAttemptsKey, MaxReconnectAttempts, ProjectIni);
++    GConfig->GetFloat(NetworkSection, ReconnectDelayKey, ReconnectDelaySeconds, ProjectIni);
++    GConfig->GetFloat(NetworkSection, HeartbeatIntervalKey, HeartbeatIntervalSeconds, ProjectIni);
++    GConfig->GetInt(NetworkSection, RateLimitPerSecondKey, RateLimitPerSecond, ProjectIni);
++    GConfig->GetInt(NetworkSection, RateLimitBurstKey, RateLimitBurst, ProjectIni);
+ 
+     FGatewayTransport::FOptions Options;
+     Options.Url = ConfiguredGatewayUrl;
+@@ -57,7 +159,8 @@ bool UNetworkManager::Initialize()
+     SteamClient = MakeShared<FSteamClient>(Transport);
+     AntiCheatClient = MakeShared<FAntiCheatClient>(Transport);
+ 
+-    UE_LOG(LogTemp, Log, TEXT("NetworkManager initialized, gateway=%s"), *ConfiguredGatewayUrl);
++    UE_LOG(LogTemp, Log, TEXT("NetworkManager initialized, gateway=%s（来源：%s）"),
++        *ConfiguredGatewayUrl, *ConfiguredGatewaySource);
+     return true;
+ }
+ 
+@@ -87,11 +190,19 @@ bool UNetworkManager::ConnectToGateway()
+ {
+     if (!Transport.IsValid() || !Transport->IsEnabled())
+     {
+-        UE_LOG(LogTemp, Warning, TEXT("NetworkManager: 网关未启用（ENDLESTOWER_WITH_PROTOBUF=0），跳过连接"));
++        UE_LOG(LogTemp, Warning, TEXT("NetworkManager: 网关未启用（ENDLESTOWER_WITH_PROTOBUF=0），跳过连接；地址=%s（来源：%s）"),
++            *GetGatewayUrl(), *ConfiguredGatewaySource);
++        return false;
++    }
++
++    UE_LOG(LogTemp, Log, TEXT("NetworkManager: 连接网关 %s（来源：%s）"), *Transport->GetUrl(), *ConfiguredGatewaySource);
++
++    if (Transport->GetUrl().IsEmpty())
++    {
++        UE_LOG(LogTemp, Error, TEXT("NetworkManager: 网关地址为空，已取消连接（检查 DefaultGame.ini [Network] GatewayUrl 与 Saved/Config 覆盖）"));
+         return false;
+     }
+ 
+-    UE_LOG(LogTemp, Log, TEXT("NetworkManager: 连接网关 %s"), *Transport->GetUrl());
+     Transport->Connect(EGatewayTokenCarrier::AuthFrame);
+     return true;
+ }
+diff --git a/Client/Source/EndlessTower/Private/Network/GatewayTransport.cpp b/Client/Source/EndlessTower/Private/Network/GatewayTransport.cpp
+index bdf170f5849d4df7f61a1d38d18baa42e9c9e860..168c41382952ccd41864df82440bdef3716f9a4c 100644
+--- a/Client/Source/EndlessTower/Private/Network/GatewayTransport.cpp
++++ b/Client/Source/EndlessTower/Private/Network/GatewayTransport.cpp
+@@ -30,6 +30,14 @@ TSharedRef<FGatewayTransport, ESPMode::ThreadSafe> FGatewayTransport::Create(con
+ FGatewayTransport::FGatewayTransport(const FOptions& InOptions)
+     : Options(InOptions)
+ {
++    // 空地址会让 WebSocket 报 "Bad protocol ''"：这里先兜一道，绝不把空串交给传输层
++    Options.Url = Options.Url.TrimStartAndEnd();
++    if (Options.Url.IsEmpty())
++    {
++        Options.Url = TEXT("ws://127.0.0.1:8000");
++        UE_LOG(LogTemp, Warning, TEXT("GatewayTransport: 传入的网关地址为空，回退默认 %s"), *Options.Url);
++    }
++
+     Options.MaxReconnectAttempts = FMath::Max(0, Options.MaxReconnectAttempts);
+     Options.HeartbeatIntervalSeconds = FMath::Max(1.0f, Options.HeartbeatIntervalSeconds);
+     Options.RateLimitPerSecond = FMath::Max(1, Options.RateLimitPerSecond);
+@@ -116,7 +124,17 @@ void FGatewayTransport::ConnectSocket()
+     }
+ 
+     const TWeakPtr<FGatewayTransport, ESPMode::ThreadSafe> WeakSelf = AsWeak();
+-    Socket = FWebSocketsModule::Get().CreateWebSocket(BuildConnectUrl(), FString(), UpgradeHeaders);
++
++    // 空串或非 ws/wss 地址会让 WebSockets 模块直接报 "Bad protocol ''"，这里提前拦截并回调失败
++    const FString ConnectUrl = BuildConnectUrl();
++    if (ConnectUrl.IsEmpty() || (!ConnectUrl.StartsWith(TEXT("ws://")) && !ConnectUrl.StartsWith(TEXT("wss://"))))
++    {
++        UE_LOG(LogTemp, Error, TEXT("GatewayTransport: 网关地址无效 '%s'，已取消连接（检查 [Network] GatewayUrl）"), *ConnectUrl);
++        HandleConnectionError(FString::Printf(TEXT("网关地址无效：'%s'"), *ConnectUrl));
++        return;
++    }
++
++    Socket = FWebSocketsModule::Get().CreateWebSocket(ConnectUrl, FString(), UpgradeHeaders);
+ 
+     Socket->OnConnected().AddLambda([WeakSelf]()
+     {
+diff --git a/Client/Source/EndlessTower/Public/Managers/NetworkManager.h b/Client/Source/EndlessTower/Public/Managers/NetworkManager.h
+index 96aebc1b057812d70383f2ea24d6a80d250e9c2a..42c1b1dd2828fe4ad62eff799ad77ffdf3fcdeb2 100644
+--- a/Client/Source/EndlessTower/Public/Managers/NetworkManager.h
++++ b/Client/Source/EndlessTower/Public/Managers/NetworkManager.h
+@@ -57,6 +57,8 @@ public:
+         const FString& PathOverride = FString());
+ 
+     FString GetGatewayUrl() const;
++    /** 网关地址来源：项目 ini / Saved/Config 覆盖 / 默认值 */
++    FString GetGatewayUrlSource() const { return ConfiguredGatewaySource; }
+     FString GetSessionToken() const;
+     uint64 GetGatewaySteamId() const;
+ 
+@@ -90,6 +92,8 @@ private:
+     TSharedPtr<FAntiCheatClient> AntiCheatClient;
+ 
+     FString ConfiguredGatewayUrl;
++    /** 上面地址的来源（项目 ini / Saved 覆盖 / 默认值），排障时随日志输出 */
++    FString ConfiguredGatewaySource;
+     int32 MaxReconnectAttempts = 3;
+     float ReconnectDelaySeconds = 2.0f;
+     float HeartbeatIntervalSeconds = 25.0f;
