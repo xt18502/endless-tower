@@ -30,6 +30,14 @@ TSharedRef<FGatewayTransport, ESPMode::ThreadSafe> FGatewayTransport::Create(con
 FGatewayTransport::FGatewayTransport(const FOptions& InOptions)
     : Options(InOptions)
 {
+    // 空地址会让 WebSocket 报 "Bad protocol ''"：这里先兜一道，绝不把空串交给传输层
+    Options.Url = Options.Url.TrimStartAndEnd();
+    if (Options.Url.IsEmpty())
+    {
+        Options.Url = TEXT("ws://127.0.0.1:8000");
+        UE_LOG(LogTemp, Warning, TEXT("GatewayTransport: 传入的网关地址为空，回退默认 %s"), *Options.Url);
+    }
+
     Options.MaxReconnectAttempts = FMath::Max(0, Options.MaxReconnectAttempts);
     Options.HeartbeatIntervalSeconds = FMath::Max(1.0f, Options.HeartbeatIntervalSeconds);
     Options.RateLimitPerSecond = FMath::Max(1, Options.RateLimitPerSecond);
@@ -116,7 +124,17 @@ void FGatewayTransport::ConnectSocket()
     }
 
     const TWeakPtr<FGatewayTransport, ESPMode::ThreadSafe> WeakSelf = AsWeak();
-    Socket = FWebSocketsModule::Get().CreateWebSocket(BuildConnectUrl(), FString(), UpgradeHeaders);
+
+    // 空串或非 ws/wss 地址会让 WebSockets 模块直接报 "Bad protocol ''"，这里提前拦截并回调失败
+    const FString ConnectUrl = BuildConnectUrl();
+    if (ConnectUrl.IsEmpty() || (!ConnectUrl.StartsWith(TEXT("ws://")) && !ConnectUrl.StartsWith(TEXT("wss://"))))
+    {
+        UE_LOG(LogTemp, Error, TEXT("GatewayTransport: 网关地址无效 '%s'，已取消连接（检查 [Network] GatewayUrl）"), *ConnectUrl);
+        HandleConnectionError(FString::Printf(TEXT("网关地址无效：'%s'"), *ConnectUrl));
+        return;
+    }
+
+    Socket = FWebSocketsModule::Get().CreateWebSocket(ConnectUrl, FString(), UpgradeHeaders);
 
     Socket->OnConnected().AddLambda([WeakSelf]()
     {

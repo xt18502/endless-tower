@@ -57,6 +57,8 @@ public:
         const FString& PathOverride = FString());
 
     FString GetGatewayUrl() const;
+    /** 网关地址来源：项目 ini / Saved/Config 覆盖 / 默认值 */
+    FString GetGatewayUrlSource() const { return ConfiguredGatewaySource; }
     FString GetSessionToken() const;
     uint64 GetGatewaySteamId() const;
 
@@ -90,6 +92,8 @@ private:
     TSharedPtr<FAntiCheatClient> AntiCheatClient;
 
     FString ConfiguredGatewayUrl;
+    /** 上面地址的来源（项目 ini / Saved 覆盖 / 默认值），排障时随日志输出 */
+    FString ConfiguredGatewaySource;
     int32 MaxReconnectAttempts = 3;
     float ReconnectDelaySeconds = 2.0f;
     float HeartbeatIntervalSeconds = 25.0f;

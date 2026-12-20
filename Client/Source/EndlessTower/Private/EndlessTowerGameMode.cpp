@@ -111,7 +111,9 @@ void AEndlessTowerGameMode::LogEffectiveConfig()
     FString GatewayUrl = TEXT("<NetworkManager 不可用>");
     if (GameInstance && GameInstance->GetNetworkManager())
     {
-        GatewayUrl = GameInstance->GetNetworkManager()->GetGatewayUrl();
+        GatewayUrl = FString::Printf(TEXT("%s（来源：%s）"),
+            *GameInstance->GetNetworkManager()->GetGatewayUrl(),
+            *GameInstance->GetNetworkManager()->GetGatewayUrlSource());
     }
 
     UE_LOG(LogTemp, Log, TEXT("[Config] bDevMockLogin=%s bUseServerTower=%s bUseFixedFloorOrigin=%s FloorOrigin=(%.0f,%.0f,%.0f) GatewayUrl=%s"),
