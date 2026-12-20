@@ -62,6 +62,14 @@ void UEndlessTowerGameInstance::Init()
         AudioManager->Initialize();
     }
 
+    // 塔管理器需要网关客户端、UI 与 GameInstance 才能走服务端爬塔闭环
+    if (TowerManager)
+    {
+        TowerManager->SetNetworkManager(NetworkManager);
+        TowerManager->SetUIManager(UIManager);
+        TowerManager->SetGameInstance(this);
+    }
+
     // Set default values
     PlayerSteamID = 0;
     bIsLoggedIn = false;
@@ -197,6 +205,13 @@ void UEndlessTowerGameInstance::SendDevAuth()
             }
 
             RequestPlayerSnapshot(Frame.SteamId);
+
+            // 服务端爬塔：拿到 steam_id 后按 GetTowerProgress → GenerateFloor 拉第一层参数
+            if (TowerManager)
+            {
+                TowerManager->StartServerTower(Frame.SteamId);
+            }
+
             return;
         }
 
@@ -207,6 +222,17 @@ void UEndlessTowerGameInstance::SendDevAuth()
                 Frame.Code, *ETGatewayErrorCode::GetErrorMessage(Frame.Code)));
         }
     });
+}
+
+void UEndlessTowerGameInstance::RefreshPlayerSnapshotFromGateway()
+{
+    if (!bIsLoggedIn || PlayerSteamID == 0)
+    {
+        UE_LOG(LogTemp, Log, TEXT("[DevLogin] 尚未登录，跳过玩家快照刷新"));
+        return;
+    }
+
+    RequestPlayerSnapshot(PlayerSteamID);
 }
 
 void UEndlessTowerGameInstance::RequestPlayerSnapshot(uint64 SteamId)

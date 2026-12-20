@@ -7,6 +7,7 @@
 #include "Engine/World.h"
 #include "Managers/UIManager.h"
 #include "Math/RandomStream.h"
+#include "Misc/SecureHash.h"
 #include "Tower/PortalActor.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -85,19 +86,52 @@ void ATowerFloorActor::AddRoomWalls(const FVector& Center, float Width, float De
 
 void ATowerFloorActor::BuildFloor(int32 InFloorNumber, int32 InSeed)
 {
-    FloorNumber = InFloorNumber;
-    Seed = InSeed;
+    // 本地模式（bUseServerTower=False）：没有服务端参数，按 (Seed, Floor) 造一套等价参数，
+    // 之后与服务端模式共用 BuildLayout，保证两条路径的布局算法完全一致。
+    FTowerFloorParams Params;
+    Params.FloorNumber = InFloorNumber;
+    Params.FloorSeed = InSeed + InFloorNumber * 7919;
+    Params.FloorType = 1;
+    Params.RoomCount = 3;
+    Params.PcgVersion = 1;
+
+    // 房间尺寸与怪物数用同一种子但独立随机流，避免改变房间摇尺寸的序列
+    FRandomStream LocalRng(Params.FloorSeed + 7919);
+    Params.MonsterBudget = LocalRng.RandRange(3, 5);
+
+    BuildLayout(Params);
+}
+
+void ATowerFloorActor::BuildFloorFromParams(const FTowerFloorParams& InParams)
+{
+    if (!InParams.IsValid())
+    {
+        UE_LOG(LogTemp, Error, TEXT("[TowerFloor] 服务端参数非法（floor=%d seed=%d），拒绝铺层"),
+            InParams.FloorNumber, InParams.FloorSeed);
+        return;
+    }
+
+    BuildLayout(InParams);
+}
+
+void ATowerFloorActor::BuildLayout(const FTowerFloorParams& Params)
+{
+    ActiveParams = Params;
+    FloorNumber = Params.FloorNumber;
+    Seed = Params.FloorSeed;
 
     Geometry.Reset();
     Dummies.Reset();
     RoomBounds.Reset();
+    MonsterIds.Reset();
+    LayoutDigest.Reset();
     Portal = nullptr;
     AliveDummies = 0;
 
-    // 同一 (Seed, Floor) 必然得到同一布局
-    FRandomStream Rng(InSeed + InFloorNumber * 7919);
+    // 同一 (Seed, Floor) 必然得到同一布局；服务端模式下种子由 GenerateFloor 下发
+    FRandomStream Rng(Params.FloorSeed);
 
-    constexpr int32 NumRooms = 3;
+    const int32 NumRooms = FMath::Clamp(Params.RoomCount, 1, 12);
     // 墙高 600：角色跳跃约 90cm，任何跳跃都翻不出去
     constexpr float WallHeight = 600.0f;
     constexpr float DoorGap = 300.0f;
@@ -162,11 +196,11 @@ void ATowerFloorActor::BuildFloor(int32 InFloorNumber, int32 InSeed)
     // 出生点若与其它碰撞体（地图自带墙体/地面）重叠，逐级抬高，避免卡墙/卡地板
     if (UWorld* World = GetWorld())
     {
-        FCollisionQueryParams Params(SCENE_QUERY_STAT(FloorSpawnCheck), false, this);
+        FCollisionQueryParams SpawnQueryParams(SCENE_QUERY_STAT(FloorSpawnCheck), false, this);
         const FCollisionShape Capsule = FCollisionShape::MakeCapsule(42.0f, 96.0f);
         for (int32 Attempt = 0; Attempt < 8; ++Attempt)
         {
-            if (!World->OverlapBlockingTestByChannel(StartLocation, FQuat::Identity, ECC_Pawn, Capsule, Params))
+            if (!World->OverlapBlockingTestByChannel(StartLocation, FQuat::Identity, ECC_Pawn, Capsule, SpawnQueryParams))
             {
                 break;
             }
@@ -179,12 +213,44 @@ void ATowerFloorActor::BuildFloor(int32 InFloorNumber, int32 InSeed)
     UE_LOG(LogTemp, Log, TEXT("[TowerFloor] 出生点 (%.0f, %.0f, %.0f)，距最近墙 %.0fcm"),
         StartLocation.X, StartLocation.Y, StartLocation.Z, GetDistanceToNearestWall(StartLocation));
 
-    const int32 DummyCount = Rng.RandRange(3, 5);
+    const int32 DummyCount = FMath::Max(1, Params.MonsterBudget);
     SpawnDummies(Rng, DummyCount);
     AliveDummies = Dummies.Num();
 
-    UE_LOG(LogTemp, Log, TEXT("[TowerFloor] 第 %d 层生成完成: seed=%d, 房间=%d, 假人=%d, 组件=%d"),
-        FloorNumber, Seed, RoomBounds.Num(), Dummies.Num(), Geometry.Num());
+    // 布局摘要要在怪物落位之后算（摘要含怪物 id 与站位）
+    LayoutDigest = ComputeLayoutDigest();
+
+    UE_LOG(LogTemp, Log, TEXT("[TowerFloor] 第 %d 层生成完成: seed=%d, 房间=%d, 假人=%d, 组件=%d, digest=%s"),
+        FloorNumber, Seed, RoomBounds.Num(), Dummies.Num(), Geometry.Num(), *LayoutDigest);
+}
+
+FString ATowerFloorActor::ComputeLayoutDigest() const
+{
+    // 规范化串：v1|floor|seed|rooms=..|r{i}=minX,minY,maxX,maxY|m{i}=id@x,y
+    // 服务端只保存摘要，ReportFloorLayout 与 SubmitCombatResult 必须与这里完全一致。
+    FString Canonical = FString::Printf(TEXT("v1|%d|%d|rooms=%d"), FloorNumber, Seed, RoomBounds.Num());
+
+    for (int32 Index = 0; Index < RoomBounds.Num(); ++Index)
+    {
+        const FBox& Room = RoomBounds[Index];
+        Canonical += FString::Printf(TEXT("|r%d=%.1f,%.1f,%.1f,%.1f"),
+            Index, Room.Min.X, Room.Min.Y, Room.Max.X, Room.Max.Y);
+    }
+
+    for (int32 Index = 0; Index < Dummies.Num(); ++Index)
+    {
+        const ADummyTarget* Dummy = Dummies[Index];
+        if (Dummy == nullptr)
+        {
+            continue;
+        }
+
+        const FVector Location = Dummy->GetActorLocation();
+        const int32 MonsterId = MonsterIds.IsValidIndex(Index) ? MonsterIds[Index] : 0;
+        Canonical += FString::Printf(TEXT("|m%d=%d@%.1f,%.1f"), Index, MonsterId, Location.X, Location.Y);
+    }
+
+    return FString::Printf(TEXT("md5:%s"), *FMD5::HashAnsiString(*Canonical));
 }
 
 void ATowerFloorActor::SpawnDummies(FRandomStream& Rng, int32 DummyCount)
@@ -231,6 +297,12 @@ void ATowerFloorActor::SpawnDummies(FRandomStream& Rng, int32 DummyCount)
         {
             Dummy->SetOwningFloor(this);
             Dummies.Add(Dummy);
+
+            // 怪物 id 从服务端下发的池子里取；本地模式没有池子，用层号派生的占位 id
+            const int32 MonsterId = ActiveParams.MonsterPool.Num() > 0
+                ? ActiveParams.MonsterPool[Rng.RandRange(0, ActiveParams.MonsterPool.Num() - 1)]
+                : (1000 + FloorNumber * 10 + Rng.RandRange(0, 9));
+            MonsterIds.Add(MonsterId);
         }
     }
 }

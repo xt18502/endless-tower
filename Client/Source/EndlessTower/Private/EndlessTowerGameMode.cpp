@@ -11,6 +11,7 @@
 #include "Managers/UIManager.h"
 #include "TimerManager.h"
 #include "Tower/TowerFloorActor.h"
+#include "Tower/TowerFloorParams.h"
 
 AEndlessTowerGameMode::AEndlessTowerGameMode()
 {
@@ -48,7 +49,29 @@ void AEndlessTowerGameMode::BeginPlay()
     // 塔层原点：默认取地图 PlayerStart，也可用固定点（地图自带墙体压住出生点时）
     ResolveFloorOrigin();
 
-    BuildFloor(1);
+    if (UTowerManager* Tower = GetTowerManager())
+    {
+        Tower->SetServerDriven(bUseServerTower);
+    }
+
+    if (bUseServerTower)
+    {
+        // 服务端驱动：楼层参数要等 auth_ok 之后由 TowerClimbService.GenerateFloor 下发，
+        // 这里只注册铺层回调；连不上网关或 protobuf 关闭时 TowerManager 会打印原因并停在本层
+        if (UTowerManager* Tower = GetTowerManager())
+        {
+            Tower->OnFloorReady([this](const FTowerFloorParams& Params)
+            {
+                BuildFloorFromServer(Params);
+            });
+        }
+
+        UE_LOG(LogTemp, Log, TEXT("[GameMode] 服务端爬塔模式：等待 auth_ok 后由 TowerClimbService 下发楼层参数"));
+    }
+    else
+    {
+        BuildFloor(1);
+    }
 }
 
 void AEndlessTowerGameMode::BuildFloor(int32 FloorNumber)
@@ -90,6 +113,104 @@ void AEndlessTowerGameMode::BuildFloor(int32 FloorNumber)
     UpdateFloorHUD();
 
     UE_LOG(LogTemp, Log, TEXT("[GameMode] 进入第 %d 层（seed=%d，原点 %s）"), CurrentFloor, TowerSeed, *FloorOrigin.ToCompactString());
+}
+
+void AEndlessTowerGameMode::BuildFloorFromServer(const FTowerFloorParams& Params)
+{
+    UWorld* World = GetWorld();
+    if (World == nullptr)
+    {
+        return;
+    }
+
+    if (CurrentFloorActor)
+    {
+        CurrentFloorActor->Destroy();
+        CurrentFloorActor = nullptr;
+    }
+
+    CurrentFloor = Params.FloorNumber;
+
+    FActorSpawnParameters SpawnParams;
+    SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    CurrentFloorActor = World->SpawnActor<ATowerFloorActor>(
+        ATowerFloorActor::StaticClass(),
+        FloorOrigin,
+        FRotator::ZeroRotator,
+        SpawnParams);
+
+    if (CurrentFloorActor == nullptr)
+    {
+        UE_LOG(LogTemp, Error, TEXT("[GameMode] 第 %d 层生成失败"), Params.FloorNumber);
+        return;
+    }
+
+    CurrentFloorActor->BuildFloorFromParams(Params);
+
+    SpawnSafePlayerStart(CurrentFloorActor->GetStartLocation(), FRotator::ZeroRotator);
+    PlaceLocalPlayerAtStart();
+
+    UpdateFloorHUD();
+
+    // 回填布局摘要：服务端模式的 ReportFloorLayout 由 TowerManager 立即发出
+    if (UTowerManager* Tower = GetTowerManager())
+    {
+        Tower->SetLayoutDigest(CurrentFloorActor->GetLayoutDigest(), CurrentFloorActor->GetMonsterIds());
+    }
+
+    if (UEndlessTowerGameInstance* GameInstance = Cast<UEndlessTowerGameInstance>(GetGameInstance()))
+    {
+        if (UUIManager* UIManager = GameInstance->GetUIManager())
+        {
+            UIManager->ShowToast(FText::FromString(FString::Printf(
+                TEXT("第 %d 层：房间 %d，怪物 %d，难度 %d (%+d%%)"),
+                Params.FloorNumber, Params.RoomCount, CurrentFloorActor->GetMonsterIds().Num(),
+                Params.Difficulty, Params.DifficultyDelta)), 2.5f);
+        }
+    }
+
+    UE_LOG(LogTemp, Log, TEXT("[GameMode] 服务端第 %d 层已铺：seed=%d 房间=%d 怪物=%d digest=%s"),
+        CurrentFloor, Params.FloorSeed, Params.RoomCount, CurrentFloorActor->GetMonsterIds().Num(),
+        *CurrentFloorActor->GetLayoutDigest());
+}
+
+UTowerManager* AEndlessTowerGameMode::GetTowerManager()
+{
+    if (UEndlessTowerGameInstance* GameInstance = Cast<UEndlessTowerGameInstance>(GetGameInstance()))
+    {
+        return GameInstance->GetTowerManager();
+    }
+
+    return nullptr;
+}
+
+void AEndlessTowerGameMode::HandlePortalEntered()
+{
+    if (UTowerManager* Tower = GetTowerManager())
+    {
+        if (Tower->IsServerDriven())
+        {
+            // 服务端模式：BeginCombat → SubmitCombatResult → CompleteFloor，成功后由回调铺下一层
+            Tower->EnterPortalServer();
+            return;
+        }
+    }
+
+    AdvanceFloor();
+}
+
+void AEndlessTowerGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    // 退出前把当前层进度写回服务端（本地模式不联网）
+    if (UTowerManager* Tower = GetTowerManager())
+    {
+        if (Tower->IsServerDriven())
+        {
+            Tower->SaveServerProgress(CurrentFloor);
+        }
+    }
+
+    Super::EndPlay(EndPlayReason);
 }
 
 void AEndlessTowerGameMode::AdvanceFloor()

@@ -64,7 +64,8 @@ void APortalActor::HandleBeginOverlap(
     AEndlessTowerGameMode* GameMode = World ? World->GetAuthGameMode<AEndlessTowerGameMode>() : nullptr;
     if (GameMode)
     {
-        UE_LOG(LogTemp, Log, TEXT("[Portal] 玩家进入传送门，进入下一层"));
-        GameMode->AdvanceFloor();
+        // 服务端模式下由 GameMode 决定是本地推进还是提交通关结算（CompleteFloor）
+        UE_LOG(LogTemp, Log, TEXT("[Portal] 玩家进入传送门，提交通关结算"));
+        GameMode->HandlePortalEntered();
     }
 }

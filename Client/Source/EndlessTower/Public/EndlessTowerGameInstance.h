@@ -45,6 +45,9 @@ public:
      */
     void StartDevGatewaySession();
 
+    /** 通关结算后重新拉金币/等级刷新 HUD（由 TowerManager 在 CompleteFloor 成功后调用） */
+    void RefreshPlayerSnapshotFromGateway();
+
 protected:
     // Managers
     UPROPERTY()
