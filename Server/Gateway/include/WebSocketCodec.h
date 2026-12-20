@@ -36,11 +36,14 @@ namespace websocket
     std::string ComputeAcceptKey(const std::string& client_key);
 
     // 发送完整 HTTP 响应并保持连接关闭语义由调用方决定
+    // extra_headers 为已格式化好的 "Name: value\r\n" 片段（调用方负责过滤非法字符）
     bool SendHttpResponse(SocketHandle sock, int status_code, const std::string& reason,
-                          const std::string& content_type, const std::string& body);
+                          const std::string& content_type, const std::string& body,
+                          const std::string& extra_headers = std::string());
 
     // 完成 101 切换
-    bool Upgrade(SocketHandle sock, const HttpRequest& request, std::string& error);
+    bool Upgrade(SocketHandle sock, const HttpRequest& request, std::string& error,
+                 const std::string& extra_headers = std::string());
 
     class Connection
     {

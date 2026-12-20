@@ -33,11 +33,17 @@ namespace websocket
 
         bool WriteAll(SocketHandle sock, const char* data, size_t length)
         {
+            // Linux/WSL2 下对端已关闭时 send 会触发 SIGPIPE（默认终止进程），
+            // 用 MSG_NOSIGNAL 让写失败返回 EPIPE，由调用方正常关闭连接。
+            int flags = 0;
+#ifdef MSG_NOSIGNAL
+            flags = MSG_NOSIGNAL;
+#endif
             size_t sent = 0;
             while (sent < length)
             {
                 const int n = static_cast<int>(
-                    ::send(sock, data + sent, static_cast<int>(length - sent), 0));
+                    ::send(sock, data + sent, static_cast<int>(length - sent), flags));
                 if (n <= 0)
                 {
                     if (net::LastErrorIsTransient()) continue;
@@ -173,17 +179,20 @@ namespace websocket
     }
 
     bool SendHttpResponse(SocketHandle sock, int status_code, const std::string& reason,
-                          const std::string& content_type, const std::string& body)
+                          const std::string& content_type, const std::string& body,
+                          const std::string& extra_headers)
     {
         std::string response = "HTTP/1.1 " + std::to_string(status_code) + " " + reason + "\r\n";
         response += "Content-Type: " + content_type + "\r\n";
         response += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+        response += extra_headers;
         response += "Connection: close\r\n\r\n";
         response += body;
         return WriteAll(sock, response.data(), response.size());
     }
 
-    bool Upgrade(SocketHandle sock, const HttpRequest& request, std::string& error)
+    bool Upgrade(SocketHandle sock, const HttpRequest& request, std::string& error,
+                 const std::string& extra_headers)
     {
         if (request.method != "GET")
         {
@@ -207,7 +216,9 @@ namespace websocket
             "HTTP/1.1 101 Switching Protocols\r\n"
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"
-            "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+            "Sec-WebSocket-Accept: " + accept + "\r\n";
+        response += extra_headers;
+        response += "\r\n";
         return WriteAll(sock, response.data(), response.size());
     }
 

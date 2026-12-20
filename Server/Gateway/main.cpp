@@ -236,6 +236,11 @@ int main(int argc, char** argv)
 #ifdef SIGTERM
     std::signal(SIGTERM, HandleSignal);
 #endif
+#ifndef _WIN32
+    // 客户端在握手后立刻断开时，向已关闭的 socket 写 hello 会触发 SIGPIPE；
+    // 默认动作会直接杀掉整个网关进程，这里忽略，由发送失败路径关闭单条连接。
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
 
     while (g_running.load())
     {

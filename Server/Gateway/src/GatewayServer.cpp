@@ -38,6 +38,33 @@ namespace gateway
         {
             return static_cast<int64_t>(TimeUtil::NowSeconds());
         }
+
+        // 所有 HTTP 响应（含 101）都带这个标记头，便于客户端/curl 区分
+        // “请求到底有没有到网关”——若 404 响应里没有它，说明 8000 上回包的不是本网关。
+        std::string GatewayMarkerHeaders()
+        {
+            return "X-EndlessTower-Gateway: Gateway/" + std::to_string(SERVICE_VERSION) + "\r\n";
+        }
+
+        // UE 的 FWebSocketsModule 默认请求 "GET / HTTP/1.1"；为兼容显式配置
+        // ws://host:8000/ws 的客户端，两条路径都接受，其余路径明确 404。
+        bool IsWebSocketPath(std::string path)
+        {
+            if (path.empty()) return true;
+            // 经过显式代理时 request-target 可能是 absolute-form（GET ws://host:8000/ HTTP/1.1），
+            // 先取出其中的路径部分再判断，避免把合法握手误判成未知路径。
+            const std::size_t scheme = path.find("://");
+            if (scheme != std::string::npos)
+            {
+                const std::size_t slash = path.find('/', scheme + 3);
+                path = slash == std::string::npos ? "/" : path.substr(slash);
+            }
+            while (path.size() > 1 && path.back() == '/')
+            {
+                path.pop_back();
+            }
+            return path == "/" || path == "/ws";
+        }
     } // namespace
 
     GatewayServer::GatewayServer(GatewayOptions options) : options_(std::move(options))
@@ -227,6 +254,14 @@ namespace gateway
             return;
         }
 
+        // 每个连接都留一条接入日志：一旦客户端拿到 404，可据此判断请求是否真的到了网关，
+        // 以及到达时的 Host/Origin/路径是什么。
+        LOG_INFO("HTTP 请求: {} {} {} Host={} Origin={} UA={} upgrade={}",
+                 Sanitize(request.method), Sanitize(request.raw_target), Sanitize(request.version),
+                 Sanitize(request.Header("host")), Sanitize(request.Header("origin")),
+                 Sanitize(request.Header("user-agent"), 128),
+                 request.IsWebSocketUpgrade() ? "yes" : "no");
+
         if (!request.IsWebSocketUpgrade())
         {
             HandlePlainHttp(sock, request);
@@ -236,16 +271,31 @@ namespace gateway
             return;
         }
 
-        if (!websocket::Upgrade(sock, request, error))
+        if (!IsWebSocketPath(request.path))
         {
-            LOG_WARN("WebSocket 握手失败: {}", error);
-            websocket::SendHttpResponse(sock, 400, "Bad Request", "text/plain",
-                                        "websocket handshake failed: " + error);
+            LOG_WARN("拒绝 WebSocket 升级：不支持的路径 {}（仅支持 / 与 /ws）", Sanitize(request.path));
+            websocket::SendHttpResponse(sock, 404, "Not Found", "application/json",
+                                        R"({"error":"not found","message":"WebSocket 升级仅支持 / 与 /ws","websocket_paths":["/","/ws"]})",
+                                        GatewayMarkerHeaders());
             net::Close(sock);
             std::lock_guard<std::mutex> lock(clients_mutex_);
             clients_.erase(sock);
             return;
         }
+
+        if (!websocket::Upgrade(sock, request, error, GatewayMarkerHeaders()))
+        {
+            LOG_WARN("WebSocket 握手失败: {}", error);
+            websocket::SendHttpResponse(sock, 400, "Bad Request", "text/plain",
+                                        "websocket handshake failed: " + error,
+                                        GatewayMarkerHeaders());
+            net::Close(sock);
+            std::lock_guard<std::mutex> lock(clients_mutex_);
+            clients_.erase(sock);
+            return;
+        }
+        LOG_INFO("WebSocket 握手完成: path={} host={} origin={}", Sanitize(request.path),
+                 Sanitize(request.Header("host")), Sanitize(request.Header("origin")));
 
         websocket::Connection ws(sock, leftover);
         SessionState session;
@@ -714,7 +764,7 @@ namespace gateway
         health["status"] = all_up ? "ok" : "degraded";
 
         websocket::SendHttpResponse(sock, all_up ? 200 : 503, all_up ? "OK" : "Service Unavailable",
-                                    "application/json", health.dump());
+                                    "application/json", health.dump(), GatewayMarkerHeaders());
     }
 
     void GatewayServer::HandlePlainHttp(SocketHandle sock, const websocket::HttpRequest& request)
@@ -729,13 +779,26 @@ namespace gateway
             nlohmann::json body;
             body["service"] = "Gateway";
             body["transport"] = "websocket";
+            body["websocket_paths"] = {"/", "/ws"};
             body["health"] = "/healthz";
-            websocket::SendHttpResponse(sock, 200, "OK", "application/json", body.dump());
+            websocket::SendHttpResponse(sock, 200, "OK", "application/json", body.dump(),
+                                        GatewayMarkerHeaders());
+            return;
+        }
+        if (IsWebSocketPath(request.path))
+        {
+            // 浏览器/curl 直接 GET /ws 时给出明确的 426，而不是容易误判的 404
+            websocket::SendHttpResponse(
+                sock, 426, "Upgrade Required", "application/json",
+                R"({"error":"upgrade required","message":"该路径仅接受 WebSocket 升级（Upgrade: websocket）"})",
+                GatewayMarkerHeaders() + "Upgrade: websocket\r\n");
             return;
         }
 
-        websocket::SendHttpResponse(sock, 404, "Not Found", "application/json",
-                                    R"({"error":"not found"})");
+        websocket::SendHttpResponse(
+            sock, 404, "Not Found", "application/json",
+            R"({"error":"not found","websocket_paths":["/","/ws"],"health":"/healthz"})",
+            GatewayMarkerHeaders());
     }
 
     void GatewayServer::SendError(websocket::Connection& ws, const std::string& request_id,
