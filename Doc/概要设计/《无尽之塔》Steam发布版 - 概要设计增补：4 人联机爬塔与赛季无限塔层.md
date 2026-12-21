@@ -2,15 +2,16 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.2 |
+| 文档版本 | v1.3 |
 | 日期 | 2026-12-21 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
 | 基线 | V2 服务边界：8 个业务进程（8001–8008）、`Server/Common/proto` 8 份契约、`Server/Config/service_config.json`、`DataLayer/MySQL/schema.sql`、UE5.3 客户端 |
 | 权威模型 | **DS 是运行时布局、战斗、掉落的唯一权威；客户端只做输入与表现；Python core 只做离线生产与校验**（v1.1 决策，见 §3） |
-| 无限塔生成 | **per-run 种子链（含 `run_id`），同队一致、重复挑战有变化；DS 从预烘焙模块库拼装；无限塔不按层预烘焙；固定塔仍全量预烘焙**（v1.2 决策，见 §4.2） |
+| 无限塔生成 | **普通模式 per-run 种子链（含 `run_id`），同队一致；每周 ranked 模式全服同周同图（`ranked_seed`）；DS 从预烘焙模块库拼装；无限塔不按层预烘焙；固定塔仍全量预烘焙**（v1.3 决策，见 §4.2） |
+| 排名口径 | **赛季主榜（归一化有效层数，不按种子分组）+ 每周 ranked 巅峰榜；`run_seed`/`ranked_seed` 不进入分榜键**（v1.3 决策，见 §4.6） |
 | 上游需求 | 32 座固定层数塔（主线 6/8/10/12 层）；DLC 增加塔与层数；赛季新增塔/支线；每赛季开放无限塔层并按难度与到达层数排名；支持单人及最多 4 人联机爬塔 |
-| 关联增补 | `origin/doc/mapgen-integration` 分支的《概要设计增补：地图生成模块与工程质量体系接入》（下称“地图生成增补”；已按本决策同步修订为 v1.2，本地 `main` 尚未合入） |
+| 关联增补 | `origin/doc/mapgen-integration` 分支的《概要设计增补：地图生成模块与工程质量体系接入》（下称“地图生成增补”；已按本决策同步修订为 v1.3，本地 `main` 尚未合入） |
 | 约束 | 本增补**只提方案**：不修改 `Server/Common/proto/*.proto`、不修改 `DataLayer/MySQL/schema.sql`、不改既有 Doc 正文、不改客户端 `TargetPlatforms` |
 
 ---
@@ -85,9 +86,9 @@
 | 对象 | 关键字段 | 归属 | 变更方式 |
 | --- | --- | --- | --- |
 | 塔定义 | `tower_id`、`kind`（MAIN/DLC/SEASON）、`floor_count`、`boss_floor`、`elite_interval`、`theme_id`、`content_version`、`unlock_tower_id`、`required_base_level`、`status` | 8003 TowerClimb（内容目录） | 配置/内容包热更，不发版 |
-| 层定义 | `tower_id`、`floor_index`、`floor_kind`（NORMAL/ELITE/BOSS/BRANCH/SHOP/MECHANISM）、`branch_id`、难度参数引用、`manifest_ref` | 8003 + 内容包 | 预烘焙 manifest 随内容包更新 |
+| 层定义 | `tower_id`、`floor_index`、`floor_kind`（NORMAL/ELITE/BOSS/BRANCH/SHOP/MECHANISM）、`branch_id`、难度参数引用、`manifest_ref` | 8003 + 内容包 | 固定塔预烘焙 manifest 随内容包更新；无限塔无按层 manifest |
 | 支线 | `tower_id`、`branch_id`、`parent_floor`、`kind`、`depth_ratio`、`area_scale`、`unlock_condition` | 8003（目录）+ manifest（几何） | 赛季/DLC 增量 |
-| 赛季绑定 | `season_id`、`tower_id`、`mode`（FINITE/INFINITE）、`tier_mask`、`start_time`、`end_time`、`precompute_floor_limit` | 8005 Season | 每赛季配置 |
+| 赛季绑定 | `season_id`、`tower_id`、`mode`（FINITE/INFINITE）、`tier_mask`、`start_time`、`end_time`、`module_pool_version`、`difficulty_normalization_table_version` | 8005 Season | 每赛季配置 |
 
 **结论**：
 
@@ -110,19 +111,23 @@
 
 ### 1.3 排名模型：赛季、模式、人数、难度
 
-排名口径由四个维度确定，缺一不可：
+排名口径由“主榜 + 周榜”两套确定：
 
 ```
-board_key = season_id + mode + party_size + difficulty_tier
-mode      = SOLO | COOP
-party_size= 1 | 2 | 3 | 4
-tier      = NORMAL | HARD | NIGHTMARE
+主榜 key   = season_id + tower_id + mode + party_size + difficulty_tier
+周榜 key   = season_id + ranked_week + tower_id + mode + party_size + difficulty_tier
+mode       = SOLO | COOP | RANKED_WEEKLY
+party_size = 1 | 2 | 3 | 4
+tier       = NORMAL | HARD | NIGHTMARE
 ```
 
-- **单人/组队分开**：`SOLO` 只接受 `party_size=1`；`COOP` 接受 2–4 人，且再按人数分榜。这样“4 人打到 120 层”不会压过“单人打到 80 层”。
+- **主榜**：收录该赛季该塔所有无限塔 Run，不按种子分组；用 D 方案 `effective_floor` 排序。
+- **周榜**：每周固定 `ranked_seed`，全服同周同图；只收录 `RANKED_WEEKLY` 且匹配本周种子的 Run，取每人/每队最好成绩。
+- **单人/组队分开**：`SOLO` 只接受 `party_size=1`；`COOP` 接受 2–4 人，且再按人数分榜。
 - **难度分开**：同一层在 HARD/NIGHTMARE 下的怪物强度不同，不能合并排名；每个 tier 独立榜。
-- **排名主键**：到达层数降序；同层按该层通关用时升序；再同则按首次达成时间升序。
-- **记录内容**：`floor_reached`、`elapsed_ms`、`tier`、`party_size`、`roster_snapshot`、`run_id`、`content_version`、`achieved_at`、`eligibility`。
+- **排序**：`effective_floor` 降序；同有效层数按 `normalized_elapsed_ms` 升序；再同则按 `achieved_at` 升序。
+- **记录内容**：`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`tier`、`party_size`、`layout_difficulty_index`、`roster_snapshot`、`run_id`、`ranked_week`、`content_version`、`achieved_at`、`eligibility`。
+- `run_seed`/`ranked_seed` 只用于复现、审计与周榜校验，不进入任何分榜键。
 
 ### 1.4 关键不变量
 
@@ -297,17 +302,18 @@ sequenceDiagram
     participant AL as DS Allocator
     participant DS as Dedicated Server
 
-    P->>GW: StartRun(party_id, tower_id, mode, tier)
+    P->>GW: StartRun(party_id, tower_id, mode, tier, board_type)
     GW->>TC: StartRun（带 Steam 会话）
     TC->>SE: GetSeasonTower / 校验赛季与塔启用
     TC->>AC: CheckEligibility(每名成员)
     TC->>TC: 校验等级/解锁/无活跃 Run/阵容
-    TC->>TC: 生成 run_id、run_seed、创建 Run(CREATED)
+    TC->>TC: 生成 run_id；普通模式派生 run_seed；周榜模式读取本周 ranked_seed
+    TC->>TC: 创建 Run(CREATED)，写 ranked_week/ranked_seed
     TC->>AL: Allocate(run_id, build_version, region)
     AL-->>TC: ds_id + address + port
     TC->>TC: Run → ALLOCATED，写 run_member 快照
     DS->>TC: RegisterDedicatedServer + GetRunConfig(run_id, server_token)
-    TC-->>DS: 塔/层/种子/阵容/难度/内容版本/掉落快照哈希
+    TC-->>DS: 塔/层/run_seed/ranked_week/ranked_seed/阵容/难度/版本/掉落快照哈希
     TC-->>P: JoinTicket（每人一份，60s）
     P->>DS: UDP 连接 + Ticket
     DS->>DS: 本地校验 Ticket/roster_hash/版本
@@ -502,7 +508,7 @@ sequenceDiagram
 
 | 输入 | 频率 | 内容 |
 | --- | --- | --- |
-| RunSummary | 每 Run 一次 | 塔/层/时间/人数/难度档/成员/检查点摘要/版本 |
+| RunSummary | 每 Run 一次 | 塔/层/时间/人数/难度档/成员/检查点摘要/版本/`ranked_week`/`ranked_seed`/`layout_digest`/归一化输入 |
 | CombatMetric（采样） | 每 10s 或每层 | DPS、承伤、技能 uptime、移动速度分布、异常事件计数 |
 | ClientAttestation | 登录/开局 | EAC/VAC 状态、客户端完整性（由 8007/客户端上报） |
 | 玩家举报 | 事件 | 被举报者、证据链接 |
@@ -520,6 +526,7 @@ sequenceDiagram
 - 8005 写榜前的资格检查走 Redis 缓存（TTL 60s）+ 8008 同步查询（200ms 超时）；超时则**排队重试，不先上榜**（fail-closed）。
 - 封禁不即时踢出进行中的 Run（避免误封打断 4 人局）；结算时不上榜，道具按规则处理（通常保留，除非确认刷取）。
 - 8008 只做统计与规则，不信任任何客户端上报的伤害/掉落/层数；这些值以 DS/8003 为准。
+- 周榜 Run 额外校验 `ranked_week`/`ranked_seed`/`layout_digest` 是否匹配该周 golden；不匹配直接 `QUARANTINED`，不上周榜，主榜按合法部分处理。
 
 ---
 
@@ -535,14 +542,14 @@ sequenceDiagram
 | 赛季有限塔 | 离线全量预烘焙，随赛季内容包交付 | 同上 |
 | 赛季无限塔（全部层） | 离线产出“层段模块库”（房间/走廊/机制模块）+ 主题资产；**不按层预烘焙** | **DS 用 C++ 拼装器按 `run_seed` 选模块 + 变换**；客户端只按 DS 下发的模块 ID/变换装配；同队一致、新 Run 有变化 |
 
-**实现落点**：DS 侧为 C++ runtime core（RNG、语素选择、房间图、怪物布点、连通性/覆盖门禁），与离线 Python core 共用 golden sample 逐位对齐；Python core 只做离线生产/校验，**不进入 DS 运行时**。对齐方法与 CI 门禁见地图生成增补 v1.2 §4.7 与 M-13。
+**实现落点**：DS 侧为 C++ runtime core（RNG、语素选择、房间图、怪物布点、连通性/覆盖门禁），与离线 Python core 共用 golden sample 逐位对齐；Python core 只做离线生产/校验，**不进入 DS 运行时**。对齐方法与 CI 门禁见地图生成增补 v1.3 §4.7 与 M-13。
 
 拼装器约束：
 
 - 只做**整数/定点**选择与变换，不做浮点几何布尔；模块端口（门/走廊）预定义，拼装只做合法连接；
 - 每层模块数量、连通性、Boss/精英位置由难度表与种子共同决定；
 - 拼装结果生成 `layout_digest`，随 `FloorCheckpoint` 上报；客户端表现装配后校验 digest，仅作一致性告警，不影响 DS 权威；不一致则重拉资源并上报；
-- 运行时预算：拼装 < 200ms，装配 < 800ms，整层可操作 < 1.5s（与地图生成增补 v1.2 C-14 结论一致）。
+- 运行时预算：拼装 < 200ms，装配 < 800ms，整层可操作 < 1.5s（与地图生成增补 v1.3 C-14 结论一致）。
 
 ### 4.2 种子链（在地图生成增补 §3.5 基础上扩展）
 
@@ -554,44 +561,52 @@ tower_seed  = SplitMix64(FNV1a64(theme_id + "#" + tower_id))
 floor_seed  = SplitMix64(FNV1a64(str(tower_seed) + "#floor#" + str(floor_index) + "#" + branch_id))
 retry_seed  = SplitMix64(floor_seed XOR FNV1a64("retry#" + str(attempt)))
 
-# 赛季无限塔：每个 Run 不同，同队一致，可复现
+# 赛季无限塔（普通）：每个 Run 不同，同队一致，可复现
 season_tower_seed = SplitMix64(FNV1a64(season_id + "#" + tower_id + "#" + content_version))
 run_seed          = SplitMix64(FNV1a64(str(season_tower_seed) + "#run#" + run_id))
 floor_seed        = SplitMix64(FNV1a64(str(run_seed) + "#floor#" + str(floor_index) + "#" + branch_id))
 drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#" + roll_index))
-seed_group        = SplitMix64(FNV1a64(season_id + "#" + tower_id + "#" + tier + "#" + content_version + "#" + difficulty_table_version + "#" + module_pool_version))
+
+# 赛季无限塔（每周 ranked）：全服同周同图，用于巅峰榜
+ranked_seed = SplitMix64(FNV1a64(str(season_tower_seed) + "#ranked#" + ranked_week + "#" + content_version + "#" + module_pool_version))
+run_seed    = ranked_seed   # 周榜 Run 直接使用，不再掺 run_id
 ```
 
 | 维度 | 是否进入种子 | 理由 |
 | --- | --- | --- |
 | `season_id` | 是（无限塔） | 赛季隔离；同赛季同塔共享基准 |
 | `content_version` | 是（无限塔） | 内容热修后不复用旧几何 |
-| `run_id` | 是（无限塔） | 每次挑战不同，避免背板；同队 4 人共享同一 `run_seed` |
-| `steam_id` | **否** | 保证同队同图；单人/组队同层几何一致 |
+| `run_id` | 普通模式：是；周榜模式：**否** | 普通模式每次挑战不同；周榜必须全服同周同图才能横向比较 |
+| `ranked_week` | 是（仅周榜） | 每周轮换一次布局；周内固定 |
+| `steam_id` | **否** | 保证同队同图、同周榜同图；单人/组队同层几何一致 |
 | `party_size` | **否** | 只影响数值与机制密度，不影响几何；否则排名不可比 |
 | `difficulty_tier` | **否** | 同上；只影响数值，不影响几何 |
 | `floor_index` / `branch_id` | 是 | 层与支线隔离 |
 | `attempt` | 仅重试/重生 | 门禁失败重试不改变正式层结果 |
-| `seed_group` | **否（不进入布局）** | 只用于 8005 分榜与热修隔离；同 group 不同 run_seed 仍是不同布局 |
 
 **安全要求**：
 
 - `run_id` 必须由 8003 用 CSPRNG 生成，客户端不可指定；
-- 客户端不预生成、不持有可用于生成的 `run_seed`；`run_seed` 只下发给 DS，客户端仅接收 DS 复制/下发的布局与实体；
-- 同队成员由 DS 复制同一份布局与实体；客户端不接触 `run_seed`，也不本地拼装；
+- 客户端不预生成、不持有可用于生成的 `run_seed`/`ranked_seed`；二者只下发给 DS，客户端仅接收 DS 复制/下发的布局与实体；
+- 同队成员由 DS 复制同一份布局与实体；客户端不接触 `run_seed`/`ranked_seed`，也不本地拼装；
 - 无限塔不按层预烘焙：所有层由 DS 从模块库按 `run_seed` 拼装；固定塔仍全量预烘焙；
+- 周榜的 `ranked_seed` 在周开始时由 8003/8005 统一发布并冻结，客户端至多看到“本周榜”标识，不接触种子；
 - 主线塔的 `tower_seed` 只由 `theme_id + tower_id` 决定；内容更新通过 manifest 版本与内容包控制，已通关层几何保持不变。
 
 **重复挑战的随机范围**：
 
-| 随 `run_id` 变化 | 不随 Run 变化 |
+| 随 `run_id` 变化（普通模式） | 不随 Run 变化（两种模式） |
 | --- | --- |
 | 模块选择、旋转、连接顺序 | 塔主题、赛季、层数规则、Boss/精英节奏 |
 | 房间尺寸/形态的具体组合 | 难度曲线、人数缩放、难度档倍率 |
 | 怪物点位、怪物池内取样、精英/Boss 所在模块 | 怪物池预算、掉落表、奖励规则 |
 | 环境词缀、宝箱/POI 位置（在预算内） | 模块库版本、内容版本、门禁规则 |
 
-**可复现边界**：同一 `run_id + run_seed` 在 DS 重连、重放、审计时必须得到同一布局；新 Run 必须换 `run_id` → 新 `run_seed` → 新布局。客户端不持有可用于生成的种子，不能预生成或挑选布局；`seed_group` 只用于排名分组，不改变布局。
+**可复现边界**：
+
+- 普通模式：同一 `run_id + run_seed` 在 DS 重连、重放、审计时必须得到同一布局；新 Run 换 `run_id` → 新 `run_seed` → 新布局。
+- 周榜模式：同一 `ranked_week + ranked_seed` 全服所有队伍同图；同周内重复挑战布局不变，周切换后换新种子。
+- 客户端不持有可用于生成的种子，不能预生成或挑选布局；`run_seed`/`ranked_seed` 只用于复现、审计与周榜校验，**不进入任何分榜键**。
 
 ### 4.3 与地图生成增补的对接与修订
 
@@ -612,13 +627,14 @@ seed_group        = SplitMix64(FNV1a64(season_id + "#" + tower_id + "#" + tier +
 | --- | --- | --- | --- |
 | R-1 | “当前玩法是单人爬塔，无多人同图需求”（§1.4） | 4 人同 Run 必须同图；DS 是运行时布局权威 | 多客户端各自生成会碰撞/导航不一致 |
 | R-2 | 运行时由客户端 Python core 生成布局（§2.3） | 运行时改为 DS 加载/拼装；Python core 退居离线生产与黄金样本 | Python 不进 DS；DS 需要碰撞/导航权威；客户端不可信 |
-| R-3 | A-2 推荐“全服同图”，未区分内容类型 | 拆成两口径：固定塔全服同图；无限塔按 Run 分叉、同队一致 | 固定塔可预烘焙；无限塔需要新鲜感与防背板 |
+| R-3 | A-2 推荐“全服同图”，未区分内容类型 | 拆成三口径：固定塔全服同图；普通无限塔按 Run 分叉、同队一致；周榜无限塔全服同周同图 | 固定塔可预烘焙；普通模式要新鲜感；周榜要横向可比 |
 | R-4 | A-1 “塔=有限 10 层”与“无尽”二选一 | 混合模型：32 座有限塔 + 赛季无限塔是两种 `tower.kind` | 直接匹配新需求 |
 | R-5 | C-03 BOSS/精英节奏三套口径 | 统一：有限塔 Boss 在末层；无限塔每 10 层 Boss、每 5 层精英 | 消除三套规则 |
 | R-6 | C-04 怪物列表双产出 | DS 权威：8003 给怪物池/预算，DS 在层内布点；客户端只装配 | 解决“服务端怪 + 本地怪”两套 |
 | R-7 | C-14 运行时 1000ms 生成 + 装配余量不足 | 预烘焙/拼装 < 200ms + 装配 800ms | 给进场留出余量 |
+| R-8 | 原增补无排名归一化与周榜概念 | 主榜用 `effective_floor`（D 方案，±10%）；周榜用固定 `ranked_seed` | 不拆种子组也能控制方差，同时保留同图竞技 |
 
-**golden 对齐**：离线 Python core 产出两类 golden——固定塔 manifest/`floor_seed`/怪物格点/门禁结果/digest；无限塔模块库清单 + 多个 `run_seed` 的期望拼装结果（canonical JSON、模块选择、`layout_digest`、`layout_difficulty_index`）。DS 的 C++ runtime core 在 CI 中按同一 `run_seed` 重放并逐字段比对。RNG、整数索引、排序、枚举必须逐位一致；浮点几何只来自预烘焙模块资产，不参与运行时重算。任何差异必须先判定为实现 bug；不可比字段须进显式 allowlist，不能默认忽略。golden 与 `mapgen_version + content_version + module_pool_version` 绑定，公式/模块库/排序变更必须升版本并重生成。
+**golden 对齐**：离线 Python core 产出两类 golden——固定塔 manifest/`floor_seed`/怪物格点/门禁结果/digest；无限塔模块库清单 + 多个 `run_seed`/`ranked_seed` 的期望拼装结果（canonical JSON、模块选择、`layout_digest`、`layout_difficulty_index`）。DS 的 C++ runtime core 在 CI 中按同一 `run_seed`/`ranked_seed` 重放并逐字段比对。RNG、整数索引、排序、枚举必须逐位一致；浮点几何只来自预烘焙模块资产，不参与运行时重算。任何差异必须先判定为实现 bug；不可比字段须进显式 allowlist，不能默认忽略。golden 与 `mapgen_version + content_version + module_pool_version` 绑定，公式/模块库/排序变更必须升版本并重生成。8005 的归一化权重另由 `difficulty_normalization_table_version` 的 golden 用例覆盖（含 ±10% 钳制边界）。
 
 **新增冲突**（登记，不在本文改源）：
 
@@ -629,9 +645,10 @@ seed_group        = SplitMix64(FNV1a64(season_id + "#" + tower_id + "#" + tier +
 | C-18 | `player_tower_progress` 以 `steam_id` 为唯一主键 | `DataLayer/MySQL/schema.sql` | 新建 v2 表，主键 `(steam_id, tower_id)`；旧表只读保留 |
 | C-19 | 地图生成增补 v1.0 以客户端为布局真相 | 增补 §1.4/§2.3 | **v1.1 已关闭**：地图生成增补同步修订为 DS 唯一权威；客户端只读 |
 | C-20 | 现有 `TowerGenerator` 使用 `std::random_device` | `Server/Services/TowerClimb/src/TowerGenerator.cpp` | 迁移 M-03 一并替换为确定性种子；无限塔不再由该生成器布局 |
-| C-21 | 现有 `LeaderboardManager` 使用全局 Redis key `leaderboard` | `Server/Services/Season/src/LeaderboardManager.cpp` | 改为按赛季/模式/人数/难度的分榜 key；旧 key 归档 |
+| C-21 | 现有 `LeaderboardManager` 使用全局 Redis key `leaderboard` | `Server/Services/Season/src/LeaderboardManager.cpp` | 改为按赛季/塔/模式/人数/难度分榜；周榜另加周 key；旧 key 归档 |
 | C-22 | `GenerateFloorResponse.monster_ids` 为 `uint32`，manifest 怪物 id 为 string | proto + manifest 样例 | 增加 id 映射表；或新增 string 字段，旧字段保留兼容 |
-| C-23 | C++ runtime core 与 Python core 可能漂移 | 地图生成增补 v1.2 §4.7 | 建立 golden 逐位对齐 CI；差异必须归因为 bug 或显式 allowlist |
+| C-23 | C++ runtime core 与 Python core 可能漂移 | 地图生成增补 v1.3 §4.7 | 建立 golden 逐位对齐 CI；差异必须归因为 bug 或显式 allowlist |
+| C-24 | v1.2 的 `seed_group` 分榜与“归一化主榜 + 周榜”决策冲突 | 本文 v1.2 §4.6；地图生成增补 v1.2 §3.5 | **v1.3 已废止**：取消 `seed_group`；主榜按塔/难度/人数分榜并用 `effective_floor` 归一化；周榜用 `ranked_seed`；种子不进分榜键 |
 
 ### 4.4 难度曲线
 
@@ -670,49 +687,56 @@ Reward    = 1 + 0.15 × (n - 1)     # 4 人 = 1.45×
 - 单层最短通关时间用于反作弊下限（例如 `max(20s, 8s + 1.5s × floor)`），低于下限的结果进入 8008 隔离；
 - 难度表必须有 `difficulty_table_version`，写入 `tower_run` 与榜单记录，热修不追溯旧 Run。
 
-**布局难度指数 `layout_difficulty_index`**：由 DS 在生成层后按模块组合计算（模块战斗面积、怪物预算、精英/Boss 所在模块、门禁失败重试次数、环境词缀数量等加权），范围建议 0.5–2.0，并随 `FloorCheckpoint` 签名上报。Run 级指数取“到达最高层及之前各层”的加权均值，写入 `tower_run`/`season_floor_record`。它**不改变**“层数优先、用时次之”的主排序，只用于同层同秒的归一裁决、赛季末展示与 8008 审计；不得由客户端计算或上报。
+**布局难度指数 `layout_difficulty_index`（内容侧 D 方案）**：
+
+- 输入三项，均由 DS 在层生成后从布局事实中提取并签名上报：`affix_count`（环境/机制词缀数）、`layout_penalty`（布局惩罚，按路径长度/回头路/无效房间占比归一化到 0–1）、`elite_ratio`（精英数量 / 同层基准精英数；无精英层取 1.0）。
+- 默认权重（内容侧标定，写入 `difficulty_normalization_table_version`）：
+
+```
+delta = 0.04 × affix_count + 0.06 × layout_penalty + 0.05 × (elite_ratio - 1)
+delta = clamp(delta, -0.10, +0.10)          # 钳制 ±10%
+layout_difficulty_index = 1 + delta          # 范围 0.90–1.10
+```
+
+- Run 级指数取“到达最高层及之前各层”的加权均值；`tower_run` 存 Run 级值，`run_floor_checkpoint` 存逐层值。
+- **只用于主榜归一化与展示**：8005 计算 `effective_floor = floor_reached × (1 + delta)`，`normalized_elapsed_ms = elapsed_ms / (1 + delta)`；实际 `floor_reached`、结算档位、掉落与成就判定**全部使用原始值**，不受指数影响。
+- 8005 必须按 `difficulty_normalization_table_version` 重算并校验 DS 上报值；客户端不得计算或上报。
+- 指数不足以修正极端布局差异时，由 8008 标记异常并人工复核，不允许 8005 私自扩大钳制范围。
 
 ### 4.5 层记录
 
 | 数据 | 存储 | 粒度 | 保留 |
 | --- | --- | --- | --- |
-| Run 摘要 | MySQL `tower_run` | 每 Run 一行，含 `run_seed`/`seed_group`/`layout_difficulty_index` | 热 90 天，归档 1 年 |
+| Run 摘要 | MySQL `tower_run` | 每 Run 一行，含 `run_seed`/`ranked_week`/`ranked_seed`/`layout_difficulty_index`/`effective_floor`/`normalized_elapsed_ms` | 热 90 天，归档 1 年 |
 | 成员快照 | MySQL `run_member` | 每 Run × 成员 | 随 Run |
 | 层检查点 | MySQL `run_floor_checkpoint`（或 Tcaplus） | 每 Run × 层，含 `layout_digest`/`layout_difficulty_index` | 30 天，聚合后归档 |
 | 掉落事件 | MySQL `run_drop_event`（或 Tcaplus） | 每 Run × 掉落 | 30 天，入库后聚合 |
-| 赛季最佳 | MySQL `season_floor_record` | 每榜成员 × 赛季 × 模式 × 人数 × 难度 × `seed_group` | 永久（归档） |
-| 榜单 | Redis ZSET + MySQL 归档 | Top N + 个人窗口，key 含 `seed_group` | 赛季 + 30 天 |
+| 赛季主榜最佳 | MySQL `season_floor_record` | 每榜成员 × 赛季 × 模式 × 人数 × 难度 | 永久（归档） |
+| 周榜最佳 | MySQL `season_ranked_weekly_record` | 每榜成员 × 赛季 × 周 × 模式 × 人数 × 难度 | 赛季 + 30 天，随后归档 |
+| 榜单 | Redis ZSET + MySQL 归档 | Top N + 个人窗口；主榜与周榜分 key | 赛季/周 + 30 天 |
 | 遥测 | TcaplusDB（可选）/ MySQL | 采样 | 30 天 |
 
 **写入策略**：
 
 - 进度（`player_tower_progress_v2`）每层通关写一次，不依赖 Run 结束；
-- 赛季最佳只在 Run 结算时更新，避免中途退出刷记录；
+- 主榜最佳只在 Run 结算时更新，避免中途退出刷记录；按 `effective_floor` 降序、`normalized_elapsed_ms` 升序取最优；
+- 周榜只在 `mode=RANKED_WEEKLY` 且 `ranked_week/ranked_seed` 匹配当前周时写入；每周重置；
 - 层检查点用于崩溃恢复，不直接作为榜单依据；
 - 所有写操作带 `run_id` 幂等键，重复提交返回首次结果；
-- `run_seed` 在 Run 创建时生成并冻结，重连/重放不得改变；`seed_group` 在 Run 创建时由赛季/塔/难度档/内容版本派生，运行中不变。
+- `run_seed`/`ranked_seed` 在 Run 创建时生成并冻结，重连/重放不得改变；二者**不进入分榜键**，只用于复现、审计与周榜校验。
 
 ### 4.6 排行榜
 
-**榜单数量**：
+**榜单结构**：
 
-- 单人：3 个（NORMAL/HARD/NIGHTMARE）；
-- 组队：3 档 × 3 种人数（2/3/4）= 9 个；
-- 合计 12 个逻辑主榜；每个逻辑榜再按 `seed_group` 分区，正常情况下每个赛季/难度档只有 1 个活跃 `seed_group`；如需“全组队”总览，由三个分榜前端聚合展示，不新增混合榜。
+| 榜单 | 数量 | 口径 | Key |
+| --- | --- | --- | --- |
+| 赛季主榜 | 每座赛季无限塔 12 个（单人 3 + 组队 3×3） | 赛季 × 塔 × 难度档 × 人数；收录该赛季该塔所有无限塔 Run，按归一化有效层数排序 | `lb:{season}:{tower}:{mode}:{size}:{tier}` |
+| 每周 ranked 巅峰榜 | 每座塔每周 12 个 | 赛季 × 周 × 塔 × 难度档 × 人数；只收录 `mode=RANKED_WEEKLY` 且匹配本周 `ranked_seed` 的 Run | `lb:ranked:{season}:{week}:{tower}:{mode}:{size}:{tier}` |
 
-**`seed_group` 分组口径**：
-
-- `seed_group` 在 Run 创建时派生：`H(season_id + tower_id + tier + content_version + difficulty_table_version + module_pool_version)`；同一赛季/塔/难度档/规则版本下只有一个 group。
-- **不为每个 `run_seed` 建榜**：无限塔每 Run 布局不同，但排名必须按同一规则组聚合；否则每个玩家/队伍只有一条记录，无法形成榜单。
-- 8005 写榜时校验 `run_seed` 与 `tower_run` 一致、`seed_group` 与当前规则版本一致；跨 `seed_group` 不合并、不比较。
-- 内容热修 / 模块库版本 / 难度表变更 → 新 `seed_group`：旧榜冻结，新榜从空开始，前端标注版本；不追溯旧 Run。
-- `layout_difficulty_index` 由 DS 按层上报、8005 存储；仅用于同层同秒的二级排序与赛季末归一展示，**不改变“层数优先、用时次之”的主排序**。
-
-**榜单 Key**：
-
-```
-lb:{season_id}:{mode}:{party_size}:{tier}:{seed_group}
-```
+- **不做种子分组**：主榜不按 `run_seed`/布局版本拆榜；`run_seed` 只用于复现、审计与周榜校验，**不进入任何分榜键**。
+- 主榜是“赛季累计”榜；周榜是“单周巅峰”榜，二者独立展示、独立归档，不互相覆盖。
+- 如需“全组队”总览，由三个分榜前端聚合展示，不新增混合榜。
 
 **成员口径**：
 
@@ -721,18 +745,42 @@ lb:{season_id}:{mode}:{party_size}:{tier}:{seed_group}
 | SOLO | `steam_id` | 每人一行 |
 | COOP | `team_key = SHA-256(sorted(steam_ids).join(","))` 取前 16 字节（hex） | 固定阵容一行；换人即新队，避免同一玩家出现在大量队伍行 |
 
+**归一化规则（主榜与周榜共用）**：
+
+```
+delta              = clamp(0.04×affix_count + 0.06×layout_penalty + 0.05×(elite_ratio-1), -0.10, +0.10)
+effective_floor    = floor_reached × (1 + delta)
+normalized_elapsed = elapsed_ms / (1 + delta)
+```
+
+- `layout_difficulty_index = 1 + delta`，范围 0.90–1.10；由 DS 上报，8005 按 `difficulty_normalization_table_version` 重算校验。
+- `effective_floor` 只用于排序与展示；`floor_reached`、结算档位、掉落、成就全部使用原始值。
+- 展示层同时给出“实际层数 / 有效层数”，避免玩家误解；有效层数保留 2 位小数。
+
 **分数编码**（Redis ZSET，double 安全范围）：
 
 ```
-score = floor_reached × 1,000,000 + (999,999 - min(elapsed_sec, 999,999))
+score = round(effective_floor × 1000) × 1,000,000 + (999,999 - min(normalized_elapsed_ms, 999,999))
 ```
 
-- 层数优先；同层用时短者分数高；
-- `floor_reached` 上限 10 万层时，`score < 1e11`，远小于 2^53，无精度问题；
-- 完全同分（同层同秒）时，MySQL 以 `normalized_time = elapsed_ms / max(layout_difficulty_index, 1)` 升序做最终裁决，再按 `achieved_at` 升序；Redis 仅用于快速 Top N；
-- `layout_difficulty_index` 由 DS 根据模块组合、怪物预算、门禁结果计算并签名上报；只用于同分归一与审计，不作为主排序；
-- 只允许“更好”覆盖：新分数必须严格大于旧分数，或同层用时更短；
-- 组队榜写入时保存 `roster_snapshot`（steam_id、slot、职业/流派摘要）与 `run_seed`/`seed_group`，便于展示与申诉。
+- 有效层数优先（精确到 0.001 层）；同有效层数按归一化用时短者优先；
+- `effective_floor` 上限 11 万层时，`score < 1.1e14`，远小于 2^53，无精度问题；
+- 完全同分时，MySQL 以 `achieved_at` 升序做最终裁决；Redis 仅用于快速 Top N；
+- 只允许“更好”覆盖：新分数必须严格大于旧分数；
+- 榜单记录保存 `run_seed`/`ranked_seed`/`layout_difficulty_index`/`effective_floor`/`floor_reached`，便于展示、复现与申诉。
+
+**每周 ranked seed 轮换**：
+
+| 项 | 规则 |
+| --- | --- |
+| 周标识 | `ranked_week = YYYY-Www`（ISO 周，UTC） |
+| 种子 | `ranked_seed = H(season_tower_seed + "#ranked#" + ranked_week + "#" + content_version + "#" + module_pool_version)` |
+| 生效 | 周一 00:00 UTC 切换；切换瞬间旧周停止新开局，新周启用新种子 |
+| 周内 | 全服同周同图；同一队伍可重复挑战，布局不变，取最好成绩 |
+| 内容冻结 | 周内冻结 `content_version`/`module_pool_version`/`difficulty_table_version`；紧急热修则本周作废，不补发 |
+| 校验 | DS RunConfig 必须携带 `ranked_week/ranked_seed`；DS 上报的 `layout_digest` 必须等于该种子 golden；8008 抽样复核 |
+| 旧榜冻结 | 周一 00:00 UTC 停止写入；允许截止前已开始的 Run 在 30 分钟宽限内结算；随后 Redis 只读并归档，键保留 30 天 |
+| 主榜影响 | 周切换不重置主榜；周榜成绩同时按归一化规则计入主榜 |
 
 **读取**：
 
@@ -743,15 +791,15 @@ score = floor_reached × 1,000,000 + (999,999 - min(elapsed_sec, 999,999))
 
 **Steam 排行榜**：
 
-- **只同步单人榜**。Steam Leaderboard 的模型是“每个用户一个分数”，无法表达队伍；强行同步会造成队长独占或重复。
-- 只同步**当前活跃 `seed_group`** 的单人榜；历史 group 只归档，不同步，避免同一玩家被多个版本覆盖。
+- **只同步单人赛季主榜**（每座塔各一条 Steam Leaderboard）。Steam Leaderboard 的模型是“每个用户一个分数”，无法表达队伍；强行同步会造成队长独占或重复。
+- 周榜默认不同步 Steam；如需曝光，只展示“本周最佳有效层数”，不写入 Steam 永久榜。
 - 组队榜只在游戏内展示；如需 Steam 曝光，可把每名成员的“个人最高层”同步到单人榜，但这会与单人榜口径混淆，默认不做。
 - Steam 同步失败不回滚游戏内榜；由 8005 重试并记录。
 
 **赛季结束**：
 
-- 冻结：停止新 Run，榜单只读；
-- 归档：Top 1000 + 所有有成绩的玩家写入 `season_leaderboard_archive`；
+- 冻结：停止新 Run 与周榜轮换，主榜/周榜均只读；
+- 归档：主榜 Top 1000 + 所有有成绩的玩家写入 `season_leaderboard_archive`；周榜按周写入 `season_ranked_weekly_archive`；
 - 发奖：按归档快照发放，不在线玩家走邮件；
 - 清理：Redis 榜单键 TTL 30 天，之后只能查归档。
 
@@ -759,17 +807,21 @@ score = floor_reached × 1,000,000 + (999,999 - min(elapsed_sec, 999,999))
 
 | 阶段 | 无限塔行为 | 榜单行为 |
 | --- | --- | --- |
-| 预热 | 可见、可查看规则、不可开局 | 空榜/预览 |
-| 进行中 | 可开局；`season_id + tower_id + tier + run_seed + seed_group` 锁定在 Run | 实时更新 |
-| 冻结（结束时刻） | 停止新 Run；已在 Run 中允许最多 30 分钟完成 | 只读，最终排名快照 |
-| 归档 | 塔入口关闭；内容包保留 | 写归档表，发奖 |
+| 预热 | 可见、可查看规则、不可开局 | 主榜/周榜空榜，展示规则与本周种子标识（不下发种子） |
+| 赛季进行中 | 普通无限塔可开局，`season_id + tower_id + tier + run_seed` 锁定在 Run | 主榜实时更新 |
+| 周榜进行中 | 每周一 00:00 UTC 切换 `ranked_week/ranked_seed`；`mode=RANKED_WEEKLY` 只能使用本周种子 | 周榜实时更新；旧周榜只读 |
+| 周榜冻结 | 周一 00:00 UTC 停止新周榜 Run；截止前已开始的 Run 允许 30 分钟宽限结算 | 周榜只读，归档本周 Top N；下周新 key 从空开始 |
+| 赛季冻结 | 停止新 Run；已在 Run 中允许最多 30 分钟完成 | 主榜/周榜均只读，最终排名快照 |
+| 归档 | 塔入口关闭；内容包保留 | 写主榜/周榜归档表，发奖 |
 
 规则：
 
 - Run 创建时记录 `season_id`；结算时 8005 只接受与当前赛季一致的 Run（冻结期接受“结束前创建”的 Run）；
+- 周榜 Run 额外记录 `ranked_week`/`ranked_seed`；结算时二者必须与 Run 创建时一致，且 `layout_digest` 必须匹配该 seed 的 golden，否则拒绝上榜；
 - 赛季切换时，旧 Run 不允许写入新赛季榜；
-- 赛季内容版本（`content_version`、`mapgen_version`、`difficulty_table_version`、`loot_snapshot_sha`）随 Run 冻结，不因热修改变；
-- 若赛季中必须热修难度，采用“新版本只影响新 Run”，旧 Run 继续用旧版本，榜单记录版本号并在前端标注。
+- 赛季内容版本（`content_version`、`mapgen_version`、`module_pool_version`、`difficulty_table_version`、`loot_snapshot_sha`）随 Run 冻结，不因热修改变；
+- 周榜周内冻结内容与模块库版本；紧急热修导致本周无法继续时，本周作废并标记“无奖励”，不中途换种子；
+- 若赛季中必须热修难度，采用“新版本只影响新 Run”，旧 Run 继续用旧版本，主榜记录版本号并在前端标注；不做种子分榜。
 
 ### 4.8 反作弊口径（无限塔）
 
@@ -779,6 +831,9 @@ score = floor_reached × 1,000,000 + (999,999 - min(elapsed_sec, 999,999))
 | DPS/承伤异常 | 超出同层同难度 P99.9 的 N 倍 | 采样上报 8008，累计触发隔离 |
 | 层数跃迁 | 单次 Run 层数增长超过理论上限 | 直接隔离 |
 | 掉落异常 | 8004 校验拒绝率 > 阈值 | 隔离 + 审计 DS/版本 |
+| 周榜布局不匹配 | `layout_digest` ≠ 本周 `ranked_seed` golden | 拒绝周榜上榜；标记异常 Run，人工复核 |
+| 跨周/迟到提交 | `ranked_week` 非当前周，或超过 30 分钟宽限 | 拒绝周榜写入；成绩只进主榜（若合法） |
+| 归一化输入异常 | 词缀/布局惩罚/精英比例缺失或越界 | 按默认值重算并标记；异常比例高则隔离 |
 | 重连滥用 | 短时间频繁掉线重连 | 观察名单，不直接封禁 |
 | 客户端完整性 | EAC/VAC 未通过 | 禁止进入排名模式（非排名可玩） |
 | 多人共号/代打 | 设备/IP/行为聚类 | 人工审核，确认后处罚 |
@@ -799,7 +854,7 @@ score = floor_reached × 1,000,000 + (999,999 - min(elapsed_sec, 999,999))
 | 匹配 | `EnqueueCasual`、`CancelQueue`（可选） | 客户端 | 仅非排名主线；排名不开放随机补位 |
 | 运行 | `StartRun`、`GetRunState`、`ResumeRun`、`AbandonRun`、`GetJoinTicket` | 客户端 | 服务端生成 `run_id`/种子 |
 | DS 控制 | `RegisterDedicatedServer`、`Heartbeat`、`GetRunConfig`、`ReportFloorCheckpoint`、`SubmitRunResult` | DS | mTLS + server token；独立 service，便于限流 |
-| 层参数 | `GetFloorParams(run_id/tower_id, floor, tier, party_size)` | DS（或本地单人客户端） | 只返回难度/怪物池/机制预算/`floor_seed`，不返回布局 |
+| 层参数 | `GetFloorParams(run_id/tower_id, floor, tier, party_size)` | DS | 只返回难度/怪物池/机制预算，不返回布局或种子 |
 
 **不做**：不存道具、不发奖、不写榜单、不做战斗计算。
 
@@ -900,6 +955,7 @@ sequenceDiagram
 | `player_tower_progress_v2` | 8003 | 8001/8005 |
 | `item_instance` / `item_ledger` / `item_drop_snapshot` | 8004 | 8003/8006 |
 | `season_floor_record` / `season_leaderboard_archive` | 8005 | 8003/8008/8007 |
+| `season_ranked_weekly_record` / `season_ranked_weekly_archive` | 8005 | 8003/8008/8007 |
 | `violation_records` / `player_anti_cheat_status` | 8008 | 8003/8005/8007 |
 
 ---
@@ -916,7 +972,7 @@ sequenceDiagram
 | P-2 | 新服务独立文件 | `session.proto`、`item.proto` 新增；旧客户端不受影响 |
 | P-3 | 语义变更用新 RPC | 例如 `GetTowerProgressV2`，旧 `GetTowerProgress` 保留至少一个赛季 |
 | P-4 | 表结构只增不改 | 不改 `player_tower_progress` 主键；新建 v2 表并双写 |
-| P-5 | 版本随 Run 冻结 | `content_version`/`mapgen_version`/`module_pool_version`/`difficulty_table_version`/`loot_snapshot_sha`/`run_seed`/`seed_group` |
+| P-5 | 版本随 Run 冻结 | `content_version`/`mapgen_version`/`module_pool_version`/`difficulty_table_version`/`difficulty_normalization_table_version`/`loot_snapshot_sha`/`run_seed`/`ranked_week`/`ranked_seed` |
 | P-6 | 先影子后生效 | 掉落校验、榜单写入先 shadow，再切主 |
 
 ### 6.2 proto 变更清单
@@ -924,13 +980,13 @@ sequenceDiagram
 | 文件 | 变更 | 内容 | 兼容性 |
 | --- | --- | --- | --- |
 | `session.proto`（新增） | 新 service `PartyService` | 队伍 CRUD/准备/邀请/转移队长/解散 | 全新，无兼容问题 |
-| `session.proto`（新增） | 新 service `RunControlService` | DS 注册/心跳/RunConfig/检查点/提交结果；RunConfig 含 `run_seed`/`seed_group`/`module_pool_version` | 仅 DS 使用，mTLS |
-| `tower_climb.proto` | 扩展 `TowerClimbService` | `ListTowers`、`GetTowerDetail`、`GetTowerProgressV2`、`GetFloorParams` | 加法 |
+| `session.proto`（新增） | 新 service `RunControlService` | DS 注册/心跳/RunConfig/检查点/提交结果；RunConfig 含 `run_seed`/`ranked_week`/`ranked_seed`/`module_pool_version`/`difficulty_normalization_table_version` | 仅 DS 使用，mTLS |
+| `tower_climb.proto` | 扩展 `TowerClimbService` | `ListTowers`、`GetTowerDetail`、`GetTowerProgressV2`、`GetFloorParams`、`StartRankedRun` | 加法 |
 | `tower_climb.proto` | 扩展 `GetTowerProgressRequest` | `tower_id`（默认空=旧主线） | 加法 |
-| `tower_climb.proto` | 扩展 `GenerateFloorRequest/Response` | 请求加 `tower_id/run_id/branch_id/party_size/difficulty_tier`；响应加 `content_version/difficulty_params/monster_pool`；**不返回 `run_seed/floor_seed`** | 加法；旧字段保留，语义降级为“参数回执” |
-| `tower_climb.proto` | 扩展 `CompleteFloorRequest` | `run_id`、`party_size`、`tier`、`elapsed_ms`、`layout_digest`、`layout_difficulty_index` | 加法；旧客户端仍可用 |
-| `season.proto` | 扩展 | `GetSeasonTowers`、`RegisterSeasonTower`、`GetLeaderboardV2`（`season_id/mode/party_size/tier/seed_group/page`）、`SubmitRunResult`（含 `run_seed`/`seed_group`） | 加法 |
-| `season.proto` | 扩展 `LeaderboardEntry` | `party_size`、`difficulty_tier`、`elapsed_ms`、`roster`、`run_id`、`run_seed`、`seed_group`、`layout_difficulty_index`、`content_version` | 加法；`run_seed` 仅服务端/审计可见 |
+| `tower_climb.proto` | 扩展 `GenerateFloorRequest/Response` | 请求加 `tower_id/run_id/branch_id/party_size/difficulty_tier`；响应加 `content_version/difficulty_params/monster_pool`；**不返回 `run_seed/ranked_seed/floor_seed`** | 加法；旧字段保留，语义降级为“参数回执” |
+| `tower_climb.proto` | 扩展 `CompleteFloorRequest` | `run_id`、`party_size`、`tier`、`elapsed_ms`、`layout_digest`、`layout_difficulty_index`、顶层 `ranked_week`/`ranked_seed` | 加法；旧客户端仍可用 |
+| `season.proto` | 扩展 | `GetSeasonTowers`、`RegisterSeasonTower`、`GetLeaderboardV2`（`season_id/mode/party_size/tier/board_type/week/page`）、`SubmitRunResult`（含 `run_seed`/`ranked_week`/`ranked_seed`/`layout_difficulty_index`） | 加法；`board_type` 区分主榜/周榜 |
+| `season.proto` | 扩展 `LeaderboardEntry` | `party_size`、`difficulty_tier`、`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`layout_difficulty_index`、`roster`、`run_id`、`ranked_week`、`content_version` | 加法；不含 `run_seed`/`ranked_seed`，种子只存服务端/审计 |
 | `item.proto`（新增） | 新 service `ItemService` | `GetInventory`、`GetLoadout`、`GetLootSnapshot`、`CommitRunDrops`、`RollbackRunDrops`、`GrantByMail` | 全新；8004 从 SkillResonance 切换 |
 | `anti_cheat.proto` | 扩展 | `ReportRunSummary`、`CheckRunEligibility`、`ReportCombatMetrics` | 加法 |
 | `steam.proto` | 可选扩展 | `CreateLobbyTicket`/`GetFriends`（如果 8007 代建 Lobby） | 加法，可延后 |
@@ -974,16 +1030,18 @@ service ItemService {
 | --- | --- | --- | --- | --- |
 | `tower_definition` | `tower_id` | `kind`、`floor_count`、`boss_floor`、`elite_interval`、`theme_id`、`content_version`、`unlock_tower_id`、`status` | 8003 | 32 座塔 + DLC/赛季塔目录 |
 | `tower_branch` | `(tower_id, branch_id)` | `parent_floor`、`kind`、`depth_ratio`、`area_scale` | 8003 | 支线定义 |
-| `season_tower` | `(season_id, tower_id)` | `mode`、`tier_mask`、`start_time`、`end_time`、`module_pool_version` | 8005 | 赛季塔启用 |
+| `season_tower` | `(season_id, tower_id)` | `mode`、`tier_mask`、`start_time`、`end_time`、`module_pool_version`、`difficulty_normalization_table_version` | 8005 | 赛季塔启用 |
 | `party` | `party_id` | `leader_steam_id`、`state`、`created_at`、`updated_at` | 8003 | 队伍 |
 | `party_member` | `(party_id, steam_id)` | `slot`、`state`、`joined_at` | 8003 | 队伍成员 |
-| `tower_run` | `run_id` | `party_id`、`tower_id`、`season_id`、`mode`、`party_size`、`tier`、`state`、`ds_id`、`run_seed`、`seed_group`、`layout_difficulty_index`、`content_version`、`mapgen_version`、`difficulty_table_version`、`loot_snapshot_sha`、`started_at`、`ended_at`、`result_sig`、`fail_reason` | 8003 | 运行主表 |
+| `tower_run` | `run_id` | `party_id`、`tower_id`、`season_id`、`mode`、`party_size`、`tier`、`state`、`ds_id`、`run_seed`、`ranked_week`、`ranked_seed`、`layout_difficulty_index`、`effective_floor`、`normalized_elapsed_ms`、`content_version`、`mapgen_version`、`module_pool_version`、`difficulty_table_version`、`difficulty_normalization_table_version`、`loot_snapshot_sha`、`started_at`、`ended_at`、`result_sig`、`fail_reason` | 8003 | 运行主表 |
 | `run_member` | `(run_id, steam_id)` | `slot`、`state`、`joined_at`、`left_at`、`disconnect_at`、`reconnect_count` | 8003 | 成员快照 |
-| `run_floor_checkpoint` | `(run_id, floor_index)` | `cleared_at`、`elapsed_ms`、`alive_bitmap`、`boss_killed`、`layout_digest`、`layout_difficulty_index` | 8003 | 崩溃恢复/审计 |
+| `run_floor_checkpoint` | `(run_id, floor_index)` | `cleared_at`、`elapsed_ms`、`alive_bitmap`、`boss_killed`、`layout_digest`、`layout_difficulty_index`、`affix_count`、`layout_penalty`、`elite_ratio` | 8003 | 崩溃恢复/审计/归一复算 |
 | `run_drop_event` | `(run_id, drop_uid)` | `floor_index`、`source_uid`、`item_id`、`owner_steam_id`、`picked_at` | 8003（采集）/ 8004（读取校验） | 掉落事件 |
 | `player_tower_progress_v2` | `(steam_id, tower_id)` | `current_floor`、`highest_floor`、`total_play_time`、`total_defeats`、`in_progress`、`last_save_time` | 8003 | 每塔独立进度 |
-| `season_floor_record` | `(season_id, mode, party_size, tier, seed_group, owner_key)` | `best_floor`、`best_elapsed_ms`、`best_run_id`、`run_seed`、`layout_difficulty_index`、`roster_json`、`achieved_at`、`eligibility` | 8005 | 赛季最佳/榜单源 |
-| `season_leaderboard_archive` | `(season_id, mode, party_size, tier, seed_group, rank)` | `owner_key`、`floor_reached`、`elapsed_ms`、`run_id`、`run_seed`、`layout_difficulty_index`、`roster_json` | 8005 | 赛季归档 |
+| `season_floor_record` | `(season_id, mode, party_size, tier, owner_key)` | `best_floor`、`best_effective_floor`、`best_elapsed_ms`、`best_normalized_elapsed_ms`、`best_run_id`、`best_run_seed`、`layout_difficulty_index`、`difficulty_normalization_table_version`、`roster_json`、`achieved_at`、`eligibility` | 8005 | 赛季主榜最佳 |
+| `season_ranked_weekly_record` | `(season_id, ranked_week, mode, party_size, tier, owner_key)` | `best_floor`、`best_effective_floor`、`best_elapsed_ms`、`best_normalized_elapsed_ms`、`best_run_id`、`best_run_seed`、`ranked_seed`、`layout_difficulty_index`、`roster_json`、`achieved_at`、`eligibility` | 8005 | 每周巅峰榜最佳 |
+| `season_leaderboard_archive` | `(season_id, mode, party_size, tier, rank)` | `owner_key`、`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`run_id`、`run_seed`、`layout_difficulty_index`、`roster_json` | 8005 | 赛季主榜归档 |
+| `season_ranked_weekly_archive` | `(season_id, ranked_week, mode, party_size, tier, rank)` | `owner_key`、`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`run_id`、`run_seed`、`ranked_seed`、`layout_difficulty_index`、`roster_json` | 8005 | 周榜归档 |
 | `item_drop_snapshot` | `(version, season_id, tower_id)` | `sha256`、`payload_json`、`created_at` | 8004 | 不可变掉落表快照 |
 | `item_instance` | `instance_id` | `steam_id`、`item_id`、`bound`、`source`、`run_id`、`drop_uid`、`state`、`created_at` | 8004 | 道具实例；唯一 `(run_id, drop_uid)` |
 | `item_ledger` | `id` | `steam_id`、`instance_id`、`change_type`、`delta`、`ref`、`created_at` | 8004 | 道具流水 |
@@ -998,18 +1056,22 @@ CREATE TABLE tower_run (
   party_id         BINARY(16)      NOT NULL,
   tower_id         VARCHAR(32)     NOT NULL,
   season_id        INT UNSIGNED    NOT NULL DEFAULT 0,
-  mode             TINYINT UNSIGNED NOT NULL,      -- 0 SOLO, 1 COOP
+  mode             TINYINT UNSIGNED NOT NULL,      -- 0 SOLO, 1 COOP, 2 RANKED_WEEKLY
   party_size       TINYINT UNSIGNED NOT NULL,
   difficulty_tier  TINYINT UNSIGNED NOT NULL,      -- 0 N, 1 H, 2 NM
   state            TINYINT UNSIGNED NOT NULL,
   ds_id            VARCHAR(64)     NOT NULL DEFAULT '',
   run_seed         BIGINT UNSIGNED NOT NULL,
-  seed_group       BIGINT UNSIGNED NOT NULL,
+  ranked_week      VARCHAR(8)      NOT NULL DEFAULT '',
+  ranked_seed      BIGINT UNSIGNED NOT NULL DEFAULT 0,
   layout_difficulty_index DECIMAL(8,4) NOT NULL DEFAULT 1.0000,
+  effective_floor  DECIMAL(12,4)   NOT NULL DEFAULT 0.0000,
+  normalized_elapsed_ms BIGINT UNSIGNED NOT NULL DEFAULT 0,
   content_version  VARCHAR(32)     NOT NULL,
   mapgen_version   VARCHAR(32)     NOT NULL,
   module_pool_version VARCHAR(32)  NOT NULL,
   difficulty_table_version VARCHAR(32) NOT NULL,
+  difficulty_normalization_table_version VARCHAR(32) NOT NULL,
   loot_snapshot_sha CHAR(64)       NOT NULL,
   started_at       BIGINT UNSIGNED NOT NULL DEFAULT 0,
   ended_at         BIGINT UNSIGNED NOT NULL DEFAULT 0,
@@ -1018,7 +1080,7 @@ CREATE TABLE tower_run (
   PRIMARY KEY (run_id),
   INDEX idx_party (party_id),
   INDEX idx_season_tower (season_id, tower_id),
-  INDEX idx_seed_group (season_id, tower_id, seed_group),
+  INDEX idx_ranked_week (season_id, ranked_week, tower_id),
   INDEX idx_state (state)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
@@ -1029,10 +1091,12 @@ CREATE TABLE tower_run (
 | --- | --- | --- | --- |
 | `party:{party_id}` | Hash | 队伍状态、队长、成员槽位、版本 | 24h |
 | `player_party:{steam_id}` | String | 当前 `party_id` | 24h |
-| `run:{run_id}` | Hash | Run 状态、DS、`run_seed`、`seed_group`、票据版本、最后心跳 | 7d |
+| `run:{run_id}` | Hash | Run 状态、DS、`run_seed`、`ranked_week`、`ranked_seed`、票据版本、最后心跳 | 7d |
 | `run_ticket:{nonce}` | String | 票据单次使用标记 | 5min |
 | `ds:{ds_id}` | Hash | 地址、容量、版本、心跳 | 30s |
-| `lb:{season}:{mode}:{size}:{tier}:{seed_group}` | ZSET | 榜单 | 赛季+30d |
+| `lb:{season}:{tower}:{mode}:{size}:{tier}` | ZSET | 赛季主榜 | 赛季+30d |
+| `lb:ranked:{season}:{week}:{tower}:{mode}:{size}:{tier}` | ZSET | 每周巅峰榜 | 周+30d |
+| `ranked_seed:{season}:{week}` | String | 本周 `ranked_seed` 与版本，8003/8005 读取 | 周+7d |
 | `eligibility:{steam_id}` | String | 8008 资格缓存 | 60s |
 | `season:{season_id}` | Hash | 当前赛季状态/塔列表 | 1h |
 | `idem:{scope}:{key}` | String | 幂等响应 | 24h |
@@ -1053,8 +1117,9 @@ CREATE TABLE tower_run (
 | M5 | 4 人联机固定塔：DS 权威布局/战斗/掉落、检查点、断线重连 | M4、地图生成增补 M-13/M-14/M-15 | 4 人同 Run 通关；重连 180s 内恢复；无重复进度；客户端无布局权威 | 关 4 人 flag，回单人 DS |
 | M6 | 掉落流水线：快照 + DS roll + 8004 校验；先 shadow（只记日志不入库） | M5 | 校验一致率 100%；重复结算不重复发 | 关 shadow/切回直发 |
 | M7 | 赛季有限塔 + 无限塔模块库与 per-run 拼装；单人榜 shadow → live | M6 | MP-08 通过；同 run 重放一致、不同 run 变化；榜单口径正确；隔离规则生效 | 关榜单写入 |
-| M8 | 组队榜（2/3/4 人 × 3 档）；`seed_group` 分组与归一；Steam 单人榜同步 | M7 | 分榜正确；`seed_group` 隔离正确；同分归一正确；Steam 同步幂等 | 停同步/回滚榜单版本 |
-| M9 | 归档与收尾：旧 `leaderboard` key 只读、旧进度表只读、赛季归档 | M8 | 归档完整；旧接口仍可读；监控无异常 | 保留双写一赛季 |
+| M8 | 主榜归一化 + 组队榜（2/3/4 人 × 3 档）+ Steam 单人榜同步 | M7 | MP-09 通过；`effective_floor` 排序正确；原始层数/结算不受归一化影响；Steam 同步幂等 | 停同步/回滚榜单版本 |
+| M9 | 每周 ranked seed 轮换：种子发布、RunConfig 注入、周榜写入、周一冻结与归档自动化 | M8 | 周内同图；`layout_digest` 匹配 golden；旧周只读；新周空榜 | 停周榜，保留主榜 |
+| M10 | 归档与收尾：旧 `leaderboard` key 只读、旧进度表只读、赛季/周榜归档 | M9 | 归档完整；旧接口仍可读；监控无异常 | 保留双写一赛季 |
 
 **顺序理由**：
 
@@ -1062,6 +1127,7 @@ CREATE TABLE tower_run (
 - 先数据后服务：v2 表与双写先就位，8003 才能安全切换；
 - 先单人后多人：4 人问题最多，先用单人验证 DS 控制面；
 - 先影子后生效：掉落与榜单是资损/公信力高风险，必须 shadow；
+- 先主榜后周榜：主榜验证归一化与排序，再引入周种子轮换，避免两套口径同时上线；
 - 最后才停旧口径：旧客户端/旧赛季数据需要一个赛季的兼容窗口。
 
 ### 6.6 回滚与兼容
@@ -1073,7 +1139,8 @@ CREATE TABLE tower_run (
 | 8004 切换失败 | 回切 SkillResonance 镜像；道具写入暂停，结算进 outbox |
 | DS 分配不稳定 | 降级为单人本地（仅非排名）；排名模式暂停开局 |
 | 掉落校验不一致 | 停 Commit，保留事件；人工核对后补发 |
-| 榜单异常 | 冻结榜单，按 `season_floor_record` 重算；Redis 可重建 |
+| 榜单异常 | 冻结主榜，按 `season_floor_record` 重算；Redis 可重建 |
+| 周榜异常 | 冻结当周周榜，按 `season_ranked_weekly_record` 重算；不跨周补写 |
 
 ---
 
@@ -1117,7 +1184,7 @@ CREATE TABLE tower_run (
 
 ### 7.4 可观测性
 
-- 全链路带 `run_id`、`party_id`、`steam_id`、`season_id`、`tower_id`、`floor_index`；
+- 全链路带 `run_id`、`party_id`、`steam_id`、`season_id`、`tower_id`、`floor_index`、`ranked_week`；
 - 指标：开局成功率、分配耗时、DS 心跳丢失率、重连率、结算成功率、掉落校验拒绝率、榜单写入延迟、隔离率；
 - 日志：结构化 JSON，敏感字段脱敏；保存 30 天；
 - 告警：DS 无容量、结算积压、校验拒绝率突增、榜单写入失败、赛季切换失败。
@@ -1131,8 +1198,8 @@ CREATE TABLE tower_run (
 | ID | 风险 | 概率 | 影响 | 响应 |
 | --- | --- | --- | --- | --- |
 | R-01 | 8004 身份冲突未拍板，导致接口返工 | 高 | 高 | 先评审 A-02/A-03；未定前不落 8004 代码 |
-| R-02 | 地图生成增补 v1.0 的客户端布局权威假设与 4 人权威冲突 | 高 | 高 | **已处理**：地图生成增补已升 v1.2，DS 唯一权威；见 §4.3 |
-| R-03 | 拼装器模块库多样性不足，无限塔观感重复 | 中 | 中 | 扩充模块数量/旋转/装饰变体；多 `run_seed` 抽样盲评；不靠按层预烘焙兜底 |
+| R-02 | 地图生成增补 v1.0 的客户端布局权威假设与 4 人权威冲突 | 高 | 高 | **已处理**：地图生成增补已升 v1.3，DS 唯一权威；见 §4.3 |
+| R-03 | 拼装器模块库多样性不足，无限塔观感重复 | 中 | 中 | 扩充模块数量/旋转/装饰变体；多 `run_seed` 抽样盲评；周榜固定种子用于横向比较 |
 | R-04 | 所有模式都走 DS，服务器成本高 | 高 | 中 | 评估排队/合服/按赛季限时；优化 DS 密度；不做本地权威降级 |
 | R-05 | UE5.3 4 人同步与技能 GAS 预测复杂度 | 中 | 高 | 先做 4 人垂直切片；限制同屏怪物/特效；性能门禁 |
 | R-06 | proto 加法扩展仍可能破坏旧客户端序列化 | 低 | 中 | 独立 service/字段；兼容性测试；灰度 |
@@ -1140,11 +1207,14 @@ CREATE TABLE tower_run (
 | R-08 | 断线重连被用于规避死亡 | 中 | 中 | 驻留状态、战斗计时不重置、频繁重连进观察名单 |
 | R-09 | 掉落校验与 DS 版本不一致 | 中 | 高 | 快照哈希随 Run 冻结；版本不匹配拒绝结算并告警 |
 | R-10 | TcaplusDB 客户端缺失 | 高 | 低 | V2.1 用 MySQL/Redis，接口留扩展点 |
-| R-11 | 内容热修破坏榜单可比性 | 中 | 中 | 版本随 Run 冻结；新版本生成新 `seed_group`，只影响新 Run；前端标注 |
+| R-11 | 内容热修破坏榜单可比性 | 中 | 中 | 版本随 Run 冻结；主榜按归一化排序并标注版本；周内禁止热修，紧急情况作废本周 |
 | R-12 | 8003 同时承担会话与内容，故障域过大 | 中 | 中 | 模块隔离、独立限流、拆分触发条件（§2.2） |
-| R-13 | 每 Run 布局不同导致榜单方差大、可比性差 | 高 | 中 | `seed_group` 分榜 + `layout_difficulty_index` 归一/审计；样本不足时按层数区间展示 |
-| R-14 | `run_seed` 泄露/重 roll 导致挑图 | 中 | 高 | 种子只下发 DS；客户端不可见；`run_id` 服务端生成；开局频率限制；异常重开审计 |
-| R-15 | 重连/重放重新拼装导致布局变化 | 中 | 高 | `run_seed` 随 Run 冻结；DS 保留楼层实例/快照；同 run 重放逐位一致 |
+| R-13 | 每 Run 布局不同导致主榜方差大 | 高 | 中 | D 方案归一化（钳制 ±10%）+ 周榜固定种子；极端布局由 8008 标记复核；不拆种子组 |
+| R-14 | `run_seed`/`ranked_seed` 泄露导致挑图 | 中 | 高 | 种子只下发 DS；客户端不可见；`run_id` 服务端生成；周榜种子按周发布；开局频率限制 |
+| R-15 | 重连/重放重新拼装导致布局变化 | 中 | 高 | 种子随 Run 冻结；DS 保留楼层实例/快照；同 run 重放逐位一致 |
+| R-16 | 归一化权重（D 方案）引发公平性争议 | 中 | 中 | 权重与钳制写进 `difficulty_normalization_table_version`；展示原始层数与有效层数；赛季前公示 |
+| R-17 | 周榜种子被提前泄露/针对性练习 | 中 | 中 | 周一统一发布；只下发 DS；周内同图允许练习但取最好成绩；异常开局审计 |
+| R-18 | 周切换边界写入旧榜/双写 | 中 | 高 | 周一 00:00 UTC 停写；30 分钟宽限；Redis 旧键只读；归档幂等；监控迟到写入 |
 
 ### 8.2 待拍板
 
@@ -1157,7 +1227,9 @@ CREATE TABLE tower_run (
 | Q-5 | 主线塔是否加速通榜 | 建议首期不做；要做则主线也走 DS | 成本、范围 |
 | Q-6 | Linux DS 时间点 | 第二阶段专项，先 Win64 | 部署成本、SteamOS 支持 |
 | Q-7 | 掉落未拾取是否补发 | 建议不补发（仅已拾取入库） | 玩家体验 vs 经济控制 |
-| Q-8 | 赛季热修是否重置榜单 | 建议不重置，按版本标注 | 公平性、运营沟通 |
+| Q-8 | 赛季热修是否重置主榜 | 建议不重置；主榜按 Run 冻结版本并标注；周榜按周自然冻结 | 公平性、运营沟通 |
+| Q-9 | 周榜切换时点 | 建议周一 00:00 UTC；展示层换算本地时区 | 全球公平性、运营排班 |
+| Q-10 | 周内紧急热修 | 建议本周作废、不补发；不中途换 `ranked_seed` | 公平性 vs 可用性 |
 
 ---
 
@@ -1171,13 +1243,14 @@ CREATE TABLE tower_run (
 | V-04 | 断线重连 | 180s 内重连恢复角色/层/怪物血量/掉落归属；超时 ABORTED |
 | V-05 | DS 权威 | 客户端改伤害/冷却/掉落无效；DS 校验拒绝异常 |
 | V-06 | 掉落幂等 | 同一 `run_id` 重复结算 10 次，道具数量不变 |
-| V-07 | 赛季无限塔 | 生成层、难度档、人数缩放正确；同 run 重放逐位一致；不同 run 布局变化；固定塔预烘焙加载成功 |
-| V-08 | 榜单口径 | 单人/2/3/4 人 × 3 档共 12 个逻辑榜互不污染；`seed_group` 分区正确；同层用时排序正确；同分归一正确 |
+| V-07 | 赛季无限塔 | 生成层、难度档、人数缩放正确；同 run 重放逐位一致；不同 run 布局变化；周榜同周同图；固定塔预烘焙加载成功 |
+| V-08 | 主榜口径 | 每座塔 12 个主榜（单人/2/3/4 人 × 3 档）互不污染；不按种子分组；`effective_floor` 排序正确；原始层数/结算不受归一化影响 |
 | V-09 | 反作弊 | 低于最短时间/异常 DPS 的结果被隔离，不上公共榜；封禁账号不能开局 |
 | V-10 | 赛季切换 | 冻结后新 Run 被拒；旧 Run 结果归旧赛季；归档完整 |
 | V-11 | 兼容性 | 旧客户端（旧 proto）可继续使用旧接口；新客户端向后兼容 |
 | V-12 | 故障演练 | DS 杀死、全员掉线、8004/8005 宕机、重复提交，均有确定结果且不资损 |
 | V-13 | per-run 可复现 | 同 `run_id + run_seed` 重连/重放逐位一致；换 `run_id` 布局变化；客户端无法获取种子或本地重生成 |
+| V-14 | 周榜 | 周一 00:00 UTC 切换；同周 `ranked_seed` 全服同图且 `layout_digest` 匹配 golden；旧周只读归档；跨周成绩不混榜 |
 
 ---
 
@@ -1200,10 +1273,15 @@ CREATE TABLE tower_run (
 ### A.2 榜单 Key 速查
 
 ```
-lb:{season_id}:solo:1:{N|H|NM}:{seed_group}
-lb:{season_id}:coop:2:{N|H|NM}:{seed_group}
-lb:{season_id}:coop:3:{N|H|NM}:{seed_group}
-lb:{season_id}:coop:4:{N|H|NM}:{seed_group}
+lb:{season_id}:{tower_id}:solo:1:{N|H|NM}
+lb:{season_id}:{tower_id}:coop:2:{N|H|NM}
+lb:{season_id}:{tower_id}:coop:3:{N|H|NM}
+lb:{season_id}:{tower_id}:coop:4:{N|H|NM}
+
+lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:solo:1:{N|H|NM}
+lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:2:{N|H|NM}
+lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:3:{N|H|NM}
+lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:4:{N|H|NM}
 ```
 
 ### A.3 关键字段来源
@@ -1212,8 +1290,9 @@ lb:{season_id}:coop:4:{N|H|NM}:{seed_group}
 | --- | --- | --- |
 | `run_id` | 8003 CSPRNG | 是 |
 | `run_seed` | 8003 派生，随 Run 冻结 | 是（客户端不可见） |
-| `seed_group` | 8003 按赛季/塔/档/版本派生 | 是（不进入布局） |
-| `layout_difficulty_index` | DS 计算并签名上报 | 是（用于同分归一/审计） |
+| `ranked_week` / `ranked_seed` | 8003/8005 按周发布并冻结 | 是（客户端不可见） |
+| `layout_difficulty_index` | DS 计算并签名上报；8005 按 `difficulty_normalization_table_version` 复算 | 是（仅归一化/审计） |
+| `effective_floor` | 8005 计算 | 是（排序/展示，不改原始层数） |
 | `floor_reached` | DS 检查点/结果 | 是（签名） |
 | `elapsed_ms` | DS 单调时钟 | 是（签名） |
 | `pickup_events` | DS | 是（签名 + 8004 校验） |
@@ -1230,3 +1309,4 @@ lb:{season_id}:coop:4:{N|H|NM}:{seed_group}
 | v1.0 | 2026-12-21 | 初稿：4 人联机会话/队伍/匹配/进场/重连归属；DS 战斗与掉落权威；赛季无限塔生成/难度/种子/记录/榜单；proto/schema 变更清单与迁移顺序；8003/8004 接口关系 | 架构 |
 | v1.1 | 2026-12-21 | 权威模型收敛：所有模式（含单人）统一 DS；DS 为布局/战斗/掉落唯一权威；客户端仅输入与表现；Python core 仅离线生产/校验。更新 §3.1 权威矩阵、§4.1 生成落点、§4.3 golden 对齐、§8 风险/待拍板；不改 proto/schema | 架构 |
 | v1.2 | 2026-12-21 | 无限塔改为 per-run 种子链（含 `run_id`），同队一致、重复挑战有变化；取消前 K 层预烘焙，固定塔仍全量预烘焙；DS 从模块库拼装；排名模型加入 `run_seed`/`seed_group`/`layout_difficulty_index`，明确 8005 分组与归一；更新 MP-08、迁移项、风险与验收。不改 proto/schema | 架构 |
+| v1.3 | 2026-12-21 | 排名口径改为“归一化主榜 + 每周 ranked 巅峰榜”，取消 `seed_group` 分榜；主榜按赛季/塔/难度档/人数分榜，用 D 方案 `effective_floor` 排序（钳制 ±10%，不改实际层数/结算）；`run_seed`/`ranked_seed` 只用于复现/审计/周榜校验；更新数据模型、迁移 M8–M10、MP-09、R-16–R-18、V-14。不改 proto/schema | 架构 |
