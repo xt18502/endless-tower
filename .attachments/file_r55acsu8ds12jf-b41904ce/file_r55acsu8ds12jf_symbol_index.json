@@ -1,0 +1,22 @@
+{
+  "region_id": "KT_0127",
+  "projection": "local_tangent_plane",
+  "center": { "east": 482913.4, "north": 4312087.9 },
+  "map_extent_m": 2000,
+  "paper": { "width_mm": 420, "height_mm": 297, "scale_denominator": 5000 },
+  "texture_size": 4096,
+  "symbols": [
+    { "id": "poi_0001", "type": "city", "name": "灰港", "name_en": "Greyhaven", "uv": [0.412, 0.638], "world": { "east": 482640.0, "north": 4311930.0 }, "importance": 3 },
+    { "id": "poi_0002", "type": "mine", "name": "赤铁矿脉", "uv": [0.271, 0.184], "world": { "east": 483190.0, "north": 4312410.0 }, "importance": 1 },
+    { "id": "poi_0003", "type": "tower_major", "name": "霜噬之塔", "uv": [0.530, 0.455], "world": { "east": 482913.4, "north": 4312087.9 }, "importance": 3 },
+    { "id": "poi_0004", "type": "tower_minor", "name": "霜噬之塔·北", "uv": [0.771, 0.294], "world": { "east": 484702.1, "north": 4313492.6 }, "importance": 2 },
+    { "id": "poi_0005", "type": "shrine", "name": "静默祠", "uv": [0.638, 0.712], "world": { "east": 483560.0, "north": 4311810.0 }, "importance": 2 },
+    { "id": "poi_0006", "type": "lake", "name": "北湖", "uv": [0.183, 0.826], "world": { "east": 482800.0, "north": 4313090.0 }, "importance": 1 }
+  ],
+  "decorations": [
+    { "type": "compass_rose", "uv": [0.820, 0.780], "radius_uv": 0.060 },
+    { "type": "legend", "uv": [0.180, 0.220], "size_uv": [0.160, 0.120] },
+    { "type": "title_cartouche", "uv": [0.500, 0.940], "size_uv": [0.300, 0.075] },
+    { "type": "scale_bar", "uv": [0.120, 0.055], "size_uv": [0.180, 0.022] }
+  ]
+}

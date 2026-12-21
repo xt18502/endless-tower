@@ -1,0 +1,608 @@
+{
+  "spec": "tower_content_spec_backfill_form.json",
+  "gates_total": 55,
+  "pass": 20,
+  "warn": 0,
+  "fail": 0,
+  "skip": 35,
+  "by_phase": {
+    "A": {
+      "pass": 15,
+      "warn": 0,
+      "fail": 0,
+      "skip": 1
+    },
+    "B": {
+      "pass": 5,
+      "warn": 0,
+      "fail": 0,
+      "skip": 32
+    },
+    "C": {
+      "pass": 0,
+      "warn": 0,
+      "fail": 0,
+      "skip": 2
+    }
+  },
+  "by_c_item": {
+    "C-01": {
+      "pass": 1,
+      "warn": 0,
+      "fail": 0,
+      "skip": 2
+    },
+    "C-02": {
+      "pass": 0,
+      "warn": 0,
+      "fail": 0,
+      "skip": 4
+    },
+    "C-03": {
+      "pass": 1,
+      "warn": 0,
+      "fail": 0,
+      "skip": 3
+    },
+    "C-04": {
+      "pass": 1,
+      "warn": 0,
+      "fail": 0,
+      "skip": 2
+    },
+    "C-05": {
+      "pass": 0,
+      "warn": 0,
+      "fail": 0,
+      "skip": 6
+    },
+    "C-07": {
+      "pass": 0,
+      "warn": 0,
+      "fail": 0,
+      "skip": 5
+    },
+    "C-06": {
+      "pass": 0,
+      "warn": 0,
+      "fail": 0,
+      "skip": 2
+    },
+    "C-08": {
+      "pass": 0,
+      "warn": 0,
+      "fail": 0,
+      "skip": 5
+    },
+    "C-09": {
+      "pass": 0,
+      "warn": 0,
+      "fail": 0,
+      "skip": 4
+    },
+    "C-10": {
+      "pass": 2,
+      "warn": 0,
+      "fail": 0,
+      "skip": 3
+    }
+  },
+  "results": [
+    {
+      "code": "CS-A01",
+      "name": "文件可解析",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A02",
+      "name": "schema 正确",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A03",
+      "name": "主题引用可解析",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A04",
+      "name": "塔标识与文件名一致",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A05",
+      "name": "必填结构字段非 null",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A06",
+      "name": "层数一致",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A07",
+      "name": "层类型合法",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A08",
+      "name": "层角色合法",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A09",
+      "name": "角色完备性",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A10",
+      "name": "支线结构自洽",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A11",
+      "name": "语素子集",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A12",
+      "name": "断言 kind 合法",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A13",
+      "name": "POI 类型合法",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A14",
+      "name": "覆盖半径合法",
+      "phase": "A",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A15",
+      "name": "计数一致性",
+      "phase": "A",
+      "level": "warning",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-A16",
+      "name": "断言可执行映射",
+      "phase": "A",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "未提供用例索引（--registries case_index），跳过判定",
+      "issues": [
+        {
+          "message": "未提供用例索引（--registries case_index），跳过判定",
+          "subject": "",
+          "detail": {},
+          "severity": "skip"
+        }
+      ]
+    },
+    {
+      "code": "CS-B01",
+      "name": "塔名规范",
+      "phase": "B",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-B02",
+      "name": "副标题长度",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.epithet(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B03",
+      "name": "定位句长度",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.narrative.one_line(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B04",
+      "name": "难度带枚举",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.difficulty_band(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B05",
+      "name": "倍率范围",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.power_index(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B06",
+      "name": "倍率分工",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.power_index(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B07",
+      "name": "同区域难度分带",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.difficulty_band(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B08",
+      "name": "怪物 tier 名册",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "未提供怪物 tier 名册（Q-01），跳过判定",
+      "issues": [
+        {
+          "message": "未提供怪物 tier 名册（Q-01），跳过判定",
+          "subject": "",
+          "detail": {},
+          "severity": "skip"
+        }
+      ]
+    },
+    {
+      "code": "CS-B09",
+      "name": "层强度带覆盖",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].monster_profile.strength_tier(字段未回填), floors[].monster_profile.tier_band(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B10",
+      "name": "强度带单调",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].monster_profile.tier_band(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B11",
+      "name": "底层怪恒在",
+      "phase": "B",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-B12",
+      "name": "精英占比范围",
+      "phase": "B",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-B13",
+      "name": "精英规则存在",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].monster_profile.elite_rule(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B14",
+      "name": "奖励曲线结构合法",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.reward_curve.curve(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B15",
+      "name": "奖励单调",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].reward_profile.budget(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B16",
+      "name": "奖励与曲线一致",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].reward_profile.budget(字段未回填), tower.reward_curve.curve(字段未回填), tower.reward_curve.base_value(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B17",
+      "name": "奖励层非空",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].reward_profile.budget(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B18",
+      "name": "难度—奖励同向",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].reward_profile.budget(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B19",
+      "name": "奖励档有效",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].reward_profile.tier(字段未回填), tower.pool_tags(空容器（视为未回填）)",
+      "issues": []
+    },
+    {
+      "code": "CS-B20",
+      "name": "商店层三件套",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].reward_profile.price_band(字段未回填), floors[].reward_profile.stock_count(字段未回填), floors[].reward_profile.restock(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B21",
+      "name": "同塔商店递增",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].reward_profile.price_band(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B22",
+      "name": "首领掉落非空",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].reward_profile.boss_drop(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B23",
+      "name": "保底合法",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].reward_profile.pity_count(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B24",
+      "name": "池标签有效",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.pool_tags(空容器（视为未回填）)",
+      "issues": []
+    },
+    {
+      "code": "CS-B25",
+      "name": "层名唯一",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].narrative.display_name(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B26",
+      "name": "层名长度",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].narrative.display_name(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B27",
+      "name": "层名不含序号",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].narrative.display_name(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B28",
+      "name": "层名不剧透",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].narrative.display_name(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B29",
+      "name": "铭文长度",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].narrative.epigraph(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B30",
+      "name": "禁忌非空",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.narrative.taboos(空容器（视为未回填）)",
+      "issues": []
+    },
+    {
+      "code": "CS-B31",
+      "name": "禁忌可检索",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.narrative.taboos(空容器（视为未回填）)",
+      "issues": []
+    },
+    {
+      "code": "CS-B32",
+      "name": "母题非空",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: floors[].narrative.motif(字段未回填)",
+      "issues": []
+    },
+    {
+      "code": "CS-B33",
+      "name": "POI 数量区间",
+      "phase": "B",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-B34",
+      "name": "强制 POI 可解析",
+      "phase": "B",
+      "level": "blocking",
+      "status": "PASS",
+      "reason": "",
+      "issues": []
+    },
+    {
+      "code": "CS-B35",
+      "name": "POI 掉落非空",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.poi_drop_map(空容器（视为未回填）)",
+      "issues": []
+    },
+    {
+      "code": "CS-B36",
+      "name": "POI 区分度",
+      "phase": "B",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.poi_drop_map(空容器（视为未回填）)",
+      "issues": []
+    },
+    {
+      "code": "CS-B37",
+      "name": "断言可解析到掉落物",
+      "phase": "B",
+      "level": "blocking",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.poi_drop_map(空容器（视为未回填）)",
+      "issues": []
+    },
+    {
+      "code": "CS-C01",
+      "name": "实际精英比例",
+      "phase": "C",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "需要生成产物，尚未提供",
+      "issues": [
+        {
+          "message": "需要生成产物，尚未提供",
+          "subject": "",
+          "detail": {},
+          "severity": "skip"
+        }
+      ]
+    },
+    {
+      "code": "CS-C02",
+      "name": "禁忌未被违反",
+      "phase": "C",
+      "level": "warning",
+      "status": "SKIP",
+      "reason": "所需字段未就绪: tower.narrative.taboos(空容器（视为未回填）)",
+      "issues": []
+    }
+  ]
+}
