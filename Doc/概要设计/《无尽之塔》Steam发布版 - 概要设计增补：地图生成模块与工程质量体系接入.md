@@ -2,12 +2,13 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.1 |
+| 文档版本 | v1.2 |
 | 日期 | 2026-12-21 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构接线 + 契约对齐 + 工程规范落地） |
 | 基线 | V2 服务边界：`Server/Common/proto` 8 份契约、`Server/Config/service_config.json` 8 进程（8001–8008）、`DataLayer/MySQL/schema.sql`、UE5.3 客户端（`Client/`） |
 | 权威模型 | **DS 是运行时布局、战斗、掉落的唯一权威；客户端只做输入与表现；Python core 只做离线生产与校验**（v1.1 决策，见 §0.4） |
+| 无限塔生成 | **per-run 种子链（含 `run_id`），同队一致；DS 从预烘焙模块库拼装；无限塔不按层预烘焙；固定塔仍全量预烘焙**（v1.2 决策，见 §2.5/§3.5） |
 | 上游文档 | 《地图生成 01-设计方案》v1.3、《02-接口文档》v1.0、《03-实现文档》v1.2、《04-数据格式样例集》v1.0（均在 `Doc/地图生成/`）；《CI 流水线设计》v1.1、《自动校验门禁清单》v1.2、《测试规范与用例规格》v1.2、《验收标准与评审流程》v1.0、《环境搭建指南》v1.0、《运行时与打包指南》v1.1、《性能基线》v1.1、《风险登记册与版本管理规范》v1.0、《文档体系总览》v1.8、《需求追溯矩阵》v1.1、《落码前置确认清单》v1.3（均在 `Doc/工程规范/`） |
 | 配套索引 | 《地图生成文档索引与校验执行记录》（`Doc/地图生成/00-索引与校验执行记录.md`）：文档清单、脚本实跑结论、缺口清单 |
 | 文档来源 | 自 `origin/doc/mapgen-integration` 提取并更新为 v1.1；上游 `Doc/地图生成/*`、`Doc/工程规范/*` 仍在该分支，本地 `main` 未合入，合入时一并带入 |
@@ -62,12 +63,13 @@
 | D-AUTH-5 | 反作弊抽样由客户端上报层摘要 | DS 上报检查点/布局摘要/战斗指标；客户端只提供 EAC 证明，不作为几何或战斗证据 | §1.4、§3.3 |
 | D-AUTH-6 | 运行时依赖打包版 Python | DS 运行时不依赖 Python；Python 只进离线工具链/编辑器，C++ runtime core 随 DS 打包 | §4.5、§4.6 |
 
-**确定性生成落地方式**（二选一，推荐 A+B 组合）：
+**确定性生成落地方式**（A+B 组合）：
 
-- **A. 预烘焙 + 增量**：固定塔与赛季无限塔前 K 层由离线 Python core 预生成 manifest；DS 直接加载并校验 `sha256`。K 层之后由 DS 的 C++ runtime core 按同一 seed 链做“模块级拼装”（只做整数/定点选择与合法连接，不做浮点几何布尔）。
-- **B. C++ runtime core**：把 Python core 的确定性部分（RNG、语素选择、房间图、怪物布点、连通性/覆盖门禁）移植为 C++，与 Python core 共享同一套 golden sample；C++ 不实现扩散推理与复杂多边形布尔，这些只留在离线。
+- **A. 固定塔全量预烘焙**：主线/DLC/赛季有限塔（6/8/10/12 层）由离线 Python core 全量预生成 manifest 与资产，随基础包/DLC/赛季包交付；DS 直接加载并校验 `sha256`。
+- **B. 无限塔模块库 + DS 运行时拼装**：无限塔**不按层预烘焙**。离线 Python core 产出“层段模块库”（房间/走廊/机制模块及主题资产），DS 的 C++ runtime core 按 `run_seed` 从模块库做确定性选择、旋转与合法连接；每次新 Run 的 `run_id` 进入种子链，因此同队同图、重复挑战有变化。
+- **C. C++ runtime core**：实现 RNG、模块选择、房间图、怪物布点、连通性/覆盖门禁；不实现扩散推理与复杂多边形布尔，这些只留在离线。Python core 不进 DS 运行时。
 
-**golden sample 对齐**：离线 Python core 产出 golden 语料（输入矩阵 + canonical manifest + seed + digest），C++ runtime core 在 CI 中逐条重放并逐字段比对；RNG、模块选择、格点索引、排序必须逐位一致，浮点几何只允许来自预烘焙资产。详见 §2.3、§4.7、§6 M-13。
+**golden sample 对齐**：离线 Python core 产出模块库 golden 与 canonical 样例（模块清单、端口、尺寸、权重、seed 派生、若干 run_seed 的拼装结果）；C++ runtime core 在 CI 中按同一 run_seed 重放并逐字段比对。RNG、模块选择、格点索引、排序必须逐位一致，浮点几何只来自预烘焙模块资产。详见 §2.5、§4.7、§6 M-13。
 
 **契约影响**：本次不改 proto/schema，只改语义与实现边界。
 
@@ -92,7 +94,7 @@
 | --- | --- | --- | --- | --- |
 | 离线生产 | 宿主 Python 3.11（venv） | 宿主环境 | 骨架、物理修复、材质扩散、矢量化、门禁、manifest 落盘 | 无 |
 | 编辑器装配 | UE 编辑器内置 Python（3.11） | vendored（`Plugins/MapGenDiffusion/Content/Python/Libs`） | 导入 Landscape / 权重图 / 贴图 / 矢量，建材质实例族，布 Foliage，Commandlet 批处理 | 无 |
-| 运行时生成 | **UE5 Dedicated Server（C++ runtime core）** | DS 内置（不依赖 Python） | 加载预烘焙 manifest；K 层之后按 seed 做模块级拼装 → 连通性/覆盖门禁子集 → 复制给客户端 | 单层拼装 < 200 ms，装配 < 800 ms |
+| 运行时生成 | **UE5 Dedicated Server（C++ runtime core）** | DS 内置（不依赖 Python） | 固定塔加载预烘焙 manifest；无限塔按 `run_seed` 从模块库做确定性拼装 → 连通性/覆盖门禁子集 → 复制给客户端 | 单层拼装 < 200 ms，装配 < 800 ms |
 | 运行时装配（客户端） | 打包版客户端 | 随包资产 | **只消费 DS 下发的布局/实体**，做表现层装配；不生成权威布局 | 首帧可操作 < 1.5 s |
 
 **结论**：离线与编辑器形态共享 `mapgen.core`；运行时布局真相源在 DS 的 C++ runtime core，**Python 不进入 DS 运行时**。客户端不运行 `MapGenRuntime` 生成布局，只做输入、预测表现与按 DS 数据装配。
@@ -113,7 +115,7 @@
 
 | 客户端既有模块 | 现状职责 | 接入后变化 | 改动性质 |
 | --- | --- | --- | --- |
-| `UTowerManager` | 持有 `FFloorLayout`、层进度 | 增加「层种子 / 主题 id / manifest 路径 / layout_digest」只读字段；布局来自 DS 复制/下发，不再由本地生成 | 结构体扩展（C++），不改 proto |
+| `UTowerManager` | 持有 `FFloorLayout`、层进度 | 增加「层种子 / 主题 id / manifest 路径 / 模块库引用 / layout_digest」只读字段；布局来自 DS 复制/下发，不再由本地生成 | 结构体扩展（C++），不改 proto |
 | `UNetworkManager` | gRPC 调用 `GenerateFloor` | 保留调用，语义降级为「取难度参数与校验回执」；布局改由 DS 网络复制 | 语义变更 |
 | `UEndlessTowerGameMode` | 关卡流程 | 进入塔时等待 DS 的楼层就绪与布局快照，再触发表现层装配；删除 `MapGenRuntime.generate_floor` 调用 | 删除本地权威入口 |
 | `UUIManager` | UI | 增加「等待 DS 层就绪 / 版本不一致 / 重连恢复」提示 | 新增状态 |
@@ -218,7 +220,7 @@ flowchart LR
 | 宿主 | **UE5 Dedicated Server 的 C++ runtime core**；不加载 Python、不做扩散推理 |
 | 输入 | `FloorPlanRequest`（tower_id、floor_index、branch_id、depth_ratio、area_target_m2、seed）+ `ThemeSpec` + DS 侧 `Rng`；固定塔直接用预烘焙 manifest |
 | 输出 | `FloorInstance`（walkable / wall_band / monsters / vegetation / entrance / exit / issues）+ `layout_digest`，由 DS 复制/下发 |
-| 生成策略 | 固定塔与无限塔前 K 层：加载预烘焙 manifest 并校验 sha256；>K 层：C++ core 按同一 seed 链做模块级拼装（整数/定点、合法端口连接、连通性/覆盖门禁子集） |
+| 生成策略 | 固定塔（6/8/10/12 层）：加载全量预烘焙 manifest 并校验 sha256；无限塔：**不预烘焙楼层**，按 `run_seed` 从预烘焙模块库做确定性拼装（整数/定点、合法端口连接、连通性/覆盖门禁子集） |
 | 预算 | 加载/拼装 < 200 ms；场景装配 < 800 ms；整层可操作 < 1.5 s |
 | 失败 | `retry_limit`（默认 3）内换派生种子重试；仍失败则该 Run FAILED；运行时门禁子集固定含连通性、覆盖、入口/出口可达 |
 | 确定性 | 与 Python core 共用 golden sample；RNG、语素选择、格点索引、排序逐位一致；浮点几何只来自预烘焙资产 |
@@ -235,7 +237,7 @@ sequenceDiagram
     P->>DS: 输入（移动/技能/交互）
     DS->>TC: GetFloorParams(run_id, floor, tier, party_size)（DS 侧）
     TC-->>DS: 难度/怪物池/机制预算/floor_seed/版本
-    DS->>DS: 加载 manifest 或 C++ 增量拼装 + 门禁子集
+    DS->>DS: 固定塔加载 manifest；无限塔从模块库按 run_seed 拼装 + 门禁子集
     DS-->>P: 复制布局 + 实体快照 + layout_digest
     P->>P: 表现层装配（不生成权威布局）
     DS->>DS: 战斗/伤害/AI/掉落判定
@@ -251,38 +253,48 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    A["8003 RunConfig<br/>season_id/tower_id/content_version/run_id/run_seed"] --> B{"floor <= K ?"}
-    B -->|是| C["DS Manifest Loader<br/>加载预烘焙 manifest + sha256 校验"]
-    B -->|否| D["DS C++ runtime core<br/>模块级拼装"]
-    D --> E["连通性/覆盖/入口可达门禁"]
-    C --> F["FloorInstance + layout_digest"]
-    E --> F
-    F --> G["网络复制：布局/怪物/实体"]
-    G --> H["客户端：只读表现装配"]
+    A["8003 RunConfig<br/>season_id/tower_id/content_version/run_id/run_seed"] --> B["DS C++ runtime core<br/>按 run_seed 从模块库选择/旋转/连接"]
+    B --> C["连通性/覆盖/入口可达门禁"]
+    C --> D["FloorInstance + layout_digest + layout_difficulty_index"]
+    D --> E["网络复制：布局/怪物/实体"]
+    E --> F["客户端：只读表现装配"]
 ```
 
 | 组件 | 职责 | 约束 |
 | --- | --- | --- |
-| 预烘焙（离线 Python core） | 固定塔全量 + 无限塔前 K 层（建议 K=500）；产出 manifest、资产、sha256、golden | Python 不进 DS；离线可重复 |
-| DS Manifest Loader | 读取内容包，校验 `content_version + sha256 + mapgen_version` | 校验失败拒绝开局 |
-| DS C++ runtime core | `Rng`（SplitMix64/FNV-1a）、语素选择、房间图、怪物布点、连通性/覆盖门禁 | 只做整数/定点；不实现扩散与复杂多边形布尔 |
+| 固定塔预烘焙（离线 Python core） | 6/8/10/12 层全量 manifest + 资产 + sha256 + golden | Python 不进 DS；离线可重复 |
+| 无限塔模块库（离线 Python core） | 房间/走廊/机制模块、端口定义、尺寸/权重、主题资产、canonical 样例 | 不做按层预烘焙；模块库版本化 |
+| DS C++ runtime core | `Rng`（SplitMix64/FNV-1a）、模块选择、房间图、怪物布点、连通性/覆盖门禁 | 只做整数/定点；不实现扩散与复杂多边形布尔 |
 | 客户端 | 按 DS 复制/下发的布局与实体做表现装配 | 不生成、不校验为权威；digest 仅告警 |
 
-**K 层之后为什么可拼装**：无限塔的几何不需要每层全新扩散，只需在“预烘焙模块库”上做确定性选择与合法连接；难度由 §4.4 的数值/机制曲线控制，不依赖新几何。这样 DS 运行时无 Python、无 GPU、可预测延迟。
+**为什么无限塔不预烘焙楼层**：每 Run 的 `run_id` 进入种子链，层几何必须随 Run 变化；若按层预烘焙，等于回到“全服同图”，与“重复挑战有变化”冲突。正确做法是预烘焙**可复用的模块库**，DS 在运行时按 run 种子做组合，既保证变化，又保证同 Run 可复现。
+
+**重复挑战的随机范围**：
+
+| 随 Run 变化 | 不随 Run 变化 |
+| --- | --- |
+| 模块选择、旋转、连接顺序 | 塔主题、赛季、层数规则、Boss/精英节奏 |
+| 房间尺寸/形态的具体组合 | 难度曲线、人数缩放、难度档倍率 |
+| 怪物点位、怪物池内取样、精英/Boss 所在模块 | 怪物池预算、掉落表、奖励规则 |
+| 环境词缀、宝箱/POI 位置（在预算内） | 模块库版本、内容版本、门禁规则 |
+
+**可复现边界**：同一 `run_id + run_seed` 在 DS 重连、重放、审计时必须得到同一布局；新 Run 必须换 `run_id` → 新 `run_seed` → 新布局。客户端不持有可用于生成的种子，不能预生成或挑选布局。
 
 **golden 对齐（DS 侧落地门槛）**：
 
-1. Python core 生成 `Golden/`：输入矩阵（塔型 × 主题 × 层号 × branch × seed）、canonical manifest、`floor_seed`、模块选择、怪物格点、门禁结果、digest。
-2. C++ runtime core 在 CI 重放同一矩阵，输出 canonical JSON，逐字段比对；RNG、整数索引、排序、枚举必须逐位一致。
-3. 浮点几何只来自预烘焙资产，不参与运行时重算；确需浮点的字段必须列入显式 allowlist 并说明理由。
-4. golden 与 `mapgen_version + content_version` 绑定；任何公式/语素库/排序变更必须升版本并重生成，否则 CI 阻断。
-5. DS 启动自检与每层 `layout_digest` 上报，供 8008 抽样与线上复盘。
+1. Python core 生成模块库 golden：模块 ID/端口/尺寸/权重/主题、`Rng` 向量、若干 `run_seed` 的期望拼装结果（canonical JSON + digest + `layout_difficulty_index`）。
+2. C++ runtime core 在 CI 按同一 `run_seed` 重放，输出 canonical JSON，逐字段比对；RNG、模块选择、整数索引、排序、枚举必须逐位一致。
+3. 浮点几何只来自预烘焙模块资产，不参与运行时重算；确需浮点的字段必须列入显式 allowlist 并说明理由。
+4. golden 与 `mapgen_version + content_version + module_pool_version` 绑定；任何公式/模块库/排序变更必须升版本并重生成，否则 CI 阻断。
+5. DS 启动自检与每层 `layout_digest` 上报，供 8008 抽样与线上复盘；`layout_difficulty_index` 随检查点上交 8005 用于分组/归一。
 
 ---
 
 ## 3. 数据契约对齐
 
 ### 3.1 manifest 字段 → 消费方映射
+
+> 本节表格适用于**固定塔 manifest**（全量预烘焙）。赛季无限塔不使用按层 manifest，改用“模块库契约 + canonical 拼装结果”；其消费方仍是 DS（权威）与客户端（只读表现）。
 
 manifest（`schema: "mapgen/1.0"`）是生成与消费之间唯一结构化契约。
 
@@ -333,13 +345,14 @@ manifest（`schema: "mapgen/1.0"`）是生成与消费之间唯一结构化契�
 | `GenerateFloorResponse.monster_ids` | 旧 S→C | DS 生成怪物实例并复制；客户端只渲染 | **类型冲突**：proto `uint32` vs manifest string；需 id 映射表 |
 | `GenerateFloorResponse.item_ids` | 旧 S→C | DS 掉落判定 + 8004 入库；客户端只显示 | 彻底移除客户端道具权威 |
 
-**结论**：`GenerateFloor` 仅保留“参数/回执/旧客户端兼容”语义；布局、怪物、战斗、掉落全部由 DS 权威产出并通过网络复制给客户端。客户端调用处必须注释“不得据此本地生成权威布局”，否则视为实现缺陷。
+**结论**：`GenerateFloor` 仅保留“参数/回执/旧客户端兼容”语义；布局、怪物、战斗、掉落全部由 DS 权威产出并通过网络复制给客户端。客户端调用处必须注释“不得据此本地生成权威布局”，否则视为实现缺陷。**无限塔的 `run_seed/floor_seed` 只存在于 DS**，不通过 `GenerateFloor` 或复制层下发客户端。
 
 ### 3.4 与 `schema.sql` 的映射（不改表结构）
 
 | 表 | 字段 | 与本模块关系 |
 | --- | --- | --- |
 | `player_tower_progress` | `current_floor` / `highest_floor` / `total_play_time` / `total_defeats` / `in_progress` | 层号与进度，**不存几何**；manifest 不落库 |
+| `tower_run` / `season_floor_record` | `run_seed` / `seed_group` / `layout_difficulty_index` | 运行与排名审计；`run_seed` 冻结、`seed_group` 分组；不改表结构，仅新增列方案 |
 | `player_cloud_saves` | 存档 blob | 可放"层缓存索引"（seed + sha256），不放几何本体 |
 | `violation_records` | 违规记录 | 8008 审计 DS 上报的布局摘要/战斗指标异常时写入 |
 
@@ -360,11 +373,14 @@ season_tower_seed = SplitMix64(FNV1a64(season_id + "#" + tower_id + "#" + conten
 run_seed          = SplitMix64(FNV1a64(str(season_tower_seed) + "#run#" + run_id))
 floor_seed        = SplitMix64(FNV1a64(str(run_seed) + "#floor#" + str(floor_index) + "#" + branch_id))
 drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#" + roll_index))
+seed_group        = SplitMix64(FNV1a64(season_id + "#" + tower_id + "#" + tier + "#" + content_version + "#" + difficulty_table_version + "#" + module_pool_version))
 ```
 
 - `tower_seed` 由主题与塔 id 决定，**与玩家无关**：同一座固定塔所有玩家看到同一套几何，支持离线全量预烘焙。
-- 赛季无限塔由 `season_id + content_version + run_id` 派生 `run_seed`，同队 4 人共享；**不掺入 `steam_id`/`party_size`/`tier`**，保证同队同图、单人与组队同层几何一致、预烘焙与排名可比。
-- `steam_id` **不参与**任何布局种子派生，避免“每人每图”导致多人不一致与预烘焙失效。
+- 赛季无限塔由 `season_id + content_version + run_id` 派生 `run_seed`，同队 4 人共享；**不掺入 `steam_id`/`party_size`/`tier`**，保证同队同图、单人与组队同层几何一致、排名分组可比。
+- **无限塔不按层预烘焙**：`run_id` 每 Run 不同，层几何必须由 DS 从模块库按 `run_seed` 拼装；预烘焙的只有模块库与固定塔。
+- `seed_group` **不进入布局种子**，它是 8005 的可比组标识：同 `seed_group` = 同一赛季/塔/难度档/内容版本/难度表/模块库版本，不同 `run_seed` = 不同布局；用于分榜与热修隔离，不用于生成。
+- `steam_id` **不参与**任何布局种子派生，避免“每人每图”导致多人不一致与不可复现。
 - DS 的 C++ runtime core 必须与 Python core 逐位一致；golden sample 覆盖 RNG 输出、模块选择、格点索引与 canonical manifest，详见 §4.7。
 - 该公式与官方样例的实测值不一致（见索引 §4.4），样例需重算后重新冻结。
 
@@ -397,17 +413,20 @@ drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#"
 | --- | --- | --- | --- | --- |
 | P0 提交期 | push | 静态检查（禁用随机源 / 内置 hash / 直连后端库）、UT、DT、RT、GT、覆盖率、性能烟测、内容规格门禁 A+B | **无 CI 配置**（`.gitee/` 只有 issue/PR 模板） | 需新增流水线配置（M-08） |
 | P1 合并后 | merge | 全量测试、性能基准、C++/Python golden 一致性、整塔生成、内容规格阶段 C | 无 UE 机器 | 需一台常驻 UE 机器 |
-| P2 夜间 | 02:00 | 整塔 6/8/10/12 层抽样 + 无限塔 1..K 抽样 + 黄金样本 + 观感材料 | 无 | 依赖 P1 机器 |
+| P2 夜间 | 02:00 | 整塔 6/8/10/12 层抽样 + 无限塔多 `run_seed` 拼装抽样 + 黄金样本 + 观感材料 | 无 | 依赖 P1 机器 |
 | P3 发布前 | tag | 打包构建 + 打包版探测 | 无 | 与 Steam 发布流程合并 |
 
 **硬约束**：P0 < 10 分钟；退出码不得恒为 0（`0/1/2/3/4/5` 语义见《CI 流水线设计》§5.3）。
 
-### 4.2 两层门禁
+### 4.2 门禁体系（几何 / 内容规格 / MP-08）
 
 | 层 | 载体 | 数量 | 执行时机 | 是否进运行时 |
 | --- | --- | --- | --- | --- |
 | 几何 / 主题门禁 | `mapgen.core.Gate` 子类（连通性、覆盖、净宽、边界闭合、单层主题、跨层主题、接缝、层间对齐） | 8 类 | 生成后立即 | **仅连通性 + 覆盖** |
 | 内容规格门禁 | `tools/validate_content_spec.py` + `content_spec_gates.json` | CS-A01–A16 / B01–B37 / C01–C02 共 55 条 | P0 跑 A+B，P1 跑 C | 否 |
+| **MP-08 无限塔 per-run 门禁** | CI + DS 启动自检 + golden 重放 | 模块库完整性/端口合法性；`run_seed` 必含 `run_id`；同 Run 重放逐位一致；新 Run 必变；无限塔无按层预烘焙；DS 拼装预算；客户端无生成入口 | P0（库/种子/重放）+ DS 启动 | **是（拼装 + 门禁子集）** |
+
+> MP-08 编号在仓库现有文档中未检索到独立定义，本文按“无限塔 per-run 生成门禁”登记；若上游门禁清单已有同名条目，以该清单为准并保持验收项一致。
 
 **SKIP 语义**：字段未回填 → SKIP，**SKIP ≠ 通过**；报告须给出"已启用门禁数 / SKIP 数"。当前校验器因缺门禁定义文件无法运行（索引 §4.1）。
 
@@ -444,18 +463,19 @@ drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#"
 | 项 | 要求 | 状态 |
 | --- | --- | --- |
 | DS C++ runtime core | 作为 UE Runtime 模块随 DS 构建；**不依赖 Python/numpy/shapely** | 待实现 |
-| DS 启动自检 | 内容版本 / manifest 根 / 主题 spec / runtime core 版本；缺失则拒绝开局 | 需实现 |
+| DS 启动自检 | 内容版本 / 固定塔 manifest 根 / 模块库版本 / 主题 spec / runtime core 版本；缺失或不匹配拒绝开局 | 需实现 |
 | 客户端运行时 | 不打包 `MapGenRuntime` 生成逻辑；只保留布局/资产加载与表现装配 | 待改造 |
 | Python 打包 | 仅编辑器/离线工具链需要；**不进 DS 与正式客户端运行时** | 结论已定 |
-| 预烘焙内容包 | 固定塔全量 + 无限塔前 K 层；带 `content_version` / `sha256` / `mapgen_version` | 待产出 |
+| 固定塔内容包 | 6/8/10/12 层全量 manifest；带 `content_version` / `sha256` / `mapgen_version` | 待产出 |
+| 无限塔模块库 | 模块/端口/尺寸/权重/主题资产 + `module_pool_version`；**不按层预烘焙** | 待产出 |
 | 原生库 | DS 侧仅 UE/Steam/FMOD 依赖；无 Python 原生库 | 降低打包风险 |
 
 ### 4.7 性能基线与 golden 对齐
 
 | 路径 | 预算 | 与既有文档的关系 |
 | --- | --- | --- |
-| DS 单层 manifest 加载 | < 200 ms | v1.1 新增 |
-| DS 单层增量拼装（>K 层） | < 200 ms | v1.1 新增 |
+| DS 固定塔单层 manifest 加载 | < 200 ms | v1.1 新增 |
+| DS 无限塔单层模块拼装（任意层） | < 200 ms | v1.2 修订，取消 K 层分界 |
 | DS 单层场景装配 | < 800 ms | 与“进入塔到可操作 ≤ 1.5 s”对齐 |
 | 离线单层几何生成 | < 200 ms（0.2 m 网格） | 离线，不占运行时 |
 | 离线单层测地距离场 | < 50 ms | 离线 |
@@ -466,11 +486,14 @@ drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#"
 
 **Golden 对齐方式**：
 
-1. Python core 按固定输入矩阵（主题 × 塔类型 × 层号 × branch × seed）产出 `golden/manifest/*.json` 与 `golden/digest.txt`，含 canonical JSON、`floor_seed`、模块选择、怪物格点索引、门禁结果。
-2. C++ runtime core 在同一矩阵上重放，输出 canonical JSON；CI 逐字段比对。RNG、整数索引、排序、枚举必须**逐位一致**；浮点几何字段只允许来自预烘焙资产，不参与运行时重算。
-3. 任何 Python/C++ 差异都必须先判定：是实现 bug，还是不可比的浮点字段。后者须列入显式 allowlist，不得默认忽略。
-4. golden 与 `mapgen_version + content_version` 绑定；公式、语素库、排序规则变更必须升版本并重生成 golden，否则 CI 失败。
-5. 预烘焙层额外校验 manifest `sha256`；DS 加载后计算 `layout_digest` 并随检查点上报，供 8008 抽样与问题复盘。
+1. Python core 产出两类 golden：
+   - **固定塔**：6/8/10/12 层 canonical manifest、`floor_seed`、怪物格点、门禁结果、digest；
+   - **无限塔**：模块库清单（模块 ID/端口/尺寸/权重/主题）、`Rng` 向量、若干 `run_seed` 的期望拼装结果（canonical JSON + `layout_digest` + `layout_difficulty_index`）。**不产出按层 manifest**。
+2. C++ runtime core 按同一批 `run_seed` 重放，输出 canonical JSON；CI 逐字段比对。RNG、模块选择、整数索引、排序、枚举必须**逐位一致**；浮点几何字段只允许来自预烘焙模块资产，不参与运行时重算。
+3. 覆盖矩阵必须包含：同 `run_seed` 重放一致、不同 `run_seed` 结果不同、同队 4 人得到同一结果、`seed_group` 不改变布局、模块库版本变更导致 golden 失配。
+4. 任何 Python/C++ 差异都必须先判定：是实现 bug，还是不可比的浮点字段。后者须列入显式 allowlist，不得默认忽略。
+5. golden 与 `mapgen_version + content_version + module_pool_version` 绑定；公式、模块库、排序规则变更必须升版本并重生成 golden，否则 CI 失败（MP-08）。
+6. 固定塔额外校验 manifest `sha256`；DS 每层计算 `layout_digest` 并随检查点上报，供 8008 抽样与问题复盘；`layout_difficulty_index` 随检查点上交 8005。
 
 ### 4.8 风险
 
@@ -484,8 +507,12 @@ drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#"
 | RSK-042 | DS/客户端随机源不一致，导致同层不同图 | 高 | 高 | 统一 SplitMix64/FNV-1a；M-03/M-13；禁 `std::random_device` |
 | RSK-043 | manifest 契约（world 段 / 样例 seed）未修即落码，解析器与样例互斥 | 高 | 中 | C-08/C-09 落码前修复 |
 | RSK-044 | 无 CI 配置与 UE 机器，P0/P1 无法执行，规范空转 | 高 | 中 | M-08 + RSK-005 缓解 |
-| RSK-045 | golden sample 未覆盖 DS 增量拼装边界，线上出现同 seed 不同图 | 中 | 高 | golden 覆盖 1..K、K+1、边界 seed、四塔型；CI 阻断 |
-| RSK-046 | DS 打包 C++ runtime core 失败或版本错配 | 中 | 高 | DS 启动自检；内容版本握手；M-15 |
+| RSK-045 | golden 未覆盖 per-run 拼装边界，线上出现同 seed 不同图 | 中 | 高 | golden 覆盖同 seed 重放、不同 run_seed、同队一致、seed_group 不影响布局；CI 阻断 |
+| RSK-046 | DS 打包 C++ runtime core 失败或版本错配 | 中 | 高 | DS 启动自检；内容/模块库版本握手；M-15 |
+| RSK-047 | 每 Run 布局不同导致榜单方差大、可比性差 | 高 | 中 | 8005 用 `seed_group` 分榜 + `layout_difficulty_index` 归一/审计；样本量不足时只看层数区间 |
+| RSK-048 | 模块库规模不足，重复挑战观感重复 | 中 | 中 | 提高模块数量/旋转/装饰变体；盲评；P2 多 run_seed 抽样 |
+| RSK-049 | `run_seed` 泄露导致挑图/重roll | 中 | 高 | 种子只下发 DS；客户端不可见；run_id 服务端生成；开局频率限制；审计异常重开 |
+| RSK-050 | 重连/重放时重新拼装导致布局变化 | 中 | 高 | `run_seed` 随 Run 冻结；DS 保留楼层实例/快照；同 run 重放逐位一致 |
 
 ### 4.9 文档体系与追溯
 
@@ -508,7 +535,7 @@ drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#"
 | C-03 | BOSS/精英节奏三套口径：可落地版"每 10 层精英、每 20 层 BOSS"；爬塔详细设计（优化版）"每 50 层 BOSS"；内容规格 CS-A09 要求每塔恰好 1 个 boss（10 层） | 可落地版 §3.3.2；详细设计（优化）§塔层配置；门禁清单 CS-A09 | 内容门禁会判"无尽塔"非法；层类型统计口径不一 | **v1.1 已定**：32 座有限塔（6/8/10/12）+ 赛季无限塔两种 `tower.kind`；有限塔 Boss 在末层，无限塔每 10 层 Boss、每 5 层精英 |
 | C-04 | 怪物列表双产出：proto 返回 `monster_ids`，core 的 `MonsterPlacer` 也产点 | `tower_climb.proto` `GenerateFloorResponse`；`02-接口文档` §3.8 | 客户端可能出现"服务端给的怪"与"本地布的怪"两套 | **v1.1 已定**：8003 给池/预算，DS 布点并复制，客户端只渲染（M-03/M-13） |
 | C-05 | 详细设计依赖 `climb_tower_level_config` 配表，`schema.sql` 无此表 | 详细设计 §3.2.2；`DataLayer/MySQL/schema.sql` | 按现表结构无法落地 | 不改 schema：配置外置为 JSON（M-07） |
-| C-06 | manifest 是有限塔模型（`floor_count` + `branch_plan` + 每塔 1 boss），玩法是"无尽塔层" | `Samples/manifest_tower_floor.json`；需求说明 §塔层 | 无尽玩法无对应 manifest 结构 | **v1.1 已定**：有限塔（6/8/10/12）与赛季无限塔是两种 `tower.kind`；无限塔 manifest 用 `floor_count=0` 或 `mode=INFINITE`，前 K 层预烘焙、>K 层 DS 拼装（A-1） |
+| C-06 | manifest 是有限塔模型（`floor_count` + `branch_plan` + 每塔 1 boss），玩法是"无尽塔层" | `Samples/manifest_tower_floor.json`；需求说明 §塔层 | 无尽玩法无对应 manifest 结构 | **v1.2 已定**：有限塔（6/8/10/12）与赛季无限塔是两种 `tower.kind`；无限塔在塔定义中用 `floor_count=0`/`mode=INFINITE`，**不产出按层 manifest**，DS 从模块库按 `run_seed` 拼装（A-1） |
 | C-07 | 塔层 manifest 带 `heightmap`（`KT_0127_height_4033.png`），与"塔层无高程、恒定平面"冲突；且用大地图 RegionId 命名塔层资产 | `Samples/manifest_tower_floor.json` `floors[].assets`；`01-设计方案` §14.1 | 装配逻辑会尝试导入高度图；命名冲突 | 塔层 `assets` 去掉 `heightmap`/`weightmaps`，改 `floor_mesh` + `map_texture`（M-06） |
 | C-08 | 接口文档 §4 未定义 `world` 段，但 open_world 样例含 `world` / `tower_entrances` / `meta.crs` | `02-接口文档` §4 vs `Samples/manifest_open_world.json` | 大地图 manifest 无正式契约 | 接口文档 §4 补 `world` 段（schema 升 1.1，向后兼容）（M-06） |
 | C-09 | 样例 `floor_seed` 与文档派生公式不符（实算见索引 §4.4） | 样例 vs `03-实现文档` §2.3 | 按"必须等于派生值"的读取规则，官方样例会被判篡改，MAN-006/MAN-008 互斥 | 重算并重新冻结样例（M-06） |
@@ -520,6 +547,7 @@ drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#"
 | C-15 | 无 CI 配置，规范无法执行；`.gitee/` 仅有模板 | 仓库现状；`Doc/工程规范/01` | P0/P1 空转，门禁不生效 | M-08 新增流水线配置 |
 | C-16 | 本文 v1.0 的“客户端 Python runtime 生成布局”与 DS 权威冲突（本文编号，独立于联机增补） | 本文 v1.0 §1.1/§2.3；`ue_bridge.runtime` | 两套布局、多人碰撞不一致、可被客户端篡改 | v1.1 废止客户端运行时生成；Python 只做离线/编辑器；M-13/M-15 |
 | C-17 | v1.0 的 A-2/A-5 仍为待拍板 | 本文 §7 A-2/A-5 | 种子是否按玩家分叉、怪物点位归属未定 | **v1.1 已关闭**：固定塔全服同图、无限塔按 Run；DS 布点 |
+| C-18 | v1.1 曾提出“无限塔前 K 层预烘焙” | 本文 v1.1 §0.4/§2.5 | 与 per-run 种子冲突，回到全服同图 | **v1.2 已废止**：固定塔全量预烘焙；无限塔只预烘焙模块库，DS 按 `run_seed` 拼装 |
 
 ---
 
@@ -534,20 +562,20 @@ drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#"
 | M-05 | 反作弊摘要改由 DS 上报（层 sha256 + 覆盖报告 + 检查点）；客户端只提供 EAC 证明 | `NetworkManager`、DS、`anti_cheat.proto` **只读复用** | M-04 | DS 摘要可被 8008 接收；客户端伪造摘要无效 |
 | M-06 | 契约修复：接口文档 §4 补 `world` 段、冻结 §3.5 种子公式、重算样例 seed、塔层 assets 去 heightmap | `Doc/地图生成/02`、`Samples/*` | 评审通过 | MAN-001–008 全绿；样例可直接做夹具 |
 | M-07 | 层配置外置：`Content/MapGen/Config/floor_templates.json`（替代 `climb_tower_level_config` 表） | 新增 JSON + 服务端只读加载 | C-05 确认 | 服务端无表依赖即可启动 |
-| M-08 | CI 接入：P0（Python UT/DT/RT/GT + 内容门禁 A/B）、P1（XH + 整塔 + C++/Python golden 对齐） | 新增流水线配置（`.gitee/` 或迁移至支持 CI 的平台） | M-01/M-13 | P0 在 10 分钟内可跑；退出码分级生效 |
+| M-08 | CI 接入：P0（Python UT/DT/RT/GT + 内容门禁 A/B + MP-08 模块库/种子/重放）、P1（XH + 整塔 + C++/Python golden 对齐） | 新增流水线配置（`.gitee/` 或迁移至支持 CI 的平台） | M-01/M-13 | P0 在 10 分钟内可跑；退出码分级生效；MP-08 失败阻断 |
 | M-09 | 开发环境统一：宿主 3.11 venv，`pip install -e` 插件 Python 包 | `Tools/.venv`（本地） | 无 | UT/DT 在宿主全绿 |
 | M-10 | 打包验证：DS C++ runtime core + 预烘焙内容包 + 版本握手；客户端不打包 Python 生成逻辑 | DS 构建、`.uplugin`、项目设置 | M-13/M-14 | DS 无 Python 依赖跑通一层加载/拼装 |
 | M-11 | 性能基线建立：固定基准机，回填 P-01–P-07 | `Doc/工程规范/07` | M-10 | 预算表有实测值 |
 | M-12 | 文档对齐：新增索引与增补索引；两份总览建立映射，不合并 | 本文 + `Doc/地图生成/00` + 两份概要设计尾部 | 无 | 任一新读者可按索引找到全部文档 |
 | M-13 | 实现 C++ runtime core（RNG、语素选择、房间图、怪物布点、连通性/覆盖门禁）并与 Python golden 逐位对齐 | `Client/Plugins/MapGenRuntime/**`、`Doc/地图生成/Golden/**`、CI | M-06、M-09 | golden 全绿；同一 seed 输出逐位一致 |
-| M-14 | 预烘焙 + 增量：固定塔全量、无限塔前 K 层（建议 K=500）产出内容包；>K 层走 C++ 拼装 | 离线管线、内容包、DS loader | M-13 | 固定塔与 ≤K 层加载通过；>K 层拼装通过门禁 |
+| M-14 | 固定塔全量预烘焙（6/8/10/12 层）+ 无限塔模块库产出；**无限塔不预烘焙楼层**，所有层由 DS 按 `run_seed` 拼装 | 离线管线、内容包、DS loader | M-13 | 固定塔加载通过；无限塔多 run_seed 拼装通过门禁与 MP-08 |
 | M-15 | DS 权威接线：RunConfig 下发种子/版本；DS 生成/加载布局并复制；客户端只读；检查点带 `layout_digest` | DS、8003、客户端 `TowerManager`/`GameMode` | M-13/M-14 | 4 人同 Run 同图；客户端无法本地改布局 |
 
 ### 6.1 迁移顺序（与里程碑对齐）
 
 1. **先契约后代码**：M-06（契约修复）→ M-01/M-02（骨架与依赖）→ M-09（环境）。
 2. **先 DS core 后客户端**：M-13（C++ runtime core + golden）必须在 M-04/M-15 之前完成，否则客户端会重新长出本地布局逻辑。
-3. **内容先预烘焙**：M-14 在 M-15 前完成固定塔与 ≤K 层内容包，避免 DS 上线时无内容可加载。
+3. **内容先预烘焙/建库**：M-14 在 M-15 前完成固定塔全量内容包与无限塔模块库，避免 DS 上线时无内容可加载；无限塔不产出按层 manifest。
 4. **CI 尽早**：M-08 与 M-13 同期，golden 对齐是 DS 权威的前置门禁。
 5. **打包验证不拖到最后**：M-10 在阶段 5 初即做；DS 无 Python 依赖是硬验收项。
 
@@ -563,6 +591,7 @@ drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#"
 | A-4 | 运行时预算分配 | DS 加载/拼装 + 装配 / 旧 Python 1000 ms | **v1.1 已定**：DS < 200 ms + 装配 < 800 ms；取消 Python 运行时 |
 | A-5 | 怪物点位权威方 | core 布点 / 服务端给点 | **v1.1 已定**：DS 布点；8003 只给池/预算；C-04 关闭 |
 | A-6 | 大地图 manifest schema 升版 | 1.0 → 1.1 增可选 `world` 段 / 另立 | 仍待拍板；C-08、兼容矩阵 |
+| A-7 | `seed_group` 语义 | 进入布局种子 / 仅排名分组 | **v1.2 已定**：仅 8005 分组与归一，不进入布局；同 group 不同 `run_seed` 仍是不同布局 |
 
 ---
 
@@ -572,3 +601,4 @@ drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#"
 | --- | --- | --- | --- |
 | v1.0 | 2026-12-21 | 初稿：模块三层边界与依赖方向、输入输出与时序、manifest/proto/schema 三方契约映射、种子公式冻结、工程质量体系（CI/门禁/测试/验收/环境/打包/性能/风险/文档）落地表、15 条冲突、12 项迁移、6 项待拍板 | 架构 |
 | v1.1 | 2026-12-21 | 权威模型修订：DS 为运行时布局/战斗/掉落唯一权威；客户端只做输入与表现；Python core 只保留离线生产与校验。新增 §0.4 决策、C++ runtime core + 预烘焙/增量方案、golden sample 对齐、C-16/C-17、M-13/M-14/M-15；关闭 A-1/A-2/A-4/A-5 与 C-01/C-02/C-03/C-04/C-14。未改 proto/schema | 架构 |
+| v1.2 | 2026-12-21 | 无限塔改为 per-run 种子链（含 `run_id`），同队一致、重复挑战有变化；取消无限塔前 K 层预烘焙，固定塔仍全量预烘焙；DS 从模块库按 run 种子拼装；新增 `seed_group` 口径、MP-08 门禁、RSK-047–050；golden 改为模块库 + 多 run_seed 重放。未改 proto/schema | 架构 |
