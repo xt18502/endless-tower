@@ -2,11 +2,12 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.3 |
+| 文档版本 | v1.4 |
 | 日期 | 2026-12-21 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构接线 + 契约对齐 + 工程规范落地） |
 | 基线 | V2 服务边界：`Server/Common/proto` 8 份契约、`Server/Config/service_config.json` 8 进程（8001–8008）、`DataLayer/MySQL/schema.sql`、UE5.3 客户端（`Client/`） |
+| 关联基线 | 《V2 服务边界文档》v1.1：**D-V2-8004 已确认**（8004 = ItemService，共鸣并入 8002，端口不变） |
 | 权威模型 | **DS 是运行时布局、战斗、掉落的唯一权威；客户端只做输入与表现；Python core 只做离线生产与校验**（v1.1 决策，见 §0.4） |
 | 无限塔生成 | **普通模式 per-run 种子链（含 `run_id`），同队一致；每周 ranked 模式全服同周同图（`ranked_seed`）；DS 从预烘焙模块库拼装；无限塔不按层预烘焙；固定塔仍全量预烘焙**（v1.3 决策，见 §2.5/§3.5） |
 | 排名口径 | **归一化主榜（`effective_floor`，±10%）+ 每周 `ranked_seed` 巅峰榜；`run_seed`/`ranked_seed` 不进入分榜键**（见联机增补 §4.6） |
@@ -47,7 +48,7 @@
 | SeasonService | 8005 | 赛季限定塔层 / 主题在赛季内启用（只影响内容配置，不影响几何算法） |
 | AntiCheatService | 8008 | 抽样校验 **DS 上报**的层摘要（几何哈希 / 覆盖报告），不参与生成 |
 | SteamService | 8007 | 排行榜层数来源；不参与生成 |
-| CharacterGrowth / SkillSystem / ItemService（8004，见联机增补 A-02）/ Trading | 8001/8002/8004/8006 | 不参与地图生成；8004 仅用于掉落入库 |
+| CharacterGrowth / SkillSystem / ItemService（8004，已确认 D-V2-8004）/ Trading | 8001/8002/8004/8006 | 不参与地图生成；8004 仅用于掉落入库 |
 
 客户端既有入口：`Client/Source/EndlessTower/Private/Managers/TowerManager.cpp`（层进度与 `FFloorLayout`）、`NetworkManager.cpp`（gRPC 调用）、`EndlessTowerGameInstance`（生命周期）。
 
@@ -64,6 +65,12 @@
 | D-AUTH-5 | 反作弊抽样由客户端上报层摘要 | DS 上报检查点/布局摘要/战斗指标；客户端只提供 EAC 证明，不作为几何或战斗证据 | §1.4、§3.3 |
 | D-AUTH-6 | 运行时依赖打包版 Python | DS 运行时不依赖 Python；Python 只进离线工具链/编辑器，C++ runtime core 随 DS 打包 | §4.5、§4.6 |
 
+**跨文档已确认决策**：
+
+| # | 决策 | 结论 | 影响 |
+| --- | --- | --- | --- |
+| D-V2-8004 | 8004 身份与技能共鸣归属 | **已确认（2026-12-21）**：8004 = ItemService，技能共鸣并入 8002，端口 8004 不变 | §1.4、§1.6、§4.6、M-03/M-15；详见《V2 服务边界文档》§2/§5 |
+
 **确定性生成落地方式**（A+B 组合）：
 
 - **A. 固定塔全量预烘焙**：主线/DLC/赛季有限塔（6/8/10/12 层）由离线 Python core 全量预生成 manifest 与资产，随基础包/DLC/赛季包交付；DS 直接加载并校验 `sha256`。
@@ -78,7 +85,7 @@
 | --- | --- | --- |
 | `Server/Common/proto/tower_climb.proto` | `GenerateFloor` 语义降级为参数/回执；客户端不再据此生成布局 | 不改字段；客户端调用处注释；M-03/M-04 |
 | `Server/Common/proto/anti_cheat.proto` | 摘要上报方由客户端改为 DS | 复用现有字段；M-05 |
-| 新增 `session.proto` / `item.proto`（联机增补） | DS 控制面/掉落结算需要 | 由联机增补定义；本文不新增 |
+| 新增 `session.proto` / `item.proto`（联机增补） | DS 控制面/掉落结算需要；8004 已确认改名 ItemService | 由联机增补定义；8004 端口不变，迁移 M-V2-01–05；本文不新增 |
 | `DataLayer/MySQL/schema.sql` | 不存几何/manifest；仅进度与审计 | 不改表结构 |
 | 客户端 `FFloorLayout` | 增加只读 `FloorSeed/ThemeId/ManifestPath/LayoutDigest` | C++ 结构体扩展，不改 proto |
 | 内容 manifest（`mapgen/1.0`） | 仍是 DS 加载与客户端表现的结构化契约 | schema 不变；DS 校验 sha256 |
@@ -620,3 +627,4 @@ run_seed    = ranked_seed   # 周榜 Run 直接使用
 | v1.1 | 2026-12-21 | 权威模型修订：DS 为运行时布局/战斗/掉落唯一权威；客户端只做输入与表现；Python core 只保留离线生产与校验。新增 §0.4 决策、C++ runtime core + 预烘焙/增量方案、golden sample 对齐、C-16/C-17、M-13/M-14/M-15；关闭 A-1/A-2/A-4/A-5 与 C-01/C-02/C-03/C-04/C-14。未改 proto/schema | 架构 |
 | v1.2 | 2026-12-21 | 无限塔改为 per-run 种子链（含 `run_id`），同队一致、重复挑战有变化；取消无限塔前 K 层预烘焙，固定塔仍全量预烘焙；DS 从模块库按 run 种子拼装；新增 `seed_group` 口径、MP-08 门禁、RSK-047–050；golden 改为模块库 + 多 run_seed 重放。未改 proto/schema | 架构 |
 | v1.3 | 2026-12-21 | 取消 `seed_group` 分榜；主榜改为 D 方案归一化 `effective_floor`，周榜改为每周 `ranked_seed` 全服同图；新增 `ranked_seed` 种子链、MP-09 归一化门禁、M-16 周榜种子日历、RSK-051/052、C-20；更新 golden 与迁移。未改 proto/schema | 架构 |
+| v1.4 | 2026-12-21 | **已确认 D-V2-8004**：8004 = ItemService，共鸣并入 8002，端口不变；§0.4 增加跨文档决策表；更新 §1.4/§1.6/契约影响与迁移引用。未改 proto/schema | 架构 |

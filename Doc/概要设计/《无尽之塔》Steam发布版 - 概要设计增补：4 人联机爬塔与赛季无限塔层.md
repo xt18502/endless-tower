@@ -2,11 +2,12 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.3 |
+| 文档版本 | v1.4 |
 | 日期 | 2026-12-21 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
 | 基线 | V2 服务边界：8 个业务进程（8001–8008）、`Server/Common/proto` 8 份契约、`Server/Config/service_config.json`、`DataLayer/MySQL/schema.sql`、UE5.3 客户端 |
+| 关联基线 | 《V2 服务边界文档》v1.1：**D-V2-8004 已确认**（8004 = ItemService，共鸣并入 8002，端口不变；迁移 M-V2-01–M-V2-05） |
 | 权威模型 | **DS 是运行时布局、战斗、掉落的唯一权威；客户端只做输入与表现；Python core 只做离线生产与校验**（v1.1 决策，见 §3） |
 | 无限塔生成 | **普通模式 per-run 种子链（含 `run_id`），同队一致；每周 ranked 模式全服同周同图（`ranked_seed`）；DS 从预烘焙模块库拼装；无限塔不按层预烘焙；固定塔仍全量预烘焙**（v1.3 决策，见 §4.2） |
 | 排名口径 | **赛季主榜（归一化有效层数，不按种子分组）+ 每周 ranked 巅峰榜；`run_seed`/`ranked_seed` 不进入分榜键**（v1.3 决策，见 §4.6） |
@@ -41,13 +42,13 @@
 | # | 事项 | 本文采用的口径 | 说明 |
 | --- | --- | --- | --- |
 | A-01 | 业务进程数量 | **8 个，不新增第 9 个业务进程** | 端口 8001–8008 不变 |
-| A-02 | 8004 的身份 | **ItemService（道具/背包/掉落）** | **与仓库现状冲突**：`Server/Config/service_config.json` 中 8004 为 `SkillResonanceService`，`Server/CMakeLists.txt` 也构建 `Services/SkillResonance` |
-| A-03 | 技能共鸣的归属 | 合并进 8002 SkillSystemService | 共鸣依赖技能标签与熟练度，与技能域同生命周期；合并后 8004 空出给 ItemService |
+| A-02 | 8004 的身份 | **ItemService（道具/背包/掉落）** | **已确认（D-V2-8004，2026-12-21）**：端口 8004 不变；仓库现状仍为 `SkillResonanceService`，按 V2 服务边界文档 M-V2-03 改名 |
+| A-03 | 技能共鸣的归属 | 合并进 8002 SkillSystemService | **已确认（D-V2-8004，2026-12-21）**：共鸣依赖技能标签与熟练度，与技能域同生命周期；`player_resonance` 表结构不变，访问方改为 8002 |
 | A-04 | 平台 | 客户端 **Win64**；DS 首期 **Win64** | 与 `.uproject` 的 `TargetPlatforms: Windows` 和 Build.cs 的 Win64 Steam SDK 硬编码一致；Linux/SteamOS 不在本里程碑承诺 |
 | A-05 | 接入层 | 业务进程之外可以有 Gateway/BFF | 客户端不应长期直连 8001–8008；网关是否单列由既有网关任务决定，**不计入 8 个业务进程**，也不属于本次 Party/Session 决策 |
 | A-06 | 数据层 | MySQL 8.0 + Redis 6.0 为强依赖；TcaplusDB 为可选 | TcaplusDB 客户端当前缺失，V2.1 的遥测/审计先落 MySQL/Redis，接口保留异步落 Tcaplus 的扩展点 |
 
-> **必须先拍板**：A-02/A-03。若 8004 不能改为 ItemService，则本文所有 8004 接口需整体顺延到新端口，或者把道具域并入 8003——两种都会破坏“战斗/掉落/进度”解耦，代价更高。建议按 A-02 执行。
+> **已确认**：A-02/A-03 由 D-V2-8004 关闭，详见《V2 服务边界文档》§2/§5。8004 改名不改端口；共鸣并入 8002；迁移按 M-V2-01–M-V2-05 执行。
 
 ### 0.4 术语
 
@@ -640,7 +641,7 @@ run_seed    = ranked_seed   # 周榜 Run 直接使用，不再掺 run_id
 
 | # | 冲突 | 证据 | 处置建议 |
 | --- | --- | --- | --- |
-| C-16 | 8004 身份不一致 | `service_config.json` 8004=SkillResonance；新需求 8004=ItemService | 先拍板 A-02/A-03；改配置与 CMake，不改端口 |
+| C-16 | 8004 身份不一致 | `service_config.json` 8004=SkillResonance；新需求 8004=ItemService | **v1.4 已关闭（D-V2-8004）**：8004 改名 ItemService、端口不变；共鸣并入 8002；按 V2 服务边界文档 M-V2-01–05 迁移 |
 | C-17 | `tower_climb.proto` 无 `tower_id`/`run_id`/`mode`/`tier` | `Server/Common/proto/tower_climb.proto` | 加法式扩展，见 §6.2 |
 | C-18 | `player_tower_progress` 以 `steam_id` 为唯一主键 | `DataLayer/MySQL/schema.sql` | 新建 v2 表，主键 `(steam_id, tower_id)`；旧表只读保留 |
 | C-19 | 地图生成增补 v1.0 以客户端为布局真相 | 增补 §1.4/§2.3 | **v1.1 已关闭**：地图生成增补同步修订为 DS 唯一权威；客户端只读 |
@@ -873,6 +874,8 @@ score = round(effective_floor × 1000) × 1,000,000 + (999,999 - min(normalized_
 
 **不做**：不知道 DS 地址、不持有运行状态、不计算层进度、不写榜单。
 
+**身份状态（已确认）**：8004 = `ItemService`；原 `SkillResonanceService` 的共鸣职责已并入 8002，`player_resonance` 表结构不变、访问方改为 8002；端口 8004 不变。详见《V2 服务边界文档》D-V2-8004 与 M-V2-01–05。
+
 ### 5.3 调用矩阵
 
 | 调用方 → 被调方 | 8003 | 8004 | 8005 | 8008 | DS |
@@ -987,7 +990,8 @@ sequenceDiagram
 | `tower_climb.proto` | 扩展 `CompleteFloorRequest` | `run_id`、`party_size`、`tier`、`elapsed_ms`、`layout_digest`、`layout_difficulty_index`、顶层 `ranked_week`/`ranked_seed` | 加法；旧客户端仍可用 |
 | `season.proto` | 扩展 | `GetSeasonTowers`、`RegisterSeasonTower`、`GetLeaderboardV2`（`season_id/mode/party_size/tier/board_type/week/page`）、`SubmitRunResult`（含 `run_seed`/`ranked_week`/`ranked_seed`/`layout_difficulty_index`） | 加法；`board_type` 区分主榜/周榜 |
 | `season.proto` | 扩展 `LeaderboardEntry` | `party_size`、`difficulty_tier`、`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`layout_difficulty_index`、`roster`、`run_id`、`ranked_week`、`content_version` | 加法；不含 `run_seed`/`ranked_seed`，种子只存服务端/审计 |
-| `item.proto`（新增） | 新 service `ItemService` | `GetInventory`、`GetLoadout`、`GetLootSnapshot`、`CommitRunDrops`、`RollbackRunDrops`、`GrantByMail` | 全新；8004 从 SkillResonance 切换 |
+| `item.proto`（新增） | 新 service `ItemService` | `GetInventory`、`GetLoadout`、`GetLootSnapshot`、`CommitRunDrops`、`RollbackRunDrops`、`GrantByMail` | 全新；8004 已确认改名 ItemService（D-V2-8004），端口不变 |
+| `skill_system.proto` | 扩展 8002 共鸣 RPC/字段 | `CheckResonance`、`GetResonanceList`、`GetResonanceBonus`（迁入；字段按旧契约兼容映射） | 加法；旧 `skill_resonance.proto` 调用方在窗口期内由网关/8002 兼容 |
 | `anti_cheat.proto` | 扩展 | `ReportRunSummary`、`CheckRunEligibility`、`ReportCombatMetrics` | 加法 |
 | `steam.proto` | 可选扩展 | `CreateLobbyTicket`/`GetFriends`（如果 8007 代建 Lobby） | 加法，可延后 |
 
@@ -1112,7 +1116,7 @@ CREATE TABLE tower_run (
 | M0 | 冻结版本：新建 `contract_version=2`、`content_version`、`mapgen_version`、`difficulty_table_version`；加 feature flag | 无 | 文档评审通过 | 无（纯标记） |
 | M1 | 新增 `session.proto`、`item.proto`；对 `tower_climb/season/anti_cheat` 做加法扩展；跑 protoc 与兼容性检查 | M0 | 旧客户端可编译、旧字段不破；proto lint 通过 | 删除新文件/字段（未上线） |
 | M2 | 新建 §6.3 表（只增不改）；实现双写 `player_tower_progress_v2` + 旧表 | M1 | 双写差异 < 0.1%；回填校验通过 | 关双写，旧表仍可用 |
-| M3 | 8004 身份切换：共鸣并入 8002；部署 ItemService 8004；`service_config.json` 改名不改端口 | M2 | 8004 健康检查、背包/快照接口通过；8002 共鸣回归通过 | 回切 8004=SkillResonance（保留旧镜像） |
+| M3 | 8004 身份切换（已确认）：共鸣并入 8002；`service_config.json`/`CommonDef.h`/CMake 目标改名 `ItemService`，端口保持 8004；新增 `item.proto` 骨架（涉及配置/常量/CMake、`skill_system.proto`、`item.proto`） | M2；D-V2-8004 | 8004 健康检查为 ItemService；8002 共鸣回归通过；端口未变 | 回切旧配置与 8004=SkillResonance 镜像；道具写入暂停 |
 | M4 | 8003 内实现 Party/Session/Run 模块 + `AllocationPort`（开发环境静态 DS 池） | M1 | **单人 DS** 固定塔 1 层跑通；票据校验通过 | 关 feature flag |
 | M5 | 4 人联机固定塔：DS 权威布局/战斗/掉落、检查点、断线重连 | M4、地图生成增补 M-13/M-14/M-15 | 4 人同 Run 通关；重连 180s 内恢复；无重复进度；客户端无布局权威 | 关 4 人 flag，回单人 DS |
 | M6 | 掉落流水线：快照 + DS roll + 8004 校验；先 shadow（只记日志不入库） | M5 | 校验一致率 100%；重复结算不重复发 | 关 shadow/切回直发 |
@@ -1136,7 +1140,7 @@ CREATE TABLE tower_run (
 | --- | --- |
 | 新 proto 导致旧客户端异常 | 新 RPC 走独立 service/字段；旧客户端不调用即不受影响 |
 | 双写差异 | 关双写，以旧表为准；v2 表保留待修 |
-| 8004 切换失败 | 回切 SkillResonance 镜像；道具写入暂停，结算进 outbox |
+| 8004 切换失败 | 回切 Deployment/Config 到 `SkillResonanceService` 镜像；道具写入暂停，结算进 outbox；不删除已写 item 数据 |
 | DS 分配不稳定 | 降级为单人本地（仅非排名）；排名模式暂停开局 |
 | 掉落校验不一致 | 停 Commit，保留事件；人工核对后补发 |
 | 榜单异常 | 冻结主榜，按 `season_floor_record` 重算；Redis 可重建 |
@@ -1197,7 +1201,7 @@ CREATE TABLE tower_run (
 
 | ID | 风险 | 概率 | 影响 | 响应 |
 | --- | --- | --- | --- | --- |
-| R-01 | 8004 身份冲突未拍板，导致接口返工 | 高 | 高 | 先评审 A-02/A-03；未定前不落 8004 代码 |
+| R-01 | 8004 身份冲突未拍板，导致接口返工 | 高 | 高 | **已关闭（D-V2-8004）**：8004=ItemService、共鸣并入 8002、端口不变；按 M-V2-01–05 迁移 |
 | R-02 | 地图生成增补 v1.0 的客户端布局权威假设与 4 人权威冲突 | 高 | 高 | **已处理**：地图生成增补已升 v1.3，DS 唯一权威；见 §4.3 |
 | R-03 | 拼装器模块库多样性不足，无限塔观感重复 | 中 | 中 | 扩充模块数量/旋转/装饰变体；多 `run_seed` 抽样盲评；周榜固定种子用于横向比较 |
 | R-04 | 所有模式都走 DS，服务器成本高 | 高 | 中 | 评估排队/合服/按赛季限时；优化 DS 密度；不做本地权威降级 |
@@ -1220,7 +1224,7 @@ CREATE TABLE tower_run (
 
 | # | 事项 | 建议 | 影响 |
 | --- | --- | --- | --- |
-| Q-1 | 8004 改为 ItemService，共鸣并入 8002 | **建议通过** | 本文全部 8004 接口 |
+| Q-1 | 8004 改为 ItemService，共鸣并入 8002 | **已确认（D-V2-8004）**；端口不变，迁移见 V2 服务边界文档 | 本文全部 8004 接口 |
 | Q-2 | 无限塔模块库规模/变体数量 | 建议按主题各 60+ 模块，盲评后调整 | 观感、包体、拼装质量 |
 | Q-3 | 单人是否也强制 DS | **已定：是**；所有模式统一 DS，不保留本地权威分支 | 成本；见 R-04 |
 | Q-4 | 组队榜是否允许随机匹配补位 | **建议不允许**，仅预组队 | 公平性、匹配时长 |
@@ -1310,3 +1314,4 @@ lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:4:{N|H|NM}
 | v1.1 | 2026-12-21 | 权威模型收敛：所有模式（含单人）统一 DS；DS 为布局/战斗/掉落唯一权威；客户端仅输入与表现；Python core 仅离线生产/校验。更新 §3.1 权威矩阵、§4.1 生成落点、§4.3 golden 对齐、§8 风险/待拍板；不改 proto/schema | 架构 |
 | v1.2 | 2026-12-21 | 无限塔改为 per-run 种子链（含 `run_id`），同队一致、重复挑战有变化；取消前 K 层预烘焙，固定塔仍全量预烘焙；DS 从模块库拼装；排名模型加入 `run_seed`/`seed_group`/`layout_difficulty_index`，明确 8005 分组与归一；更新 MP-08、迁移项、风险与验收。不改 proto/schema | 架构 |
 | v1.3 | 2026-12-21 | 排名口径改为“归一化主榜 + 每周 ranked 巅峰榜”，取消 `seed_group` 分榜；主榜按赛季/塔/难度档/人数分榜，用 D 方案 `effective_floor` 排序（钳制 ±10%，不改实际层数/结算）；`run_seed`/`ranked_seed` 只用于复现/审计/周榜校验；更新数据模型、迁移 M8–M10、MP-09、R-16–R-18、V-14。不改 proto/schema | 架构 |
+| v1.4 | 2026-12-21 | **已确认 D-V2-8004**：8004 改名 ItemService、端口不变；技能共鸣并入 8002；关闭 A-02/A-03/C-16/R-01/Q-1；同步 `item.proto`、`skill_system.proto`、M3/M-V2 迁移与回滚。不改 proto/schema | 架构 |
