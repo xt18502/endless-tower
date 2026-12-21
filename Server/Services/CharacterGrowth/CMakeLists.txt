@@ -9,6 +9,7 @@ set(SERVICE_SOURCES
     src/CharacterGrowthHandler.cpp
     src/LevelManager.cpp
     src/AttributeManager.cpp
+    src/main.cpp
 )
 
 set(SERVICE_HEADERS
@@ -29,11 +30,10 @@ target_include_directories(CharacterGrowthService PRIVATE
     ${CMAKE_SOURCE_DIR}/Common/proto
 )
 
+# Proto：protoc 生成的 gRPC 代码静态库（Common/proto -> Common/CMakeLists.txt）
 target_link_libraries(CharacterGrowthService PRIVATE
     Common
-    grpc++
-    grpc++_reflection
-    protobuf
+    Proto
 )
 
 target_compile_definitions(CharacterGrowthService PRIVATE

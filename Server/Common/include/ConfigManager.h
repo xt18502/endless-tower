@@ -21,6 +21,8 @@ public:
     uint64_t GetUint64(const std::string& section, const std::string& key, uint64_t default_value = 0);
     bool GetBool(const std::string& section, const std::string& key, bool default_value = false);
     Json GetJson(const std::string& section, const std::string& key);
+    // 整个配置文档，供启动骨架读取 services 数组等顶层结构
+    const Json& GetRoot() const { return config_; }
 
 private:
     ConfigManager() = default;

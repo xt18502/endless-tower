@@ -1,10 +1,10 @@
 #pragma once
 
-#include <grpc++/grpc++.h>
+#include "anti_cheat.grpc.pb.h"
 #include <memory>
 #include <string>
 
-class AntiCheatServiceImpl final : public ::AntiCheatService::Service
+class AntiCheatServiceImpl final : public ::AntiCheatService::AntiCheatService::Service
 {
 public:
     AntiCheatServiceImpl();
@@ -12,21 +12,21 @@ public:
 
     grpc::Status ReportPlayerAction(
         grpc::ServerContext* context,
-        const ::ReportPlayerActionRequest* request,
-        ::ReportPlayerActionResponse* response) override;
+        const ::AntiCheatService::ReportPlayerActionRequest* request,
+        ::AntiCheatService::ReportPlayerActionResponse* response) override;
 
     grpc::Status CheckPlayerStatus(
         grpc::ServerContext* context,
-        const ::CheckPlayerStatusRequest* request,
-        ::CheckPlayerStatusResponse* response) override;
+        const ::AntiCheatService::CheckPlayerStatusRequest* request,
+        ::AntiCheatService::CheckPlayerStatusResponse* response) override;
 
     grpc::Status ReportCheater(
         grpc::ServerContext* context,
-        const ::ReportCheaterRequest* request,
-        ::ReportCheaterResponse* response) override;
+        const ::AntiCheatService::ReportCheaterRequest* request,
+        ::AntiCheatService::ReportCheaterResponse* response) override;
 
     grpc::Status GetViolationRecords(
         grpc::ServerContext* context,
-        const ::GetViolationRecordsRequest* request,
-        ::GetViolationRecordsResponse* response) override;
+        const ::AntiCheatService::GetViolationRecordsRequest* request,
+        ::AntiCheatService::GetViolationRecordsResponse* response) override;
 };

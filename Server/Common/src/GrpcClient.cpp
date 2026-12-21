@@ -19,7 +19,7 @@ GrpcClient::~GrpcClient()
     Shutdown();
 }
 
-std::unique_ptr<grpc::Channel> GrpcClient::GetChannel()
+std::shared_ptr<grpc::Channel> GrpcClient::GetChannel()
 {
     return grpc::CreateCustomChannel(
         target_,

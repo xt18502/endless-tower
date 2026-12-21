@@ -13,7 +13,15 @@ public:
     void Initialize(const std::string& service_name, const std::string& log_path);
     void Shutdown();
 
-    std::shared_ptr<spdlog::logger> GetLogger() { return logger_; }
+    std::shared_ptr<spdlog::logger> GetLogger()
+    {
+        // 日志系统尚未初始化时回退到默认控制台 logger，避免启动早期空指针
+        if (!logger_)
+        {
+            logger_ = spdlog::default_logger();
+        }
+        return logger_;
+    }
 
 private:
     Logger() = default;

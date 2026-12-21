@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include "GrpcClient.h"
 #include <unordered_map>
 #include <mutex>

@@ -8,6 +8,7 @@ set(SERVICE_SOURCES
     src/AntiCheatServiceImpl.cpp
     src/AntiCheatManager.cpp
     src/BehaviorAnalyzer.cpp
+    src/main.cpp
 )
 
 set(SERVICE_HEADERS
@@ -27,11 +28,10 @@ target_include_directories(AntiCheatService PRIVATE
     ${CMAKE_SOURCE_DIR}/Common/proto
 )
 
+# Proto：protoc 生成的 gRPC 代码静态库（Common/proto -> Common/CMakeLists.txt）
 target_link_libraries(AntiCheatService PRIVATE
     Common
-    grpc++
-    grpc++_reflection
-    protobuf
+    Proto
 )
 
 target_compile_definitions(AntiCheatService PRIVATE

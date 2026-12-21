@@ -1,10 +1,10 @@
 #pragma once
 
-#include <grpc++/grpc++.h>
+#include "skill_system.grpc.pb.h"
 #include <string>
 #include <memory>
 
-class SkillSystemServiceImpl final : public ::SkillSystemService::Service
+class SkillSystemServiceImpl final : public ::SkillSystemService::SkillSystemService::Service
 {
 public:
     SkillSystemServiceImpl();
@@ -12,26 +12,26 @@ public:
 
     grpc::Status GetPlayerSkills(
         grpc::ServerContext* context,
-        const ::GetPlayerSkillsRequest* request,
-        ::GetPlayerSkillsResponse* response) override;
+        const ::SkillSystemService::GetPlayerSkillsRequest* request,
+        ::SkillSystemService::GetPlayerSkillsResponse* response) override;
 
     grpc::Status EquipSkill(
         grpc::ServerContext* context,
-        const ::EquipSkillRequest* request,
-        ::EquipSkillResponse* response) override;
+        const ::SkillSystemService::EquipSkillRequest* request,
+        ::SkillSystemService::EquipSkillResponse* response) override;
 
     grpc::Status UpgradeSkill(
         grpc::ServerContext* context,
-        const ::UpgradeSkillRequest* request,
-        ::UpgradeSkillResponse* response) override;
+        const ::SkillSystemService::UpgradeSkillRequest* request,
+        ::SkillSystemService::UpgradeSkillResponse* response) override;
 
     grpc::Status UpdateProficiency(
         grpc::ServerContext* context,
-        const ::UpdateProficiencyRequest* request,
-        ::UpdateProficiencyResponse* response) override;
+        const ::SkillSystemService::UpdateProficiencyRequest* request,
+        ::SkillSystemService::UpdateProficiencyResponse* response) override;
 
     grpc::Status GetSkillInfo(
         grpc::ServerContext* context,
-        const ::GetSkillInfoRequest* request,
-        ::GetSkillInfoResponse* response) override;
+        const ::SkillSystemService::GetSkillInfoRequest* request,
+        ::SkillSystemService::GetSkillInfoResponse* response) override;
 };

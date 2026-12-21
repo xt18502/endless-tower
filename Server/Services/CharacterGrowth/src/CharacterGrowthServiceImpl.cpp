@@ -15,8 +15,8 @@ CharacterGrowthServiceImpl::~CharacterGrowthServiceImpl()
 
 grpc::Status CharacterGrowthServiceImpl::GetPlayerInfo(
     grpc::ServerContext* context,
-    const ::GetPlayerInfoRequest* request,
-    ::GetPlayerInfoResponse* response)
+    const ::CharacterGrowthService::GetPlayerInfoRequest* request,
+    ::CharacterGrowthService::GetPlayerInfoResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -50,8 +50,8 @@ grpc::Status CharacterGrowthServiceImpl::GetPlayerInfo(
 
 grpc::Status CharacterGrowthServiceImpl::LevelUp(
     grpc::ServerContext* context,
-    const ::LevelUpRequest* request,
-    ::LevelUpResponse* response)
+    const ::CharacterGrowthService::LevelUpRequest* request,
+    ::CharacterGrowthService::LevelUpResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint64_t add_exp = request->add_exp();
@@ -92,8 +92,8 @@ grpc::Status CharacterGrowthServiceImpl::LevelUp(
 
 grpc::Status CharacterGrowthServiceImpl::AllocateAttribute(
     grpc::ServerContext* context,
-    const ::AllocateAttributeRequest* request,
-    ::AllocateAttributeResponse* response)
+    const ::CharacterGrowthService::AllocateAttributeRequest* request,
+    ::CharacterGrowthService::AllocateAttributeResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     const std::string& attribute_type = request->attribute_type();
@@ -121,8 +121,8 @@ grpc::Status CharacterGrowthServiceImpl::AllocateAttribute(
 
 grpc::Status CharacterGrowthServiceImpl::ResetAttribute(
     grpc::ServerContext* context,
-    const ::ResetAttributeRequest* request,
-    ::ResetAttributeResponse* response)
+    const ::CharacterGrowthService::ResetAttributeRequest* request,
+    ::CharacterGrowthService::ResetAttributeResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -142,8 +142,8 @@ grpc::Status CharacterGrowthServiceImpl::ResetAttribute(
 
 grpc::Status CharacterGrowthServiceImpl::GetSeasonInfo(
     grpc::ServerContext* context,
-    const ::GetSeasonInfoRequest* request,
-    ::GetSeasonInfoResponse* response)
+    const ::CharacterGrowthService::GetSeasonInfoRequest* request,
+    ::CharacterGrowthService::GetSeasonInfoResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 

@@ -14,8 +14,8 @@ AntiCheatServiceImpl::~AntiCheatServiceImpl()
 
 grpc::Status AntiCheatServiceImpl::ReportPlayerAction(
     grpc::ServerContext* context,
-    const ::ReportPlayerActionRequest* request,
-    ::ReportPlayerActionResponse* response)
+    const ::AntiCheatService::ReportPlayerActionRequest* request,
+    ::AntiCheatService::ReportPlayerActionResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     const std::string& action_type = request->action_type();
@@ -34,8 +34,8 @@ grpc::Status AntiCheatServiceImpl::ReportPlayerAction(
 
 grpc::Status AntiCheatServiceImpl::CheckPlayerStatus(
     grpc::ServerContext* context,
-    const ::CheckPlayerStatusRequest* request,
-    ::CheckPlayerStatusResponse* response)
+    const ::AntiCheatService::CheckPlayerStatusRequest* request,
+    ::AntiCheatService::CheckPlayerStatusResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -59,8 +59,8 @@ grpc::Status AntiCheatServiceImpl::CheckPlayerStatus(
 
 grpc::Status AntiCheatServiceImpl::ReportCheater(
     grpc::ServerContext* context,
-    const ::ReportCheaterRequest* request,
-    ::ReportCheaterResponse* response)
+    const ::AntiCheatService::ReportCheaterRequest* request,
+    ::AntiCheatService::ReportCheaterResponse* response)
 {
     uint64_t reporter_id = request->reporter_id();
     uint64_t suspect_id = request->suspect_id();
@@ -85,8 +85,8 @@ grpc::Status AntiCheatServiceImpl::ReportCheater(
 
 grpc::Status AntiCheatServiceImpl::GetViolationRecords(
     grpc::ServerContext* context,
-    const ::GetViolationRecordsRequest* request,
-    ::GetViolationRecordsResponse* response)
+    const ::AntiCheatService::GetViolationRecordsRequest* request,
+    ::AntiCheatService::GetViolationRecordsResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 

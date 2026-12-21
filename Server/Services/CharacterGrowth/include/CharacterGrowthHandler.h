@@ -42,6 +42,7 @@ private:
 
     std::shared_ptr<PlayerCharacterData> LoadFromDatabase(uint64_t steam_id);
     std::shared_ptr<PlayerCharacterData> LoadFromCache(uint64_t steam_id);
+    std::string GetCacheKey(uint64_t steam_id);
 
     std::unordered_map<uint64_t, std::shared_ptr<PlayerCharacterData>> player_data_cache_;
     std::mutex cache_mutex_;

@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(SERVICE_SOURCES
     src/TradingServiceImpl.cpp
     src/TradingManager.cpp
+    src/main.cpp
 )
 
 set(SERVICE_HEADERS
@@ -25,11 +26,10 @@ target_include_directories(TradingService PRIVATE
     ${CMAKE_SOURCE_DIR}/Common/proto
 )
 
+# Proto：protoc 生成的 gRPC 代码静态库（Common/proto -> Common/CMakeLists.txt）
 target_link_libraries(TradingService PRIVATE
     Common
-    grpc++
-    grpc++_reflection
-    protobuf
+    Proto
 )
 
 target_compile_definitions(TradingService PRIVATE

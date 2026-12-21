@@ -8,12 +8,17 @@ set(SERVICE_SOURCES
     src/SkillSystemServiceImpl.cpp
     src/SkillManager.cpp
     src/SkillProficiencyManager.cpp
+    src/SkillResonanceServiceImpl.cpp
+    src/ResonanceManager.cpp
+    src/main.cpp
 )
 
 set(SERVICE_HEADERS
     include/SkillSystemServiceImpl.h
     include/SkillManager.h
     include/SkillProficiencyManager.h
+    include/SkillResonanceServiceImpl.h
+    include/ResonanceManager.h
 )
 
 add_executable(SkillSystemService
@@ -27,11 +32,10 @@ target_include_directories(SkillSystemService PRIVATE
     ${CMAKE_SOURCE_DIR}/Common/proto
 )
 
+# Proto：protoc 生成的 gRPC 代码静态库（Common/proto -> Common/CMakeLists.txt）
 target_link_libraries(SkillSystemService PRIVATE
     Common
-    grpc++
-    grpc++_reflection
-    protobuf
+    Proto
 )
 
 target_compile_definitions(SkillSystemService PRIVATE

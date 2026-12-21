@@ -14,8 +14,8 @@ SeasonServiceImpl::~SeasonServiceImpl()
 
 grpc::Status SeasonServiceImpl::GetCurrentSeason(
     grpc::ServerContext* context,
-    const ::GetCurrentSeasonRequest* request,
-    ::GetCurrentSeasonResponse* response)
+    const ::SeasonService::GetCurrentSeasonRequest* request,
+    ::SeasonService::GetCurrentSeasonResponse* response)
 {
     LOG_INFO("GetCurrentSeason request");
 
@@ -38,8 +38,8 @@ grpc::Status SeasonServiceImpl::GetCurrentSeason(
 
 grpc::Status SeasonServiceImpl::GetSeasonTasks(
     grpc::ServerContext* context,
-    const ::GetSeasonTasksRequest* request,
-    ::GetSeasonTasksResponse* response)
+    const ::SeasonService::GetSeasonTasksRequest* request,
+    ::SeasonService::GetSeasonTasksResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t season_id = request->season_id();
@@ -65,8 +65,8 @@ grpc::Status SeasonServiceImpl::GetSeasonTasks(
 
 grpc::Status SeasonServiceImpl::CompleteTask(
     grpc::ServerContext* context,
-    const ::CompleteTaskRequest* request,
-    ::CompleteTaskResponse* response)
+    const ::SeasonService::CompleteTaskRequest* request,
+    ::SeasonService::CompleteTaskResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t task_id = request->task_id();
@@ -87,8 +87,8 @@ grpc::Status SeasonServiceImpl::CompleteTask(
 
 grpc::Status SeasonServiceImpl::GetLeaderboard(
     grpc::ServerContext* context,
-    const ::GetLeaderboardRequest* request,
-    ::GetLeaderboardResponse* response)
+    const ::SeasonService::GetLeaderboardRequest* request,
+    ::SeasonService::GetLeaderboardResponse* response)
 {
     LOG_INFO("GetLeaderboard request");
 

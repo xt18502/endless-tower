@@ -5,6 +5,7 @@
 #include "../../../Common/include/DatabasePool.h"
 #include "../../../Common/include/RedisPool.h"
 #include <sstream>
+#include "../../../Common/include/CommonDef.h"
 
 CharacterGrowthHandler& CharacterGrowthHandler::Instance()
 {

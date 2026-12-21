@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+// V2 服务边界：8004 进程由 SkillResonanceService 改为 ItemService。
+// 本文件为道具/背包模块的对外契约骨架，仅定义接口与消息结构，
+// 掉落、背包、堆叠等业务逻辑不在本阶段实现（RPC 统一返回 UNIMPLEMENTED）。
+package ItemService;
+
+service ItemService {
+    rpc GetInventory (GetInventoryRequest) returns (GetInventoryResponse);
+    rpc GetItemInfo (GetItemInfoRequest) returns (GetItemInfoResponse);
+    rpc AddItem (AddItemRequest) returns (AddItemResponse);
+    rpc RemoveItem (RemoveItemRequest) returns (RemoveItemResponse);
+    rpc UseItem (UseItemRequest) returns (UseItemResponse);
+}
+
+// 背包中的一个道具槽位
+message InventoryItem {
+    uint32 item_id = 1;
+    uint32 count = 2;
+    uint32 slot_index = 3;
+    bool bound = 4;
+}
+
+message GetInventoryRequest {
+    uint64 steam_id = 1;
+}
+
+message GetInventoryResponse {
+    int32 error_code = 1;
+    repeated InventoryItem items = 2;
+    uint32 used_slots = 3;
+    uint32 capacity = 4;
+}
+
+message GetItemInfoRequest {
+    uint32 item_id = 1;
+}
+
+message GetItemInfoResponse {
+    int32 error_code = 1;
+    uint32 item_id = 2;
+    string name = 3;
+    uint32 rarity = 4;
+    uint32 item_type = 5;
+    uint32 max_stack = 6;
+}
+
+message AddItemRequest {
+    uint64 steam_id = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+    // 来源标识，用于审计与反作弊（如 tower_floor、trade、mail）
+    string source = 4;
+}
+
+message AddItemResponse {
+    int32 error_code = 1;
+    uint32 new_count = 2;
+}
+
+message RemoveItemRequest {
+    uint64 steam_id = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+    string reason = 4;
+}
+
+message RemoveItemResponse {
+    int32 error_code = 1;
+    uint32 remaining_count = 2;
+}
+
+message UseItemRequest {
+    uint64 steam_id = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+}
+
+message UseItemResponse {
+    int32 error_code = 1;
+}

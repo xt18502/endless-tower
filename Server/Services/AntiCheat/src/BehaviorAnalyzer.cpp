@@ -1,5 +1,6 @@
 #include "BehaviorAnalyzer.h"
 #include "../../../Common/include/Logger.h"
+#include "../../../Common/include/CommonDef.h"
 
 BehaviorAnalyzer& BehaviorAnalyzer::Instance()
 {
