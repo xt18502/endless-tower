@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.7 |
+| 文档版本 | v1.8 |
 | 日期 | 2026-12-21 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
@@ -51,6 +51,7 @@
 | A-08 | 归一化的影响范围 | **只影响排序与展示**；`floor_reached`、结算档位、掉落、成就全部按原始值 | **已确认（D-16）**：`effective_floor` 不得用于结算档位判定 |
 | A-09 | 8006 的身份 | **`CosmeticService`：Steam 外观库存与市场；不做玩家间交易** | **已确认（D-V2-8006，2026-12-21）**：端口 8006 不变；`trading.proto` 退役，新增 `cosmetic.proto`；外观归 Steam Inventory，游戏内道具归 8004 |
 | A-10 | 道具绑定口径 | 塔之石、塔之石碎片、消耗品、塔门碎片**全部绑定**；外观可交易性由 Steam itemdef 决定 | 已定（§3.8.2）；绑定由 8004 入库事务写入，无解绑接口 |
+| A-11 | 塔之石掉率与保底口径 | **P-14（道具与经济 14 项已定）**：蓝整石 3%、紫 1.2%；**金/红只出碎片、无整石掉落路径**；整石保底只作用于蓝/紫，金/红走碎片保底 | 已定（§3.8.3）；数值随掉落快照冻结，8004 不写死概率 |
 
 > **已确认**：A-02/A-03 由 D-V2-8004 关闭，详见《V2 服务边界文档》§2/§5。8004 改名不改端口；共鸣并入 8002；迁移按 M-V2-01–M-V2-05 执行。
 >
@@ -510,12 +511,12 @@ sequenceDiagram
 | L-1 | `drop_uid = H(run_seed, floor_index, source_uid, roll_index, loot_scope)`；个人掉落再并入 `steam_id`，同一 Run 内唯一 | 可复算、可幂等、防重复 |
 | L-2 | 只有 `PickupEvent` 中的掉落才入库；未拾取不掉落 | 符合 ARPG 习惯，减少无效数据 |
 | L-3 | 失败/中止时，已拾取掉落仍入库（8004 校验后） | 避免玩家“白打”；不可被利用刷取，因为掉落由 DS 事件与快照约束 |
-| L-4 | 8004 校验 `drop_uid` 派生正确、`item_id` 属于该来源掉落组的可能集合、数量/稀有度不超上限 | 防 DS 被攻破或 bug 导致超发；不要求 8004 校验完整概率序列 |
+| L-4 | 8004 校验 `drop_uid` 派生正确、`item_id` 属于该来源掉落组的可能集合、数量/稀有度不超上限；**并校验 P-14 档位约束：金/红档位出现 `TOWER_STONE` 一律拒绝** | 防 DS 被攻破或 bug 导致超发；不要求 8004 校验完整概率序列，但必须拦截非法整石路径 |
 | L-5 | `(run_id, drop_uid)` 唯一键 + 幂等响应 | 重复结算不重复发 |
 | L-6 | 掉落表快照按 `content_version` 不可变；热修需新版本号 | 保证校验一致 |
-| L-7 | 保底/计数器按 Run 作用域，不读客户端存档 | 防读档刷保底 |
+| L-7 | 保底/计数器按 Run 作用域，不读客户端存档；**整石保底与碎片保底分池** | 防读档刷保底；防跨池串保底 |
 | L-8 | **联机个人掉落按玩家独立快照**：`loot_scope = PERSONAL` 时，`GetLootSnapshot` 返回“该玩家视角”的掉落组与保底状态，`drop_uid` 含 `steam_id`；`loot_scope = TEAM` 仅用于全队共享奖励（如开门道具、结算宝箱） | 同队不会互相抢掉落；每人掉落可独立复算 |
-| L-9 | 个人快照的保底计数按 `(run_id, steam_id)` 独立推进，不共享 | 避免 4 人队互相“垫保底” |
+| L-9 | 个人快照的保底计数按 `(run_id, steam_id, pity_pool)` 独立推进，不共享 | 避免 4 人队互相“垫保底”；整石池与碎片池互不影响 |
 | L-10 | `CommitRunDrops` 的 `pickup_events[]` 必须带 `owner_steam_id`，且与 `drop_uid` 内的 `steam_id` 一致 | 防把他人掉落记到自己账上 |
 
 ### 3.5 结算顺序
@@ -734,7 +735,7 @@ hit_roll    = deterministic_roll(cast_seed, target_uid, effect_index)
 | --- | --- | --- | --- |
 | **MP-10 战斗权威门禁** | DS 单测 + 集成测试 + CI | 近战只由 DS 碰撞/i-frame 判定；远程/技能只由 DS 数值判定；客户端无结果写入入口；回退 ≤200ms；i-frame 不用客户端时间 | 是 |
 | **MP-11 技能/组合技结算门禁** | DS + 8002 集成 + 回放测试 | 2s 窗口；按确认人数降级；<2 人取消；掉线重算；全队 CD 不重置；8002 配置版本冻结；资源只由 DS 扣 | 是 |
-| **MP-12 道具与经济门禁** | 8004/8006 单测 + 集成 + 影子对比 | 塔之石/碎片/消耗品/塔门碎片全部 `bound=true`；塔门碎片唯一；个人掉落每人独立且 `owner_steam_id` 一致；邮件 30 天过期与领取幂等；8004 不碰外观、8006 不写 `item_instance`；Steam 发放/撤销幂等 | 是 |
+| **MP-12 道具与经济门禁** | 8004/8006 单测 + 集成 + 影子对比 + 掉落表静态校验 | 塔之石/碎片/消耗品/塔门碎片全部 `bound=true`；塔门碎片唯一；个人掉落每人独立且 `owner_steam_id` 一致；邮件 30 天过期与领取幂等；8004 不碰外观、8006 不写 `item_instance`；Steam 发放/撤销幂等；**P-14：蓝整石 300bp、紫 120bp、金/红整石=0 且无 `TOWER_STONE` entry；整石保底只含蓝/紫，金/红只产碎片；金红整石结算请求必须被拒** | 是 |
 
 MP-10/MP-11/MP-12 与 MP-08/MP-09 同层登记；仓库现有门禁清单未定义这些编号时，以本文验收项为准。
 
@@ -758,6 +759,7 @@ MP-10/MP-11/MP-12 与 MP-08/MP-09 同层登记；仓库现有门禁清单未定�
 - 有数值或进度意义的物品一律走 8004（MySQL 权威）；纯表现外观一律走 8006（Steam Inventory 权威）。**同一物品不得同时由 8004 与 8006 发放**。
 - 8004 不调用 Steam Inventory；8006 不写 `item_instance`。跨域只能由 8003 编排（如“外观掉落”由 DS 判定后交 8006，“外观补偿”需要游戏内道具时由 8004 发邮件）。
 - 外观不进入战力、掉落权重与榜单计算；8005 不读外观表。
+- **塔之石的随机来源仅限蓝/紫档位（P-14：3.0% / 1.2%）**；金/红档位只出塔之石碎片，不存在整石掉落路径；固定奖励整石走 `TEAM` 固定奖励或邮件，不占掉落表。
 
 #### 3.8.2 绑定与唯一性约束
 
@@ -779,10 +781,28 @@ MP-10/MP-11/MP-12 与 MP-08/MP-09 同层登记；仓库现有门禁清单未定�
 | 掉落范围 | 联机默认 `loot_scope = PERSONAL`：同层同怪每个玩家**各自独立 roll**，互不可见、互不抢夺 |
 | 快照 | `GetLootSnapshot` 支持 `(run_id, steam_id)` 视角：返回该玩家的掉落组、权重与保底状态；快照内容仍按 `content_version` 不可变 |
 | 派生 | `drop_uid = H(run_seed, floor_index, source_uid, roll_index, "PERSONAL", steam_id)`；`TEAM` 范围不含 `steam_id` |
-| 保底 | 个人保底按 `(run_id, steam_id)` 独立推进，4 人队不共享计数 |
+| 保底 | **分池保底**：整石保底只作用于可掉整石的档位（蓝/紫），金/红只走碎片保底；计数按 `(run_id, steam_id, pity_pool)` 独立推进，4 人队不共享 |
 | 共享奖励 | 全队宝箱、开门道具等用 `loot_scope = TEAM`，全队一份；归属由 DS 按规则分配并写入 `owner_steam_id` |
 | 拾取 | `PickupEvent.owner_steam_id` 必须与 `drop_uid` 内的 `steam_id` 一致；不一致返回 `DROP_NOT_ELIGIBLE` |
 | 掉线 | 掉线玩家的个人掉落保留至 Run 结束；宽限期内重连可拾取；Run 结束仍未拾取则不入库（与 L-2 一致） |
+
+**P-14 档位与保底口径（道具与经济 14 项数值定稿）**：
+
+| 档位 | 整石掉率 | 可掉整石 | 保底池 | 保底产物 |
+| --- | --- | --- | --- | --- |
+| 蓝 | **3.0%（300bp）** | 是 | `WHOLE_STONE_PITY` | 塔之石 |
+| 紫 | **1.2%（120bp）** | 是 | `WHOLE_STONE_PITY` | 塔之石 |
+| 金 | **0（禁止）** | **否** | `SHARD_PITY` | 塔之石碎片 |
+| 红 | **0（禁止）** | **否** | `SHARD_PITY` | 塔之石碎片 |
+
+规则：
+
+- **金/红不存在整石掉落路径**：掉落快照中金/红档位的任何 entry 都不得引用 `TOWER_STONE`；发布期校验（内容门禁）与结算期校验（8004）双向拦截，见 MP-12。
+- 整石保底只对蓝/紫生效；金/红只能通过碎片保底获得 `TOWER_STONE_SHARD`。**不得**用“金红累计整石保底”这类跨池计数。
+- 蓝/紫未出整石时，是否同步累计碎片保底由掉落表配置（`pity_pool` 显式声明），不默认开启。
+- 保底阈值 `pity_threshold` 与掉率一样属于掉落表配置，随 `content_version` 冻结；本文只锁定“金红整石=0、蓝 300bp、紫 120bp”与分池原则，不写死阈值数值。
+- 保底计数在 Run 结束时清零，不跨 Run 继承；掉线不清零，重连继续。
+- **非随机固定奖励**（赛季首通、排名奖励、运营补发）可以发整石，但不属于掉落表，必须走 `TEAM` 固定奖励或 8004 邮件，且不参与 P-14 概率与保底。
 
 #### 3.8.4 邮件与过期
 
@@ -1360,6 +1380,7 @@ sequenceDiagram
 | `season.proto` | 扩展 `LeaderboardEntry` | `party_size`、`difficulty_tier`、`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`layout_difficulty_index`、`roster`、`run_id`、`ranked_week`、`content_version` | 加法；不含 `run_seed`/`ranked_seed`，种子只存服务端/审计 |
 | `item.proto`（新增） | 新 service `ItemService`（游戏内道具，不含外观） | `GetInventory`、`GetItemInstance`、`GetLoadout`、`EquipItem`、`UnequipItem`、`UseItem`、`GetTowerGateStatus`、`UnlockTowerGate`、`GetLootSnapshot`、`CommitRunDrops`、`RollbackRunDrops`、`GetMailbox`、`ClaimMail`、`GrantByMail`、`RevokeMail`、`GetItemLedger` | 全新；8004 已确认改名 ItemService（D-V2-8004），端口不变 |
 | `item.proto` | 掉落快照/结算改个人口径 | `LootSnapshotRequest` 加 `run_id`/`steam_id`/`loot_scope`；`PickupEvent` 加 `owner_steam_id`；`ItemStack` 加 `bound`/`loot_scope`/`gate_id` | 加法；`loot_scope=TEAM` 兼容旧全队口径 |
+| `item.proto` | **P-14 档位规则** | `LootEntry` 加 `tier`（BLUE/PURPLE/GOLD/RED）、`whole_stone_rate_bp`（300/120/0/0）、`whole_stone_allowed`、`pity_pool`、`pity_threshold`；`LootSnapshotResponse` 加 `tier_rules[]`；`CommitDropsResponse` 加 `rejection_reasons[].rule=WHOLE_STONE_FORBIDDEN` | 加法；金/红 `whole_stone_allowed=false` 为硬约束 |
 | `item.proto` | 邮件与塔门碎片 | `Mail`/`MailAttachment`（`expire_at` 30 天）、`TowerGateShard`（唯一 `steam_id+tower_id+gate_id`）、`UnlockTowerGate` | 加法 |
 | `cosmetic.proto`（新增，替代 `trading.proto`） | 新 service `CosmeticService` | `GetCosmeticCatalog`、`GetCosmeticInventory`、`GrantCosmetic`、`RevokeCosmetic`、`SyncInventory`、`ReconcileMarket`、`ApplyRefund` | 全新；8006 由 Trading 改为外观库存与市场（D-V2-8006），端口不变 |
 | `trading.proto` | 退役 | 不再提供挂单/成交/玩家交易 RPC | 冻结新增调用方；一个赛季兼容窗口后归档 |
@@ -1456,7 +1477,8 @@ service CosmeticService {
 | `season_ranked_weekly_record` | `(season_id, ranked_week, mode, party_size, tier, owner_key)` | `best_floor`、`best_effective_floor`、`best_elapsed_ms`、`best_normalized_elapsed_ms`、`best_run_id`、`best_run_seed`、`ranked_seed`、`layout_difficulty_index`、`roster_json`、`achieved_at`、`eligibility` | 8005 | 每周巅峰榜最佳 |
 | `season_leaderboard_archive` | `(season_id, mode, party_size, tier, rank)` | `owner_key`、`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`run_id`、`run_seed`、`layout_difficulty_index`、`roster_json` | 8005 | 赛季主榜归档 |
 | `season_ranked_weekly_archive` | `(season_id, ranked_week, mode, party_size, tier, rank)` | `owner_key`、`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`run_id`、`run_seed`、`ranked_seed`、`layout_difficulty_index`、`roster_json` | 8005 | 周榜归档 |
-| `item_drop_snapshot` | `(version, season_id, tower_id, loot_scope)` | `sha256`、`payload_json`、`created_at` | 8004 | 不可变掉落表快照；`PERSONAL` 快照含每人掉落组 |
+| `item_drop_snapshot` | `(version, season_id, tower_id, loot_scope)` | `sha256`、`payload_json`、`tier_rule_version`、`created_at` | 8004 | 不可变掉落表快照；`PERSONAL` 快照含每人掉落组与分池保底状态 |
+| `loot_tier_rule` | `(snapshot_version, tier)` | `whole_stone_rate_bp`（蓝 300/紫 120/金 0/红 0）、`whole_stone_allowed`、`pity_pool`、`pity_threshold`、`shard_item_id` | 8004 | P-14 档位规则；金/红 `whole_stone_allowed=0` 为发布硬校验 |
 | `item_instance` | `instance_id` | `steam_id`、`item_id`、`item_type`、`bound`、`source`、`run_id`、`drop_uid`、`owner_steam_id`、`gate_id`、`state`、`created_at` | 8004 | 道具实例；唯一 `(run_id, drop_uid)`；塔门碎片唯一 `(steam_id, tower_id, gate_id)` |
 | `item_ledger` | `id` | `steam_id`、`instance_id`、`item_id`、`change_type`（含 `MAIL_EXPIRED`/`GATE_SHARD_CONVERTED`）、`delta`、`ref`、`created_at` | 8004 | 道具流水；只追加 |
 | `item_mail` | `mail_id` | `steam_id`、`title_key`、`body_key`、`source`、`state`、`created_at`、`expire_at`、`claimed_at`、`operator_id` | 8004 | 邮件主体；附件 30 天过期 |
@@ -1574,7 +1596,7 @@ CREATE TABLE item_instance (
 | M8 | 主榜归一化 + 组队榜（2/3/4 人 × 3 档）+ Steam 单人榜同步 | M7 | MP-09 通过；`effective_floor` 排序正确；原始层数/结算不受归一化影响；Steam 同步幂等 | 停同步/回滚榜单版本 |
 | M9 | 每周 ranked seed 轮换：种子发布、RunConfig 注入、周榜写入、周一冻结与归档自动化 | M8 | 周内同图；`layout_digest` 匹配 golden；旧周只读；新周空榜 | 停周榜，保留主榜 |
 | M10 | 归档与收尾：旧 `leaderboard` key 只读、旧进度表只读、赛季/周榜归档 | M9 | 归档完整；旧接口仍可读；监控无异常 | 保留双写一赛季 |
-| M11 | 8004 道具域扩展：塔之石/碎片/消耗品/塔门碎片/邮件/流水 + 个人掉落快照；新增 `item_mail`/`mail_attachment`/`tower_gate_unlock`；绑定与唯一约束上线；先 shadow 校验个人掉落 | M6；8004 契约冻结 | 个人掉落每人独立、互不可见；塔门碎片唯一约束生效；邮件 30 天过期与领取幂等；绑定不可被客户端改写 | 关邮件/塔门碎片入口，回全队掉落口径 |
+| M11 | 8004 道具域扩展：塔之石/碎片/消耗品/塔门碎片/邮件/流水 + 个人掉落快照；新增 `item_mail`/`mail_attachment`/`tower_gate_unlock`；绑定与唯一约束上线；先 shadow 校验个人掉落 | M6；8004 契约冻结 | 个人掉落每人独立、互不可见；塔门碎片唯一约束生效；邮件 30 天过期与领取幂等；绑定不可被客户端改写；**P-14 档位规则校验通过（金红无整石、两池保底隔离）** | 关邮件/塔门碎片入口，回全队掉落口径 |
 | M12 | 8006 改为 CosmeticService：新增 `cosmetic.proto` + Steam Inventory 沙箱联调；`trading.proto` 冻结；外观掉落走 DS→8003→8006；市场/退款对账上线 | M11；D-V2-8006 | 外观发放幂等；Steam Inventory 与本地镜像一致率 100%；退款撤销可追溯；无玩家交易入口 | 停外观掉落与对账，回滚 8006 旧镜像；已发放外观保留 |
 
 **顺序理由**：
@@ -1686,6 +1708,7 @@ CREATE TABLE item_instance (
 | R-26 | 邮件 30 天过期引发玩家争议，或背包满导致领取部分成功 | 中 | 中 | 过期前 3 天提醒；过期写 `MAIL_EXPIRED` 审计；领取全有或全无；正文保留 7 天只读；见 §3.8.4 |
 | R-27 | Steam Inventory 回调丢失/重复，本地镜像与 Steam 不一致，或 itemdef 可交易配置误配 | 中 | 高 | 发放/撤销幂等键 + outbox；定时对账并告警；以 Steam 为准；itemdef 配置走发布评审，禁止运行期修改可交易性；见 §3.8.5 |
 | R-28 | 退款撤销与市场成交无逐笔事件，导致客服无法解释外观归属 | 中 | 中 | `ApplyRefund` 幂等置 `REVOKED`；`market_reconciliation` 记录窗口差异；对外口径以 Steam 记录为准；不对已装备外观做游戏内回收；见 §3.8.5 |
+| R-29 | 掉落表配置错误或热更导致金/红出现整石，或整石保底与碎片保底串池，破坏 P-14 经济口径 | 中 | 高 | 快照发布期静态校验（金红 `whole_stone_allowed=0`、无 `TOWER_STONE` entry）+ 8004 结算期拒绝；两池独立计数；`tier_rule_version` 随快照冻结；MP-12 阻断；见 §3.8.3 |
 
 ### 8.2 待拍板
 
@@ -1736,6 +1759,7 @@ CREATE TABLE item_instance (
 | V-21 | 绑定与塔门碎片 | 塔之石/碎片/消耗品/塔门碎片入库即 `bound=true`，无解绑与交易入口；同一玩家同一塔门重复获得按配置折算并写流水；跨塔使用返回 `GATE_SHARD_MISMATCH` |
 | V-22 | 邮件 | 附件 `expire_at` 为创建后 30 天；过期未领取返回/记录 `MAIL_EXPIRED` 且不入库；`ClaimMail` 重复 10 次不重复发放；背包满返回 `INVENTORY_FULL` 且邮件保持未领取 |
 | V-23 | 8006 外观与市场 | 8004 与 8006 不互写物品；外观发放/撤销幂等且与 Steam Inventory 对账一致率 100%；市场只对账不撮合；退款后状态置 `REVOKED` 且不影响战力/榜单；无玩家交易入口 |
+| V-24 | P-14 掉落与保底 | 蓝整石掉率 300bp、紫 120bp；金/红快照中不存在 `TOWER_STONE` entry，伪造金红整石结算被拒并记录 `WHOLE_STONE_FORBIDDEN`；整石保底只在蓝/紫池触发，金/红只出碎片；两池计数互不影响且 Run 结束清零 |
 
 ---
 
@@ -1799,3 +1823,4 @@ lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:4:{N|H|NM}
 | v1.5 | 2026-12-21 | **已确认 D-15/D-16**：每塔每周 1 个 `ranked_seed`，公示种子公式但不公示布局惩罚权重；归一化只影响排序/展示，结算档位按原始层数；确认 8005 周榜轮换、排名、结算与归档口径。不改 proto/schema | 架构 |
 | v1.6 | 2026-12-21 | 补战斗权威与联机同步：混合判定（近战实时碰撞 + i-frame、远程/技能命中闪避数值）、DS 战斗状态与组合技 2s 窗口/降级/掉线/全队 CD、近战 200ms 延迟补偿与确定性 RNG/回放校验、8002 职责扩展与 proto 方案（只提方案）。新增 §3.7、MP-10/MP-11、R-19–R-23、V-15–V-19，同步 §6.2/§6.3。不改 proto/schema | 架构 |
 | v1.7 | 2026-12-21 | **已确认 D-V2-8006**：8006 改为 CosmeticService（Steam 外观库存与市场），不做玩家交易；新增 §3.8 道具与经济结构（六类物品归属、全绑定、塔门碎片唯一、联机个人掉落快照、邮件 30 天、Steam Inventory/Market/退款边界）、§5.7；更新 §3.4/§5.2/§5.3/§5.6/§6.2/§6.3/§6.4/§6.5/§6.6、MP-12、R-24–R-28、V-20–V-23。只提方案，不改 proto/schema | 架构 |
+| v1.8 | 2026-12-21 | 对齐 **P-14**（道具与经济 14 项定稿）：蓝整石 300bp、紫 120bp，金/红整石=0 且无整石掉落路径；个人保底改为**分池**（整石保底仅蓝/紫，金/红只走碎片保底）；更新 §3.4 L-4/L-7/L-9、§3.8.3、MP-12、§6.2/§6.3（`loot_tier_rule`）、M11、R-29、V-24、A-11。只提方案，不改 proto/schema | 架构 |

@@ -2,10 +2,10 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.1 |
+| 文档版本 | v1.2 |
 | 日期 | 2026-12-21 |
 | 状态 | 核对清单（不改代码） |
-| 基线 | 《V2 服务边界文档》v1.2（D-V2-8004 / D-V2-8006）、联机增补 v1.7 §3.8/§5.2/§6.2、`DataLayer/MySQL/schema.sql` |
+| 基线 | 《V2 服务边界文档》v1.3（D-V2-8004 / D-V2-8006）、联机增补 v1.8 §3.8/§5.2/§6.2、`DataLayer/MySQL/schema.sql` |
 | 当前骨架 | 8004 `ItemService` 已落地；`item.proto` 仅 5 个 RPC：`GetInventory`、`GetItemInfo`、`AddItem`、`RemoveItem`、`UseItem`；全部返回 `UNIMPLEMENTED` |
 | 覆盖范围 | 塔之石、塔之石碎片、消耗品、塔门碎片、邮件与道具流水；**不含外观**（外观归 8006 `CosmeticService`，见 V2 文档 D-V2-8006） |
 
@@ -80,7 +80,8 @@
 | `PageRequest` | `offset`、`limit`、`cursor` | `limit` 上限建议 100；游标优先 |
 | `EquippedSlot` | `slot`、`instance_id`、`item_id` | `slot` 为枚举；同一实例不能占多个槽 |
 | `Loadout` | `slots[]`、`loadout_version` | 版本号用于乐观锁 |
-| `LootEntry` | `item_id`、`min_count`、`max_count`、`weight`、`rarity`、`bound`、`loot_scope` | 来自不可变快照 |
+| `LootEntry` | `item_id`、`min_count`、`max_count`、`weight`、`rarity`、`tier`、`whole_stone_rate_bp`、`whole_stone_allowed`、`pity_pool`、`bound`、`loot_scope` | 来自不可变快照；**金/红 `whole_stone_allowed=false`，不得引用 `TOWER_STONE`** |
+| `TierRule` | `tier`、`whole_stone_rate_bp`、`whole_stone_allowed`、`pity_pool`、`pity_threshold`、`shard_item_id` | P-14：蓝 300bp、紫 120bp、金/红 0 且禁止整石 |
 | `FloorCheckpoint` | `floor_index`、`cleared_at`、`elapsed_ms`、`digest` | 与 8003 检查点一致 |
 | `PickupEvent` | `drop_uid`、`floor_index`、`source_uid`、`item_id`、`owner_steam_id`、`loot_scope`、`picked_at` | 只接受已拾取事件；`owner_steam_id` 必填且与 `drop_uid` 内 `steam_id` 一致 |
 | `GrantedItem` | `instance_id`、`item_id`、`count`、`drop_uid` | 结算回执 |
@@ -176,6 +177,8 @@
 - [ ] `EquipItem`/`UnequipItem`：槽位枚举、绑定/职业限制、`expected_loadout_version` 乐观锁、幂等键。
 - [ ] `GetLootSnapshot`：按 `snapshot_sha` 或 `(run_id, steam_id)` 查询；校验 sha256；DS 只读；`PERSONAL` 快照只含该玩家掉落组与保底。
 - [ ] 快照不可变：发布后禁止原地修改；变更必须升 `version`/`content_version`。
+- [ ] **P-14 档位规则**：`tier_rules[]` 随快照返回；蓝整石 300bp、紫 120bp、金/红 0；金/红 entry 不得引用 `TOWER_STONE`；发布期静态校验 + 结算期拒绝 `WHOLE_STONE_FORBIDDEN`。
+- [ ] **保底分池**：`WHOLE_STONE_PITY` 只含蓝/紫，`SHARD_PITY` 承接金/红；计数键 `(run_id, steam_id, pity_pool)`；Run 结束清零。
 
 ### P0：绑定、塔门碎片与邮件
 
@@ -232,6 +235,7 @@
 | A-10 | 绑定与塔门碎片 | 塔之石/碎片/消耗品/塔门碎片入库即 `bound=true`；同一玩家同一塔门重复获得按配置折算并写 `GATE_SHARD_CONVERTED`；跨塔使用返回 `GATE_SHARD_MISMATCH` |
 | A-11 | 邮件 | 附件 30 天过期；过期领取返回 `MAIL_EXPIRED` 且不入库；`ClaimMail` 重复 10 次不重复发放；背包满返回 `INVENTORY_FULL` 且邮件保持未领取 |
 | A-12 | 外观边界 | `GetInventory`/`CommitRunDrops` 不出现 `COSMETIC`；8004 无 Steam Inventory 调用；外观发放/撤销只由 8006 完成 |
+| A-13 | P-14 档位与保底 | 蓝整石 300bp、紫 120bp；金/红快照无 `TOWER_STONE` entry；伪造金红整石结算返回 `WHOLE_STONE_FORBIDDEN`；整石保底只在蓝/紫触发，金/红只产碎片；两池计数互不影响 |
 
 ---
 
@@ -246,8 +250,8 @@
 
 ## 8. 参考
 
-- 《V2 服务边界文档》v1.2：D-V2-8004、D-V2-8006、§2、§5。
-- 《概要设计增补：4 人联机爬塔与赛季无限塔层》v1.7：§3.8、§5.2、§5.7、§6.2、§6.3、§6.5 M11/M12。
+- 《V2 服务边界文档》v1.3：D-V2-8004、D-V2-8006、§2、§5。
+- 《概要设计增补：4 人联机爬塔与赛季无限塔层》v1.8：§3.4、§3.8.3、§5.2、§5.7、§6.2、§6.3、§6.5 M11/M12。
 - 《概要设计增补：地图生成模块与工程质量体系接入》v1.6：§1.6、§3.4。
 
 ---
@@ -258,3 +262,4 @@
 | --- | --- | --- | --- |
 | v1.0 | 2026-12-21 | 初稿：V2 权威 RPC 与字段清单、与 5 RPC 骨架的差异、服务端下一步核对项 | 架构 |
 | v1.1 | 2026-12-21 | 道具与经济收口：覆盖塔之石/碎片/消耗品/塔门碎片/邮件/流水；联机个人掉落快照；全绑定与塔门碎片唯一约束；邮件 30 天过期；明确外观归 8006。RPC 增至 16 个 P0；补 D-17–D-21、A-09–A-12。不改代码/proto/schema | 架构 |
+| v1.2 | 2026-12-21 | 对齐 **P-14**：蓝整石 300bp、紫 120bp，金/红整石=0 且无整石掉落路径；`LootEntry`/新增 `TierRule` 字段；`WHOLE_STONE_PITY`/`SHARD_PITY` 分池；补 P0 校验项与 A-13。不改代码/proto/schema | 架构 |
