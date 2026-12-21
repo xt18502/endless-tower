@@ -22,3 +22,7 @@ $RECYCLE.BIN/
 
 # Windows shortcuts
 *.lnk
+
+# CMake build output and runtime logs
+Server/build/
+Server/logs/

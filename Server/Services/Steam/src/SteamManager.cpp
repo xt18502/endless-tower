@@ -1,6 +1,7 @@
 #include "SteamManager.h"
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
+#include <chrono>
 #include <sstream>
 
 SteamManager& SteamManager::Instance()
@@ -149,4 +150,10 @@ bool SteamManager::SyncCloudSave(uint64_t steam_id, const std::string& save_data
     DatabasePool::Instance().ReturnConnection(std::move(db));
 
     return success;
+}
+uint64_t SteamManager::GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
 }

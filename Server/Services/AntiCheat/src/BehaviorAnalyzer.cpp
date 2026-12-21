@@ -1,5 +1,6 @@
 #include "BehaviorAnalyzer.h"
 #include "../../../Common/include/Logger.h"
+#include <chrono>
 
 BehaviorAnalyzer& BehaviorAnalyzer::Instance()
 {
@@ -105,4 +106,10 @@ void BehaviorAnalyzer::RecordPlayerAction(uint64_t steam_id, const std::string& 
     }
 
     it->second.last_action_time = GetCurrentTimestamp();
+}
+uint64_t BehaviorAnalyzer::GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
 }

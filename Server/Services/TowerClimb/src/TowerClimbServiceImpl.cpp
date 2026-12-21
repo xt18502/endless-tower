@@ -3,6 +3,17 @@
 #include "TowerProgressManager.h"
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/ErrorCode.h"
+#include <chrono>
+
+namespace
+{
+uint64_t GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+}
+} // namespace
 
 TowerClimbServiceImpl::TowerClimbServiceImpl()
 {
@@ -14,8 +25,8 @@ TowerClimbServiceImpl::~TowerClimbServiceImpl()
 
 grpc::Status TowerClimbServiceImpl::GetTowerProgress(
     grpc::ServerContext* context,
-    const ::GetTowerProgressRequest* request,
-    ::GetTowerProgressResponse* response)
+    const ::TowerClimbService::GetTowerProgressRequest* request,
+    ::TowerClimbService::GetTowerProgressResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -40,8 +51,8 @@ grpc::Status TowerClimbServiceImpl::GetTowerProgress(
 
 grpc::Status TowerClimbServiceImpl::GenerateFloor(
     grpc::ServerContext* context,
-    const ::GenerateFloorRequest* request,
-    ::GenerateFloorResponse* response)
+    const ::TowerClimbService::GenerateFloorRequest* request,
+    ::TowerClimbService::GenerateFloorResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t floor_number = request->floor_number();
@@ -78,8 +89,8 @@ grpc::Status TowerClimbServiceImpl::GenerateFloor(
 
 grpc::Status TowerClimbServiceImpl::CompleteFloor(
     grpc::ServerContext* context,
-    const ::CompleteFloorRequest* request,
-    ::CompleteFloorResponse* response)
+    const ::TowerClimbService::CompleteFloorRequest* request,
+    ::TowerClimbService::CompleteFloorResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t floor_number = request->floor_number();
@@ -103,8 +114,8 @@ grpc::Status TowerClimbServiceImpl::CompleteFloor(
 
 grpc::Status TowerClimbServiceImpl::SaveProgress(
     grpc::ServerContext* context,
-    const ::SaveProgressRequest* request,
-    ::SaveProgressRequest* response)
+    const ::TowerClimbService::SaveProgressRequest* request,
+    ::TowerClimbService::SaveProgressResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t current_floor = request->current_floor();
@@ -131,8 +142,8 @@ grpc::Status TowerClimbServiceImpl::SaveProgress(
 
 grpc::Status TowerClimbServiceImpl::GetFloorReward(
     grpc::ServerContext* context,
-    const ::GetFloorRewardRequest* request,
-    ::GetFloorRewardResponse* response)
+    const ::TowerClimbService::GetFloorRewardRequest* request,
+    ::TowerClimbService::GetFloorRewardResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t floor_number = request->floor_number();

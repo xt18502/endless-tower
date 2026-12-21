@@ -2,6 +2,7 @@
 
 #include "TowerGenerator.h"
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 
 struct PlayerTowerProgress
@@ -39,6 +40,7 @@ private:
 
     std::shared_ptr<PlayerTowerProgress> LoadFromDatabase(uint64_t steam_id);
     std::shared_ptr<PlayerTowerProgress> LoadFromCache(uint64_t steam_id);
+    uint64_t GetCurrentTimestamp();
 
     std::unordered_map<uint64_t, std::shared_ptr<PlayerTowerProgress>> progress_cache_;
 };

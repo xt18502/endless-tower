@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -64,4 +65,6 @@ private:
     void UpdatePlayerStatus(uint64_t steam_id);
 
     std::unordered_map<uint64_t, std::shared_ptr<PlayerAntiCheatStatus>> player_status_cache_;
+
+    uint64_t GetCurrentTimestamp();
 };

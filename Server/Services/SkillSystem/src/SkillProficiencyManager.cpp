@@ -1,6 +1,7 @@
 #include "SkillProficiencyManager.h"
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
+#include <chrono>
 #include <sstream>
 
 SkillProficiencyManager& SkillProficiencyManager::Instance()
@@ -150,8 +151,7 @@ bool SkillProficiencyManager::UnlockMastery(uint64_t steam_id, uint32_t skill_id
 }
 
 bool SkillProficiencyManager::SaveProficiency(const PlayerProficiency& proficiency)
-{
-    auto db = DatabasePool::Instance().GetConnection();
+{    auto db = DatabasePool::Instance().GetConnection();
     if (!db) return false;
 
     std::ostringstream sql;
@@ -166,4 +166,10 @@ bool SkillProficiencyManager::SaveProficiency(const PlayerProficiency& proficien
     bool success = db->Execute(sql.str());
     DatabasePool::Instance().ReturnConnection(std::move(db));
     return success;
+}
+uint64_t SkillProficiencyManager::GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -54,4 +55,6 @@ private:
     uint32_t min_trade_price_ = 100;
     uint32_t max_trade_price_ = 1000000;
     uint32_t tax_rate_ = 10;
+
+    uint64_t GetCurrentTimestamp();
 };

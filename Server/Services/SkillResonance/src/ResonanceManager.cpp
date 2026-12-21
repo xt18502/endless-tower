@@ -2,6 +2,7 @@
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
 #include <algorithm>
+#include <chrono>
 
 ResonanceManager& ResonanceManager::Instance()
 {
@@ -161,4 +162,10 @@ bool ResonanceManager::UnlockResonance(uint64_t steam_id, uint32_t resonance_id)
     bool success = db->Execute(sql.str());
     DatabasePool::Instance().ReturnConnection(std::move(db));
     return success;
+}
+uint64_t ResonanceManager::GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
 }

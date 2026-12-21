@@ -2,6 +2,7 @@
 #include "BehaviorAnalyzer.h"
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
+#include <chrono>
 #include <sstream>
 
 AntiCheatManager& AntiCheatManager::Instance()
@@ -230,4 +231,10 @@ void AntiCheatManager::UpdatePlayerStatus(uint64_t steam_id)
 
     db->Execute(sql.str());
     DatabasePool::Instance().ReturnConnection(std::move(db));
+}
+uint64_t AntiCheatManager::GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
 }

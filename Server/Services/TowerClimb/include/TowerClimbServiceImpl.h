@@ -1,10 +1,11 @@
 #pragma once
 
 #include <grpc++/grpc++.h>
+#include "tower_climb.grpc.pb.h"
 #include <memory>
 #include <string>
 
-class TowerClimbServiceImpl final : public ::TowerClimbService::Service
+class TowerClimbServiceImpl final : public ::TowerClimbService::TowerClimbService::Service
 {
 public:
     TowerClimbServiceImpl();
@@ -12,26 +13,26 @@ public:
 
     grpc::Status GetTowerProgress(
         grpc::ServerContext* context,
-        const ::GetTowerProgressRequest* request,
-        ::GetTowerProgressResponse* response) override;
+        const ::TowerClimbService::GetTowerProgressRequest* request,
+        ::TowerClimbService::GetTowerProgressResponse* response) override;
 
     grpc::Status GenerateFloor(
         grpc::ServerContext* context,
-        const ::GenerateFloorRequest* request,
-        ::GenerateFloorResponse* response) override;
+        const ::TowerClimbService::GenerateFloorRequest* request,
+        ::TowerClimbService::GenerateFloorResponse* response) override;
 
     grpc::Status CompleteFloor(
         grpc::ServerContext* context,
-        const ::CompleteFloorRequest* request,
-        ::CompleteFloorResponse* response) override;
+        const ::TowerClimbService::CompleteFloorRequest* request,
+        ::TowerClimbService::CompleteFloorResponse* response) override;
 
     grpc::Status SaveProgress(
         grpc::ServerContext* context,
-        const ::SaveProgressRequest* request,
-        ::SaveProgressResponse* response) override;
+        const ::TowerClimbService::SaveProgressRequest* request,
+        ::TowerClimbService::SaveProgressResponse* response) override;
 
     grpc::Status GetFloorReward(
         grpc::ServerContext* context,
-        const ::GetFloorRewardRequest* request,
-        ::GetFloorRewardResponse* response) override;
+        const ::TowerClimbService::GetFloorRewardRequest* request,
+        ::TowerClimbService::GetFloorRewardResponse* response) override;
 };

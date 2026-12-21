@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,8 @@ private:
     SkillProficiencyManager& operator=(const SkillProficiencyManager&) = delete;
 
     bool SaveProficiency(const PlayerProficiency& proficiency);
+    void BuildProficiencyTable();
+    uint64_t GetCurrentTimestamp();
 
     std::vector<ProficiencyData> proficiency_table_;
     uint32_t max_proficiency_level_ = 10;

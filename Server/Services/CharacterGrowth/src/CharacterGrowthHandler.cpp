@@ -4,6 +4,7 @@
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
 #include "../../../Common/include/RedisPool.h"
+#include <chrono>
 #include <sstream>
 
 CharacterGrowthHandler& CharacterGrowthHandler::Instance()
@@ -186,4 +187,11 @@ std::shared_ptr<PlayerCharacterData> CharacterGrowthHandler::LoadFromCache(uint6
 std::string CharacterGrowthHandler::GetCacheKey(uint64_t steam_id)
 {
     return "cache:player_character:" + std::to_string(steam_id);
+}
+
+uint64_t CharacterGrowthHandler::GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
 }

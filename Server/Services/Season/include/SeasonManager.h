@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -49,4 +50,5 @@ private:
     SeasonManager& operator=(const SeasonManager&) = delete;
 
     std::shared_ptr<SeasonInfo> current_season_;
+    uint64_t GetCurrentTimestamp();
 };

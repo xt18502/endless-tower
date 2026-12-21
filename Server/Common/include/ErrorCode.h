@@ -1,9 +1,11 @@
 #pragma once
 
+#include <grpcpp/grpcpp.h>
+#include "CommonDef.h"
 #include <string>
 #include <map>
 
-class ErrorCode
+class ErrorCodeHelper
 {
 public:
     static std::string GetErrorMessage(int32_t error_code);

@@ -37,4 +37,6 @@ private:
     BehaviorAnalyzer& operator=(const BehaviorAnalyzer&) = delete;
 
     std::unordered_map<uint64_t, PlayerBehaviorData> player_behavior_data_;
+
+    uint64_t GetCurrentTimestamp();
 };

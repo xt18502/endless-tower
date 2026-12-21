@@ -1,11 +1,12 @@
 #pragma once
 
 #include <grpc++/grpc++.h>
+#include "skill_resonance.grpc.pb.h"
 #include <memory>
 #include <string>
 #include <vector>
 
-class SkillResonanceServiceImpl final : public ::SkillResonanceService::Service
+class SkillResonanceServiceImpl final : public ::SkillResonanceService::SkillResonanceService::Service
 {
 public:
     SkillResonanceServiceImpl();
@@ -13,16 +14,16 @@ public:
 
     grpc::Status CheckResonance(
         grpc::ServerContext* context,
-        const ::CheckResonanceRequest* request,
-        ::CheckResonanceResponse* response) override;
+        const ::SkillResonanceService::CheckResonanceRequest* request,
+        ::SkillResonanceService::CheckResonanceResponse* response) override;
 
     grpc::Status GetResonanceList(
         grpc::ServerContext* context,
-        const ::GetResonanceListRequest* request,
-        ::GetResonanceListResponse* response) override;
+        const ::SkillResonanceService::GetResonanceListRequest* request,
+        ::SkillResonanceService::GetResonanceListResponse* response) override;
 
     grpc::Status GetResonanceBonus(
         grpc::ServerContext* context,
-        const ::GetResonanceBonusRequest* request,
-        ::GetResonanceBonusResponse* response) override;
+        const ::SkillResonanceService::GetResonanceBonusRequest* request,
+        ::SkillResonanceService::GetResonanceBonusResponse* response) override;
 };

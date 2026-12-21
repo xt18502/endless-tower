@@ -1,6 +1,7 @@
 #include "SeasonManager.h"
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
+#include <chrono>
 #include <sstream>
 
 SeasonManager& SeasonManager::Instance()
@@ -115,4 +116,10 @@ bool SeasonManager::ResetSeasonData(uint32_t season_id)
     bool success = db->Execute(sql.str());
     DatabasePool::Instance().ReturnConnection(std::move(db));
     return success;
+}
+uint64_t SeasonManager::GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
 }

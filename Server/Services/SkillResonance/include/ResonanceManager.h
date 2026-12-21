@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -51,6 +52,7 @@ private:
     ResonanceManager& operator=(const ResonanceManager&) = delete;
 
     void LoadResonanceData();
+    uint64_t GetCurrentTimestamp();
 
     std::unordered_map<uint32_t, std::shared_ptr<ResonanceEntry>> resonance_entries_;
 };

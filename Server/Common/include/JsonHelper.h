@@ -2,6 +2,8 @@
 
 #include "CommonDef.h"
 #include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
 
 using Json = nlohmann::json;
 

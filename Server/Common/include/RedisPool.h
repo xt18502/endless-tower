@@ -1,6 +1,7 @@
 #pragma once
 
 #include <sw/redis++/redis++.h>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,13 +34,17 @@ public:
     long long Incr(const std::string& key);
     long long IncrBy(const std::string& key, long long increment);
 
+    bool ZAdd(const std::string& key, double score, const std::string& member);
+    std::vector<std::string> ZRange(const std::string& key, long long start, long long stop);
+    std::optional<long long> ZRank(const std::string& key, const std::string& member);
+
 private:
     RedisPool() = default;
     ~RedisPool() = default;
     RedisPool(const RedisPool&) = delete;
     RedisPool& operator=(const RedisPool&) = delete;
 
-    sw::redis::RedisPool* pool_;
+    std::shared_ptr<sw::redis::Redis> pool_;
     std::string host_;
     uint16_t port_;
 };

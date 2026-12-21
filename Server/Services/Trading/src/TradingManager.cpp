@@ -1,6 +1,7 @@
 #include "TradingManager.h"
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
+#include <chrono>
 #include <sstream>
 
 TradingManager& TradingManager::Instance()
@@ -157,4 +158,10 @@ bool TradingManager::IsItemTradeable(uint32_t item_id)
 uint32_t TradingManager::CalculateTax(uint32_t price)
 {
     return (price * tax_rate_) / 100;
+}
+uint64_t TradingManager::GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
 }

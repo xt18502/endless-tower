@@ -2,6 +2,7 @@
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
 #include "../../../Common/include/RedisPool.h"
+#include <chrono>
 #include <sstream>
 
 TowerProgressManager& TowerProgressManager::Instance()
@@ -156,4 +157,10 @@ std::shared_ptr<PlayerTowerProgress> TowerProgressManager::LoadFromCache(uint64_
     }
 
     return nullptr;
+}
+uint64_t TowerProgressManager::GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
 }

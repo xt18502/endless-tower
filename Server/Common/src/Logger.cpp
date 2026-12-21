@@ -20,6 +20,7 @@ void Logger::Initialize(const std::string& service_name, const std::string& log_
     logger_ = std::make_shared<spdlog::logger>(service_name, file_sink);
     logger_->set_level(spdlog::level::info);
     logger_->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%t] [%s:%#] %v");
+    logger_->flush_on(spdlog::level::info);
 
     spdlog::register_logger(logger_);
     spdlog::set_default_logger(logger_);
