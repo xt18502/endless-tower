@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.4 |
+| 文档版本 | v1.5 |
 | 日期 | 2026-12-21 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
@@ -10,7 +10,7 @@
 | 关联基线 | 《V2 服务边界文档》v1.1：**D-V2-8004 已确认**（8004 = ItemService，共鸣并入 8002，端口不变；迁移 M-V2-01–M-V2-05） |
 | 权威模型 | **DS 是运行时布局、战斗、掉落的唯一权威；客户端只做输入与表现；Python core 只做离线生产与校验**（v1.1 决策，见 §3） |
 | 无限塔生成 | **普通模式 per-run 种子链（含 `run_id`），同队一致；每周 ranked 模式全服同周同图（`ranked_seed`）；DS 从预烘焙模块库拼装；无限塔不按层预烘焙；固定塔仍全量预烘焙**（v1.3 决策，见 §4.2） |
-| 排名口径 | **赛季主榜（归一化有效层数，不按种子分组）+ 每周 ranked 巅峰榜；`run_seed`/`ranked_seed` 不进入分榜键**（v1.3 决策，见 §4.6） |
+| 排名口径 | **赛季主榜（归一化有效层数，不按种子分组）+ 每周 ranked 巅峰榜；`run_seed`/`ranked_seed` 不进入分榜键**（v1.3 决策；D-15/D-16 已确认，见 §4.6） |
 | 上游需求 | 32 座固定层数塔（主线 6/8/10/12 层）；DLC 增加塔与层数；赛季新增塔/支线；每赛季开放无限塔层并按难度与到达层数排名；支持单人及最多 4 人联机爬塔 |
 | 关联增补 | `origin/doc/mapgen-integration` 分支的《概要设计增补：地图生成模块与工程质量体系接入》（下称“地图生成增补”；已按本决策同步修订为 v1.3，本地 `main` 尚未合入） |
 | 约束 | 本增补**只提方案**：不修改 `Server/Common/proto/*.proto`、不修改 `DataLayer/MySQL/schema.sql`、不改既有 Doc 正文、不改客户端 `TargetPlatforms` |
@@ -47,8 +47,12 @@
 | A-04 | 平台 | 客户端 **Win64**；DS 首期 **Win64** | 与 `.uproject` 的 `TargetPlatforms: Windows` 和 Build.cs 的 Win64 Steam SDK 硬编码一致；Linux/SteamOS 不在本里程碑承诺 |
 | A-05 | 接入层 | 业务进程之外可以有 Gateway/BFF | 客户端不应长期直连 8001–8008；网关是否单列由既有网关任务决定，**不计入 8 个业务进程**，也不属于本次 Party/Session 决策 |
 | A-06 | 数据层 | MySQL 8.0 + Redis 6.0 为强依赖；TcaplusDB 为可选 | TcaplusDB 客户端当前缺失，V2.1 的遥测/审计先落 MySQL/Redis，接口保留异步落 Tcaplus 的扩展点 |
+| A-07 | 周榜 ranked seed 数量与公示 | **每座赛季无限塔每周 1 个 `ranked_seed`**；对外公示种子公式、周标识与版本输入，**不公示布局惩罚权重** | **已确认（D-15）**：全服同周同图；布局惩罚权重仅在服务端/内容侧配置 |
+| A-08 | 归一化的影响范围 | **只影响排序与展示**；`floor_reached`、结算档位、掉落、成就全部按原始值 | **已确认（D-16）**：`effective_floor` 不得用于结算档位判定 |
 
 > **已确认**：A-02/A-03 由 D-V2-8004 关闭，详见《V2 服务边界文档》§2/§5。8004 改名不改端口；共鸣并入 8002；迁移按 M-V2-01–M-V2-05 执行。
+>
+> **已确认（D-15/D-16）**：每座赛季无限塔每周只发布 1 个 `ranked_seed`，公示种子公式与周标识，不公示布局惩罚权重；归一化只影响排序与展示，结算档位按原始层数。8005 的周榜轮换与结算口径以 §4.6/§4.7 为准。
 
 ### 0.4 术语
 
@@ -688,10 +692,10 @@ Reward    = 1 + 0.15 × (n - 1)     # 4 人 = 1.45×
 - 单层最短通关时间用于反作弊下限（例如 `max(20s, 8s + 1.5s × floor)`），低于下限的结果进入 8008 隔离；
 - 难度表必须有 `difficulty_table_version`，写入 `tower_run` 与榜单记录，热修不追溯旧 Run。
 
-**布局难度指数 `layout_difficulty_index`（内容侧 D 方案）**：
+**布局难度指数 `layout_difficulty_index`（内容侧 D 方案，D-16 已确认）**：
 
 - 输入三项，均由 DS 在层生成后从布局事实中提取并签名上报：`affix_count`（环境/机制词缀数）、`layout_penalty`（布局惩罚，按路径长度/回头路/无效房间占比归一化到 0–1）、`elite_ratio`（精英数量 / 同层基准精英数；无精英层取 1.0）。
-- 默认权重（内容侧标定，写入 `difficulty_normalization_table_version`）：
+- 默认权重（内容侧标定，写入 `difficulty_normalization_table_version`；**仅服务端/内容侧可见**）：
 
 ```
 delta = 0.04 × affix_count + 0.06 × layout_penalty + 0.05 × (elite_ratio - 1)
@@ -699,8 +703,9 @@ delta = clamp(delta, -0.10, +0.10)          # 钳制 ±10%
 layout_difficulty_index = 1 + delta          # 范围 0.90–1.10
 ```
 
+- **对外公示口径（D-15 配套）**：公示 `layout_difficulty_index = 1 + clamp(词缀项 + 布局惩罚项 + 精英项, -10%, +10%)` 的存在、三项输入语义与 ±10% 上限；**不公示 `layout_penalty` 的具体权重**，也不公示内部权重表。
 - Run 级指数取“到达最高层及之前各层”的加权均值；`tower_run` 存 Run 级值，`run_floor_checkpoint` 存逐层值。
-- **只用于主榜归一化与展示**：8005 计算 `effective_floor = floor_reached × (1 + delta)`，`normalized_elapsed_ms = elapsed_ms / (1 + delta)`；实际 `floor_reached`、结算档位、掉落与成就判定**全部使用原始值**，不受指数影响。
+- **D-16：只用于主榜归一化与展示**：8005 计算 `effective_floor = floor_reached × (1 + delta)`，`normalized_elapsed_ms = elapsed_ms / (1 + delta)`；实际 `floor_reached`、**结算档位（按原始层数）**、掉落与成就判定**全部使用原始值**，不受指数影响。
 - 8005 必须按 `difficulty_normalization_table_version` 重算并校验 DS 上报值；客户端不得计算或上报。
 - 指数不足以修正极端布局差异时，由 8008 标记异常并人工复核，不允许 8005 私自扩大钳制范围。
 
@@ -755,7 +760,8 @@ normalized_elapsed = elapsed_ms / (1 + delta)
 ```
 
 - `layout_difficulty_index = 1 + delta`，范围 0.90–1.10；由 DS 上报，8005 按 `difficulty_normalization_table_version` 重算校验。
-- `effective_floor` 只用于排序与展示；`floor_reached`、结算档位、掉落、成就全部使用原始值。
+- **D-16 已确认**：`effective_floor` 只用于主榜/周榜排序与展示；`floor_reached`、**结算档位（按原始层数）**、掉落、成就全部使用原始值。
+- **D-15 已确认**：对外公示归一化公式的三项输入与 ±10% 钳制，但**不公示布局惩罚权重**；内部权重只在服务端配置。
 - 展示层同时给出“实际层数 / 有效层数”，避免玩家误解；有效层数保留 2 位小数。
 
 **分数编码**（Redis ZSET，double 安全范围）：
@@ -776,12 +782,22 @@ score = round(effective_floor × 1000) × 1,000,000 + (999,999 - min(normalized_
 | --- | --- |
 | 周标识 | `ranked_week = YYYY-Www`（ISO 周，UTC） |
 | 种子 | `ranked_seed = H(season_tower_seed + "#ranked#" + ranked_week + "#" + content_version + "#" + module_pool_version)` |
+| 唯一性（D-15） | **每座赛季无限塔每周只发布 1 个 `ranked_seed`**；同周内所有难度档/人数共用，不按 `tier`/`party_size`/`run_id` 分裂 |
+| 公示（D-15） | 公示上述种子公式、`ranked_week`、`content_version`/`module_pool_version` 输入；**不公示布局惩罚权重**，也不公示归一化内部权重表 |
 | 生效 | 周一 00:00 UTC 切换；切换瞬间旧周停止新开局，新周启用新种子 |
 | 周内 | 全服同周同图；同一队伍可重复挑战，布局不变，取最好成绩 |
 | 内容冻结 | 周内冻结 `content_version`/`module_pool_version`/`difficulty_table_version`；紧急热修则本周作废，不补发 |
 | 校验 | DS RunConfig 必须携带 `ranked_week/ranked_seed`；DS 上报的 `layout_digest` 必须等于该种子 golden；8008 抽样复核 |
+| 排名与结算（D-16） | 周榜排名用 `effective_floor`；**结算档位/奖励按原始 `floor_reached`**；两者分离，不得用有效层数改结算 |
 | 旧榜冻结 | 周一 00:00 UTC 停止写入；允许截止前已开始的 Run 在 30 分钟宽限内结算；随后 Redis 只读并归档，键保留 30 天 |
 | 主榜影响 | 周切换不重置主榜；周榜成绩同时按归一化规则计入主榜 |
+
+**8005 一致性确认（D-15/D-16）**：
+
+- 轮换：8005 每周只读取/发布 1 个 `ranked_seed`，不按难度档或人数派生多个种子；旧周冻结与新周空榜按上表执行。
+- 排名：主榜/周榜的 `score` 与展示使用 `effective_floor`/`normalized_elapsed_ms`。
+- 结算：奖励档位、赛季积分、成就与掉落全部按原始 `floor_reached`/`tier`；8005 不得用 `effective_floor` 改写结算档位。
+- 审计：8005 保留原始层数与有效层数两列；差异超过 ±10% 或归一化输入异常时，交 8008 复核。
 
 **读取**：
 
@@ -810,8 +826,9 @@ score = round(effective_floor × 1000) × 1,000,000 + (999,999 - min(normalized_
 | --- | --- | --- |
 | 预热 | 可见、可查看规则、不可开局 | 主榜/周榜空榜，展示规则与本周种子标识（不下发种子） |
 | 赛季进行中 | 普通无限塔可开局，`season_id + tower_id + tier + run_seed` 锁定在 Run | 主榜实时更新 |
-| 周榜进行中 | 每周一 00:00 UTC 切换 `ranked_week/ranked_seed`；`mode=RANKED_WEEKLY` 只能使用本周种子 | 周榜实时更新；旧周榜只读 |
+| 周榜进行中 | 每周一 00:00 UTC 切换 `ranked_week/ranked_seed`；**每塔每周仅 1 个种子**，所有难度档/人数共用；`mode=RANKED_WEEKLY` 只能使用本周种子 | 周榜实时更新；旧周榜只读 |
 | 周榜冻结 | 周一 00:00 UTC 停止新周榜 Run；截止前已开始的 Run 允许 30 分钟宽限结算 | 周榜只读，归档本周 Top N；下周新 key 从空开始 |
+| 周榜结算 | 排名按 `effective_floor`；**奖励档位/积分按原始 `floor_reached`**（D-16） | 归档同时保留原始层数与有效层数 |
 | 赛季冻结 | 停止新 Run；已在 Run 中允许最多 30 分钟完成 | 主榜/周榜均只读，最终排名快照 |
 | 归档 | 塔入口关闭；内容包保留 | 写主榜/周榜归档表，发奖 |
 
@@ -819,6 +836,8 @@ score = round(effective_floor × 1000) × 1,000,000 + (999,999 - min(normalized_
 
 - Run 创建时记录 `season_id`；结算时 8005 只接受与当前赛季一致的 Run（冻结期接受“结束前创建”的 Run）；
 - 周榜 Run 额外记录 `ranked_week`/`ranked_seed`；结算时二者必须与 Run 创建时一致，且 `layout_digest` 必须匹配该 seed 的 golden，否则拒绝上榜；
+- **D-15 已确认**：每塔每周只发布 1 个 `ranked_seed`，禁止按 tier/party_size 派生多个种子；公示种子公式与周标识，不公示布局惩罚权重；
+- **D-16 已确认**：周榜/主榜排名可用 `effective_floor`，但奖励档位、赛季积分、成就与掉落按原始 `floor_reached` 结算，不得用有效层数改档；
 - 赛季切换时，旧 Run 不允许写入新赛季榜；
 - 赛季内容版本（`content_version`、`mapgen_version`、`module_pool_version`、`difficulty_table_version`、`loot_snapshot_sha`）随 Run 冻结，不因热修改变；
 - 周榜周内冻结内容与模块库版本；紧急热修导致本周无法继续时，本周作废并标记“无奖励”，不中途换种子；
@@ -1234,6 +1253,8 @@ CREATE TABLE tower_run (
 | Q-8 | 赛季热修是否重置主榜 | 建议不重置；主榜按 Run 冻结版本并标注；周榜按周自然冻结 | 公平性、运营沟通 |
 | Q-9 | 周榜切换时点 | 建议周一 00:00 UTC；展示层换算本地时区 | 全球公平性、运营排班 |
 | Q-10 | 周内紧急热修 | 建议本周作废、不补发；不中途换 `ranked_seed` | 公平性 vs 可用性 |
+| Q-11 | 周榜种子数量与公示 | **已确认（D-15）**：每塔每周 1 个 `ranked_seed`；公示公式与周标识，不公示布局惩罚权重 | 周榜轮换、运营公告 |
+| Q-12 | 归一化的影响范围 | **已确认（D-16）**：只影响排序与展示；结算档位按原始层数 | 榜单、奖励、审计 |
 
 ---
 
@@ -1248,13 +1269,13 @@ CREATE TABLE tower_run (
 | V-05 | DS 权威 | 客户端改伤害/冷却/掉落无效；DS 校验拒绝异常 |
 | V-06 | 掉落幂等 | 同一 `run_id` 重复结算 10 次，道具数量不变 |
 | V-07 | 赛季无限塔 | 生成层、难度档、人数缩放正确；同 run 重放逐位一致；不同 run 布局变化；周榜同周同图；固定塔预烘焙加载成功 |
-| V-08 | 主榜口径 | 每座塔 12 个主榜（单人/2/3/4 人 × 3 档）互不污染；不按种子分组；`effective_floor` 排序正确；原始层数/结算不受归一化影响 |
+| V-08 | 主榜口径 | 每座塔 12 个主榜（单人/2/3/4 人 × 3 档）互不污染；不按种子分组；`effective_floor` 排序正确；**结算档位按原始层数**，不受归一化影响 |
 | V-09 | 反作弊 | 低于最短时间/异常 DPS 的结果被隔离，不上公共榜；封禁账号不能开局 |
 | V-10 | 赛季切换 | 冻结后新 Run 被拒；旧 Run 结果归旧赛季；归档完整 |
 | V-11 | 兼容性 | 旧客户端（旧 proto）可继续使用旧接口；新客户端向后兼容 |
 | V-12 | 故障演练 | DS 杀死、全员掉线、8004/8005 宕机、重复提交，均有确定结果且不资损 |
 | V-13 | per-run 可复现 | 同 `run_id + run_seed` 重连/重放逐位一致；换 `run_id` 布局变化；客户端无法获取种子或本地重生成 |
-| V-14 | 周榜 | 周一 00:00 UTC 切换；同周 `ranked_seed` 全服同图且 `layout_digest` 匹配 golden；旧周只读归档；跨周成绩不混榜 |
+| V-14 | 周榜 | 周一 00:00 UTC 切换；**每塔每周仅 1 个 `ranked_seed`**，同周 `layout_digest` 匹配 golden；旧周只读归档；**奖励档位按原始层数**；跨周成绩不混榜 |
 
 ---
 
@@ -1315,3 +1336,4 @@ lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:4:{N|H|NM}
 | v1.2 | 2026-12-21 | 无限塔改为 per-run 种子链（含 `run_id`），同队一致、重复挑战有变化；取消前 K 层预烘焙，固定塔仍全量预烘焙；DS 从模块库拼装；排名模型加入 `run_seed`/`seed_group`/`layout_difficulty_index`，明确 8005 分组与归一；更新 MP-08、迁移项、风险与验收。不改 proto/schema | 架构 |
 | v1.3 | 2026-12-21 | 排名口径改为“归一化主榜 + 每周 ranked 巅峰榜”，取消 `seed_group` 分榜；主榜按赛季/塔/难度档/人数分榜，用 D 方案 `effective_floor` 排序（钳制 ±10%，不改实际层数/结算）；`run_seed`/`ranked_seed` 只用于复现/审计/周榜校验；更新数据模型、迁移 M8–M10、MP-09、R-16–R-18、V-14。不改 proto/schema | 架构 |
 | v1.4 | 2026-12-21 | **已确认 D-V2-8004**：8004 改名 ItemService、端口不变；技能共鸣并入 8002；关闭 A-02/A-03/C-16/R-01/Q-1；同步 `item.proto`、`skill_system.proto`、M3/M-V2 迁移与回滚。不改 proto/schema | 架构 |
+| v1.5 | 2026-12-21 | **已确认 D-15/D-16**：每塔每周 1 个 `ranked_seed`，公示种子公式但不公示布局惩罚权重；归一化只影响排序/展示，结算档位按原始层数；确认 8005 周榜轮换、排名、结算与归档口径。不改 proto/schema | 架构 |
