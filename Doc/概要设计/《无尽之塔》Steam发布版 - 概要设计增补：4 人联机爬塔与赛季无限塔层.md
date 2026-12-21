@@ -1,0 +1,1181 @@
+# 《无尽之塔》Steam发布版 - 概要设计增补：4 人联机爬塔与赛季无限塔层
+
+| 项 | 内容 |
+| --- | --- |
+| 文档版本 | v1.0 |
+| 日期 | 2026-12-21 |
+| 状态 | 待评审 |
+| 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
+| 基线 | V2 服务边界：8 个业务进程（8001–8008）、`Server/Common/proto` 8 份契约、`Server/Config/service_config.json`、`DataLayer/MySQL/schema.sql`、UE5.3 客户端 |
+| 上游需求 | 32 座固定层数塔（主线 6/8/10/12 层）；DLC 增加塔与层数；赛季新增塔/支线；每赛季开放无限塔层并按难度与到达层数排名；支持单人及最多 4 人联机爬塔 |
+| 关联增补 | `origin/doc/mapgen-integration` 分支的《概要设计增补：地图生成模块与工程质量体系接入》（下称“地图生成增补”，本地 `main` 尚未合入） |
+| 约束 | 本增补**只提方案**：不修改 `Server/Common/proto/*.proto`、不修改 `DataLayer/MySQL/schema.sql`、不改既有 Doc 正文、不改客户端 `TargetPlatforms` |
+
+---
+
+## 0. 增补说明
+
+### 0.1 目的与覆盖范围
+
+本文回答五个问题，并为每个问题给出可评审的结论，而不是只列选项：
+
+1. 联机会话、队伍、匹配、进场、断线重连分别归哪个进程，是否新增 Party/Session 服务或第 9 个进程；
+2. 战斗与掉落的权威模型如何在客户端、服务端、Dedicated Server（DS）之间划分，以及与 AntiCheat 8008 的关系；
+3. 赛季无限塔层的生成、难度曲线、种子、层记录与排行榜如何设计，单人/组队口径如何分开；
+4. proto 与 schema 需要哪些变更、按什么顺序迁移；
+5. 与 TowerClimb 8003、ItemService 8004 的接口关系与数据所有权。
+
+覆盖范围是**架构与服务契约层面**。具体战斗数值、技能平衡、关卡美术规范不在本文范围。
+
+### 0.2 与既有文档及分支的关系
+
+- 既有两份概要设计（可落地版 / 完整版）的玩法章节是需求基线，本文不修改其正文，只做增量增补。
+- `origin/doc/mapgen-integration` 已给出地图生成模块的三层边界、manifest 契约、种子公式与 15 条冲突。本文已读取该分支并**继承其种子公式与 manifest 契约**，但对其“运行时由客户端 Python core 生成布局”的前提做修订，原因见 §4.3。
+- 本文与地图生成增补的差异、被解决的旧冲突、新增冲突，统一登记在 §4.3 与 §8。
+
+### 0.3 基线、假设与命名冲突
+
+| # | 事项 | 本文采用的口径 | 说明 |
+| --- | --- | --- | --- |
+| A-01 | 业务进程数量 | **8 个，不新增第 9 个业务进程** | 端口 8001–8008 不变 |
+| A-02 | 8004 的身份 | **ItemService（道具/背包/掉落）** | **与仓库现状冲突**：`Server/Config/service_config.json` 中 8004 为 `SkillResonanceService`，`Server/CMakeLists.txt` 也构建 `Services/SkillResonance` |
+| A-03 | 技能共鸣的归属 | 合并进 8002 SkillSystemService | 共鸣依赖技能标签与熟练度，与技能域同生命周期；合并后 8004 空出给 ItemService |
+| A-04 | 平台 | 客户端 **Win64**；DS 首期 **Win64** | 与 `.uproject` 的 `TargetPlatforms: Windows` 和 Build.cs 的 Win64 Steam SDK 硬编码一致；Linux/SteamOS 不在本里程碑承诺 |
+| A-05 | 接入层 | 业务进程之外可以有 Gateway/BFF | 客户端不应长期直连 8001–8008；网关是否单列由既有网关任务决定，**不计入 8 个业务进程**，也不属于本次 Party/Session 决策 |
+| A-06 | 数据层 | MySQL 8.0 + Redis 6.0 为强依赖；TcaplusDB 为可选 | TcaplusDB 客户端当前缺失，V2.1 的遥测/审计先落 MySQL/Redis，接口保留异步落 Tcaplus 的扩展点 |
+
+> **必须先拍板**：A-02/A-03。若 8004 不能改为 ItemService，则本文所有 8004 接口需整体顺延到新端口，或者把道具域并入 8003——两种都会破坏“战斗/掉落/进度”解耦，代价更高。建议按 A-02 执行。
+
+### 0.4 术语
+
+| 术语 | 含义 |
+| --- | --- |
+| 塔（Tower） | 内容单元。一座塔有固定或无限的层集合，拥有独立解锁链、主题与进度 |
+| 层（Floor） | 进度单元。有限塔的层号为 1..N；无限塔层号无上限 |
+| 支线（Branch） | 挂在某一主层上的可选层，拥有独立 `branch_id`，不改变主层进度 |
+| 运行（Run） | 一次爬塔会话，是联机、结算、掉落、排名的原子单位，`run_id` 全局唯一 |
+| 队伍（Party） | 赛前大厅内的 1–4 人组织，`party_id` 标识；运行开始后以 `run_member` 快照为准 |
+| DS | UE5 Dedicated Server，承载实时战斗仿真，不属于 8 个 gRPC 业务进程 |
+| Tier | 难度档：NORMAL / HARD / NIGHTMARE，创建运行时选定，排名按档分开 |
+| 本地权威 | 单人非排名模式下的 Listen Server/Standalone，结果不可进入排行榜 |
+| 预烘焙 | 离线用地图生成管线产出层 manifest 与资产，运行时只加载/拼装，不做几何合成 |
+
+### 0.5 明确不做
+
+| # | 不做 | 原因 |
+| --- | --- | --- |
+| N-1 | 不做 5 人及以上、PvP、跨队混战 | 需求上限 4 人；PvP 会改变权威与匹配模型 |
+| N-2 | 不做运行中换人、中途加入、观战 | 破坏排行榜口径与结算一致性 |
+| N-3 | 不做主机迁移（Host Migration） | 统一用 DS，避免客户端主机权威带来的作弊面 |
+| N-4 | 不做跨人数匹配（2 人队排进 4 人局） | 组队榜按人数分榜，混排会使难度不可比 |
+| N-5 | 不做 Linux 客户端与 Linux DS 的首期交付 | 见 §7.2 平台结论 |
+| N-6 | 不在 DS 运行时跑扩散模型或 Python 几何合成 | 见 §4.3；运行时只做确定性拼装/加载 |
+| N-7 | 不修改既有 proto/schema 文件 | 本文只给变更清单与顺序 |
+
+---
+
+## 1. 需求到架构的映射
+
+### 1.1 内容模型：塔、层、支线、赛季
+
+把“32 座塔 / 固定层数 / DLC 扩展 / 赛季新增塔与支线”统一成四层内容模型，避免把塔写进代码：
+
+| 对象 | 关键字段 | 归属 | 变更方式 |
+| --- | --- | --- | --- |
+| 塔定义 | `tower_id`、`kind`（MAIN/DLC/SEASON）、`floor_count`、`boss_floor`、`elite_interval`、`theme_id`、`content_version`、`unlock_tower_id`、`required_base_level`、`status` | 8003 TowerClimb（内容目录） | 配置/内容包热更，不发版 |
+| 层定义 | `tower_id`、`floor_index`、`floor_kind`（NORMAL/ELITE/BOSS/BRANCH/SHOP/MECHANISM）、`branch_id`、难度参数引用、`manifest_ref` | 8003 + 内容包 | 预烘焙 manifest 随内容包更新 |
+| 支线 | `tower_id`、`branch_id`、`parent_floor`、`kind`、`depth_ratio`、`area_scale`、`unlock_condition` | 8003（目录）+ manifest（几何） | 赛季/DLC 增量 |
+| 赛季绑定 | `season_id`、`tower_id`、`mode`（FINITE/INFINITE）、`tier_mask`、`start_time`、`end_time`、`precompute_floor_limit` | 8005 Season | 每赛季配置 |
+
+**结论**：
+
+- 32 座塔是**数据行**，不是 32 个代码分支；首发 32 座以主线塔为主，主线塔的 `floor_count ∈ {6,8,10,12}`，后续 DLC 再新增塔与层数。
+- DLC 支持两种扩展：新增塔行；或在既有塔尾部追加层（`floor_count` 增大，已通关层与 `highest_floor` 保持有效）。
+- 赛季可以新增有限塔（赛季主题 6/8/10/12 层）或无限塔；赛季塔通过 `season_tower` 绑定，赛季结束自动关闭，不删除数据。
+- 支线的进度不写入主层 `highest_floor`；支线只产出一次性奖励与图鉴/成就，不参与无限塔排名。
+- `tower.kind` 与 `floor_count` 的组合决定玩法：`MAIN/DLC + 有限层` = 固定塔；`SEASON + 有限层` = 赛季有限塔；`SEASON + 无限` = 赛季无限塔（`floor_count = 0` 表示无上限）。
+
+### 1.2 会话模型：队伍、运行、成员
+
+| 对象 | 生命周期 | 关键约束 |
+| --- | --- | --- |
+| Party | 创建 → 邀请/加入 → 准备 → 开始运行 → 运行中保持 → 解散 | 1–4 人；同一玩家同时只能在一个 Party；队长可转移；运行开始后不允许换人 |
+| Run | 创建 → 分配 DS → 加载 → 进行中 → 结算 → 关闭/失败/中止 | 一个 Party 同时只能有一个活跃 Run；一个玩家同时只能在一个活跃 Run；`run_id` 由服务端生成 |
+| RunMember | 加入 → 已连接 → 掉线 → 重连/离开 → 结算 | 掉线有宽限期；宽限期内保留角色与掉落归属；超时按“离开”处理 |
+| FloorCheckpoint | 每层通关写一次 | 用于 DS 崩溃/全员掉线后的进度恢复与结算依据 |
+
+标识约定：`run_id`/`party_id` 采用 **UUIDv7**（16 字节、时间有序），proto 用 36 字符 string，MySQL 用 `BINARY(16)`；`run_seed` 为 64 位无符号整数，只由服务端派生。
+
+### 1.3 排名模型：赛季、模式、人数、难度
+
+排名口径由四个维度确定，缺一不可：
+
+```
+board_key = season_id + mode + party_size + difficulty_tier
+mode      = SOLO | COOP
+party_size= 1 | 2 | 3 | 4
+tier      = NORMAL | HARD | NIGHTMARE
+```
+
+- **单人/组队分开**：`SOLO` 只接受 `party_size=1`；`COOP` 接受 2–4 人，且再按人数分榜。这样“4 人打到 120 层”不会压过“单人打到 80 层”。
+- **难度分开**：同一层在 HARD/NIGHTMARE 下的怪物强度不同，不能合并排名；每个 tier 独立榜。
+- **排名主键**：到达层数降序；同层按该层通关用时升序；再同则按首次达成时间升序。
+- **记录内容**：`floor_reached`、`elapsed_ms`、`tier`、`party_size`、`roster_snapshot`、`run_id`、`content_version`、`achieved_at`、`eligibility`。
+
+### 1.4 关键不变量
+
+| # | 不变量 | 违反后果 |
+| --- | --- | --- |
+| I-1 | 客户端永远不能提交 `run_id`、`seed`、`floor_reached`、伤害或掉落结果作为权威值 | 可伪造排名与道具 |
+| I-2 | 一个 `run_id` 的结算最多生效一次（幂等） | 重复发奖/重复上榜 |
+| I-3 | 排名只接受 `authority=DS` 且 `result_sig` 校验通过的结果 | 本地修改可上榜 |
+| I-4 | 同一层在 1/2/3/4 人、三个 tier 下几何一致，只有数值与机制密度不同 | 排名不可比、预烘焙失效 |
+| I-5 | 每个 `(steam_id, tower_id)` 独立进度；赛季无限塔进度按赛季隔离 | 32 座塔互相覆盖、赛季串档 |
+| I-6 | 道具实例只能由 8004 写入；运行/进度只能由 8003 写入；榜单只能由 8005 写入 | 双写冲突、无法审计 |
+
+---
+
+## 2. 进程归属与服务边界（问题 1）
+
+### 2.1 总体分层
+
+```mermaid
+flowchart TB
+    subgraph Client["客户端（Win64，UE5.3）"]
+        UI["UMG / 大厅 / 结算"]
+        ND["UE Net Driver（UDP）"]
+        MG["本地地图装配（只读 manifest）"]
+    end
+
+    subgraph Access["接入层（非 8 业务进程）"]
+        GW["Gateway / BFF（既有网关任务）"]
+    end
+
+    subgraph Biz["8 个业务进程（gRPC，8001–8008）"]
+        CG["8001 CharacterGrowth"]
+        SK["8002 SkillSystem（含共鸣）"]
+        TC["8003 TowerClimb<br/>塔目录 / 进度 / Party / Session / Run"]
+        IT["8004 ItemService<br/>背包 / 掉落 / 结算入库"]
+        SE["8005 Season<br/>赛季 / 榜单 / 归档"]
+        TR["8006 Trading"]
+        ST["8007 Steam"]
+        AC["8008 AntiCheat"]
+    end
+
+    subgraph RT["实时层（非业务进程）"]
+        DS["UE5 Dedicated Server<br/>权威战斗 / AI / 掉落判定"]
+        AL["DS Fleet Allocator<br/>Agones / 云游戏服务器 API"]
+    end
+
+    subgraph Data["数据层"]
+        MY["MySQL 8.0"]
+        RD["Redis 6.0"]
+        TP["TcaplusDB（可选）"]
+    end
+
+    UI --> GW
+    GW --> TC & IT & SE & ST & CG & SK & TR
+    ND -->|"Join Ticket"| DS
+    DS -->|"RunControl（mTLS）"| TC
+    DS -->|"LootSnapshot（只读）"| IT
+    DS -->|"遥测（异步）"| AC
+    TC --> AL
+    TC --> IT & SE & AC & CG & SK
+    SE --> AC & ST
+    IT --> MY & RD
+    TC --> MY & RD
+    SE --> MY & RD & TP
+```
+
+### 2.2 决策 D-1：不新增第 9 个业务进程，Party/Session 归入 8003
+
+**结论**：V2.1 不新增 PartyService/SessionService 进程；队伍、匹配、运行生命周期、DS 分配编排、断线重连全部作为 8003 TowerClimb 的内部模块实现，对外通过新增的 `PartyService` 与 `RunControlService` 两个 gRPC service 暴露（可以同进程不同端口/不同 mTLS 策略）。
+
+理由：
+
+| # | 理由 | 说明 |
+| --- | --- | --- |
+| R-1 | 运行生命周期与爬塔进度是同一个状态机 | “开始运行 / 进入下一层 / 通关检查点 / 结算 / 中止”与 `player_tower_progress` 强耦合，拆进程会引入跨服务事务与补偿 |
+| R-2 | 会话操作不是实时热路径 | 战斗在 DS；8003 只承担 StartRun/ResumeRun/Heartbeat 等低频调用，不构成性能瓶颈 |
+| R-3 | Steam Lobby 不能做权威 | Steam Lobby 由客户端创建和维护，房主可篡改队伍信息；排名队伍必须服务端权威 |
+| R-4 | 当前首要矛盾是“8 进程尚不可构建” | 新增第 9 进程会同时增加 CMake、端口、配置、部署、监控、契约六份成本，收益不足 |
+| R-5 | 后续可无痛拆分 | `PartyService`/`RunControlService` 的 proto 与实现解耦；拆分时把模块搬到 8009，8003 只保留 `run_id` 引用，属绞杀者模式 |
+
+**拆分触发条件**（满足任两条再评估 8009）：
+
+- 同时活跃 Run 持续 > 5 万，或会话类 RPC 峰值 > 5k QPS；
+- 会话可用性 SLO 要求高于塔内容服务（例如 99.95% vs 99.9%），需要独立发布窗口；
+- 出现第二种玩法（PvP、开放世界组队）复用 Party；
+- 8003 的发布节奏被塔内容/赛季配置阻塞，无法独立扩容。
+
+**为什么不是其他进程**：
+
+- 8007 SteamService：只做 Steam 登录、Lobby 社交邀请、成就/云存档/Steam 榜同步，不持有队伍权威状态；
+- 8005 SeasonService：只做赛季日历、赛季塔启用、榜单与归档，不持有运行状态；
+- 8001/8002/8004/8006：与队伍/运行无关。
+
+### 2.3 职责矩阵
+
+| 能力 | 归属 | 说明 |
+| --- | --- | --- |
+| 创建/解散队伍、邀请、加入、踢人、转移队长 | 8003 PartyService | 队伍状态写 Redis（热）+ MySQL（持久化） |
+| Steam 好友邀请/大厅展示 | 8007 + 客户端 Steamworks | 只做社交通道，不参与权威判定 |
+| 准备检查（等级、封禁、赛季开启、塔解锁、无活跃 Run） | 8003 | 调用 8001/8005/8008 做只读校验 |
+| 快速匹配（可选，仅非排名主线） | 8003 | Redis 队列，按 `tower_id + party_size + 战力段` 匹配；排名模式不开放随机补位 |
+| 创建 Run、选塔/模式/难度档 | 8003 | 服务端生成 `run_id`，客户端不得指定 |
+| DS 分配 | 8003 `AllocationPort` → Agones/云 API | 开发环境用静态池；生产用 Agones `GameServerAllocation` |
+| DS 注册/心跳/容量上报 | 8003 RunControlService | DS 每 5s 心跳，3 次丢失判 unhealthy |
+| 进场票据 | 8003 签发，DS 本地校验 | HMAC-SHA256，60s 有效，绑定 `run_id + steam_id + roster_hash` |
+| 战斗仿真/伤害/AI/掉落判定 | DS | 见 §3 |
+| 层通关检查点 | DS → 8003 | 每层一次，含签名摘要 |
+| 运行结算 | 8003 编排，8004 入库，8005 上榜 | 见 §3.5 |
+| 断线重连 | 8003 签发新票据，DS 保留角色 | 见 §2.6 |
+| 赛季无限塔开关/冻结/归档 | 8005 | 8003 每次 StartRun 校验赛季状态 |
+| 排行榜写入/查询 | 8005 | 只接受 8003 提交的已校验结果 |
+| 反作弊资格 | 8008 | 只读判定 + 异步审计，不进战斗热路径 |
+
+#### 2.3.1 匹配口径
+
+| 场景 | 是否匹配 | 规则 | 归属 |
+| --- | --- | --- | --- |
+| 单人 | 否 | 直接 `StartRun(party_size=1)`；排名模式同样走 DS | 8003 |
+| 预组队（主线/赛季有限塔） | 否 | Steam 好友邀请/加入码；8003 校验队伍状态与准备 | 8007（社交）+ 8003（权威） |
+| 预组队（赛季无限塔排名） | 否 | **只允许预组队**，禁止随机补位；阵容在开局时冻结 | 8003 |
+| 快速匹配（非排名主线） | 是 | Redis 队列，按 `tower_id + party_size + 战力段` 匹配；超时返回失败，不塞 BOT | 8003 |
+| 跨人数匹配 | 否 | 2 人队不会补进 4 人局；组队榜按人数分榜 | 8003 |
+
+**原则**：排名模式不引入随机队友。随机匹配会带来“队友水平不可控”，使组队榜无法解释成绩差异；如运营需要降低组队门槛，可另开“非排名快速组队”，不进入榜单。
+
+### 2.4 状态机
+
+**Run 状态**
+
+```mermaid
+stateDiagram-v2
+    [*] --> CREATED
+    CREATED --> ALLOCATING: 选择 DS
+    ALLOCATING --> ALLOCATED: 分配成功
+    ALLOCATING --> FAILED: 超时/无容量
+    ALLOCATED --> LOADING: DS 拉取 RunConfig
+    LOADING --> ACTIVE: 全员连接/首层就绪
+    LOADING --> FAILED: 资源版本不一致/加载失败
+    ACTIVE --> SETTLING: 全员死亡/主动结束/达到赛季截止
+    ACTIVE --> ABORTED: 全员掉线超时/DS 心跳丢失
+    SETTLING --> SETTLED: 结算完成
+    SETTLING --> FAILED: 签名/幂等/依赖失败
+    SETTLED --> [*]
+    FAILED --> [*]
+    ABORTED --> [*]
+```
+
+**Member 状态**
+
+```
+INVITED → JOINED → READY → CONNECTED → DISCONNECTED → CONNECTED（重连）
+                                      ↘ LEFT（主动离开/宽限超时）
+CONNECTED/LEFT → SETTLED
+```
+
+规则：
+
+- `StartRun` 要求 Party 内全部成员 `READY`，且每人通过 8008 封禁检查、8005 赛季检查、8001 等级检查。
+- 运行开始后 Party 锁定阵容；`party_size` 以 `run_member` 快照为准。
+- 队长在运行中离开，只转移队长，不结束 Run；Run 属于 `run_id`，不属于队长。
+- 全员掉线超过宽限期 → `ABORTED`；已采集掉落按 §3.4 规则入库，但不写进度、不上榜。
+
+### 2.5 进场时序
+
+```mermaid
+sequenceDiagram
+    participant P as 玩家客户端
+    participant GW as Gateway
+    participant TC as 8003 TowerClimb
+    participant SE as 8005 Season
+    participant AC as 8008 AntiCheat
+    participant AL as DS Allocator
+    participant DS as Dedicated Server
+
+    P->>GW: StartRun(party_id, tower_id, mode, tier)
+    GW->>TC: StartRun（带 Steam 会话）
+    TC->>SE: GetSeasonTower / 校验赛季与塔启用
+    TC->>AC: CheckEligibility(每名成员)
+    TC->>TC: 校验等级/解锁/无活跃 Run/阵容
+    TC->>TC: 生成 run_id、run_seed、创建 Run(CREATED)
+    TC->>AL: Allocate(run_id, build_version, region)
+    AL-->>TC: ds_id + address + port
+    TC->>TC: Run → ALLOCATED，写 run_member 快照
+    DS->>TC: RegisterDedicatedServer + GetRunConfig(run_id, server_token)
+    TC-->>DS: 塔/层/种子/阵容/难度/内容版本/掉落快照哈希
+    TC-->>P: JoinTicket（每人一份，60s）
+    P->>DS: UDP 连接 + Ticket
+    DS->>DS: 本地校验 Ticket/roster_hash/版本
+    DS-->>P: 加载层、生成角色、开始
+    DS->>TC: Heartbeat(run_id, state, floor)
+```
+
+**票据格式**（示意）：
+
+```
+ticket = base64url(payload) + "." + base64url(HMAC-SHA256(payload, session_secret))
+payload = {
+  v: 1, run_id, ds_id, party_id, steam_id, slot,
+  roster_hash, iat, exp, nonce
+}
+```
+
+- DS 用共享密钥本地校验，避免进场时回调 8003 造成单点；
+- `nonce` 首次连接单次使用；重连使用新 `nonce`；
+- `roster_hash` 与 DS 从 `GetRunConfig` 得到的阵容一致，防止票被挪用到别的 Run；
+- 密钥按部署环境轮换，DS 与 8003 通过 KMS/配置中心获取。
+
+### 2.6 断线重连时序
+
+```mermaid
+sequenceDiagram
+    participant P as 客户端
+    participant TC as 8003
+    participant DS as DS
+    P->>TC: ResumeRun(steam_id)
+    TC->>TC: 查活跃 Run/Member 状态/宽限期
+    TC-->>P: 新 JoinTicket（同一 run_id/ds_id/slot）
+    P->>DS: 重新连接 + 新 Ticket
+    DS->>DS: 校验 Ticket，恢复 Pawn（服务端快照）
+    DS-->>P: 同步层/角色/敌人/战斗状态
+    DS->>TC: MemberReconnected
+```
+
+| 参数 | 排名无限塔 | 非排名主线 |
+| --- | --- | --- |
+| DS 保留角色宽限期 | 180s | 300s |
+| 票据有效期 | 60s（可续签） | 60s |
+| 宽限内可重连次数 | 不限，但每次记录 | 不限 |
+| 宽限超时 | 标记 LEFT；全员 LEFT → ABORTED | 同左 |
+| 重连后位置 | DS 服务端快照，客户端不得指定 | 同左 |
+
+**防利用规则**：
+
+- 重连不重置怪物血量、不重置战斗计时、不刷新掉落；
+- 掉线期间角色由 DS 以“无敌但不行动”的驻留状态保留，避免被怪打死；该状态不计入通关时间；
+- 频繁掉线（如 10 分钟内 > 3 次）写入 8008 观察名单，不直接封禁；
+- 主动退出与掉线区分：主动退出立即 LEFT，不可重连；掉线才触发宽限。
+
+### 2.7 失败与补偿
+
+| 场景 | 处理 | 数据结果 |
+| --- | --- | --- |
+| DS 分配超时（3s × 2 次） | Run → FAILED，释放 party 锁 | 无进度、无掉落 |
+| DS 加载失败（内容版本不一致） | Run → FAILED，客户端提示更新 | 无进度；记录版本不匹配 |
+| DS 心跳丢失（15s） | Run → ABORTED；以最后一个已签名 FloorCheckpoint 为准 | 保留已通关层进度与已采集掉落；不上榜 |
+| 全员掉线超时 | Run → ABORTED | 同上 |
+| 结算时 8004 不可用 | 8003 写 outbox，重试；Run 保持 SETTLING | 掉落延迟入库，不丢失 |
+| 结算时 8005 不可用 | 8003 写 outbox，重试 | 榜单延迟更新；进度已落库 |
+| 重复 SubmitRunResult | 以 `run_id` 幂等，返回首次结果 | 不重复发奖/上榜 |
+| 赛季在运行中断开 | 已创建 Run 允许完成；超过赛季结束 +30min 强制按当前层结算 | 结果归创建时的 `season_id` |
+
+### 2.8 信任链
+
+```
+Steam 登录 → 8007 校验会话 → 8003 签发 JoinTicket
+    → DS 校验 Ticket（HMAC + roster_hash + 版本）
+    → DS 产出 RunResult（Ed25519 或部署级 HMAC 签名）
+    → 8003 校验签名/阵容/版本/幂等
+    → 8004 CommitRunDrops（确定性复算 + 幂等）
+    → 8005 校验 8008 eligibility 后写榜
+```
+
+任何一环缺失都不产生“可上榜”的结果。**DS 崩溃且无签名结果 → 不上榜**，只按最后检查点保留进度。
+
+---
+
+## 3. 战斗与掉落的权威模型（问题 2）
+
+### 3.1 模式与权威矩阵
+
+| 维度 | 单人-主线（非排名） | 单人-无限塔（排名） | 2–4 人联机 |
+| --- | --- | --- | --- |
+| 运行宿主 | Standalone / Listen Server（本地） | DS | DS |
+| 战斗权威 | 本地 | DS | DS |
+| 掉落判定 | 本地 + 服务端事后校验 | DS + 8004 复算 | DS + 8004 复算 |
+| 进度写入 | 8003（带合法性边界） | 8003（DS 检查点） | 8003（DS 检查点） |
+| 排行榜资格 | 否 | 是 | 是 |
+| 反作弊 | 抽样 + 异常检测 | DS 遥测 + 8008 | DS 遥测 + 8008 |
+| 失败/退出补偿 | 本地存档 + 下次登录合并 | 8003 状态机 | 8003 状态机 |
+
+**结论**：
+
+- **服务端（8 个 gRPC 业务进程）不参与实时战斗**：它们只负责元数据、进度、背包、赛季、榜单、反作弊；实时伤害/AI/掉落判定全部在 DS。把战斗放进 gRPC 服务会引入不可接受的延迟与状态同步复杂度。
+- 单人主线允许本地权威，因为它是非排名内容，且离线玩法已有设计；但必须标记 `authority=LOCAL`、`ranked=false`，8005 拒绝其上榜请求。
+- 排名无限塔即使单人也要走 DS。原因：无限塔榜单是竞争性内容，本地权威等价于把榜单交给客户端。
+- 2–4 人一律 DS，不使用“玩家主机 Listen Server”，避免房主作弊与主机迁移问题。
+- 若未来主线塔也要做速通榜，则该塔自动升级为 DS 模式（见 §8 Q-5）。
+
+**本地权威 Run 的结算边界**：`authority=LOCAL` 的结果只能更新非排名进度。8003 校验层数单调性、单层最短时间、塔解锁链、难度档合法性；不写 `season_floor_record`，不调 8005 上榜；异常数据按离线玩法规则标记可疑并人工审核。这样既保留单人离线体验，又不让本地结果污染排名。
+
+### 3.2 DS 权威边界
+
+| 项 | 权威方 | 客户端可做 | 客户端禁止 |
+| --- | --- | --- | --- |
+| 移动/朝向 | DS（CharacterMovement 校验） | 本地预测 + 回滚 | 超速、瞬移、穿墙 |
+| 技能释放/冷却/消耗 | DS（GAS 服务端激活） | 本地播放动画与冷却表现 | 改冷却、改消耗、连发 |
+| 伤害/暴击/抗性 | DS | 显示飘字 | 上报伤害、改属性 |
+| 怪物 AI/仇恨/阶段 | DS | 渲染与预警 | 改 AI、改怪物血量 |
+| 掉落判定/归属 | DS 生成事件，8004 校验入库 | 显示与拾取交互 | 自造 `drop_uid`、改归属 |
+| 层通关/进度 | DS 检查点 → 8003 | 显示进度 | 直接写进度 |
+| 通关时间 | DS 单调时钟 | 显示 | 客户端计时作为排名依据 |
+| 随机数 | DS（`combat_seed`/`floor_seed` 派生） | 无 | 提供种子 |
+
+**实现要点**：
+
+- 技能走 GameplayAbilitySystem：客户端只发 `TryActivateAbility`，DS 校验标签、冷却、消耗、距离、视线后激活；伤害只由 DS 的 GameplayEffect 执行。
+- 移动校验：DS 检查最大速度、加速度、Z 轴、导航网格、瞬移阈值；异常累计触发 8008 采样上报，不即时踢人（避免误伤高延迟玩家）。
+- 网络频率：DS tick 30Hz；技能/移动 RPC 做令牌桶限流；远处怪物与掉落物按相关性裁剪。
+- 战斗随机：`combat_seed = SplitMix64(floor_seed XOR FNV1a64("combat"))`，仅 DS 持有；用于暴击、AI 选招、掉落 roll 的可复现审计。
+
+### 3.3 客户端预测边界
+
+| 可预测 | 不可预测 |
+| --- | --- |
+| 移动、跳跃、朝向、动画 | 伤害数值、暴击、死亡判定 |
+| 技能前摇/动画/本地冷却显示 | 技能是否命中、是否被闪避 |
+| UI 提示、预警圈 | 掉落内容、掉落归属 |
+| 交互键按下 | 宝箱/门的最终开启结果 |
+
+原则：**表现可以预测，结果必须等 DS**。预测错误时以 DS 快照回滚；不允许客户端“先扣血/先加物品”。
+
+### 3.4 掉落流水线
+
+采用“**快照 + DS 确定性 roll + 8004 校验入库**”，避免战斗热路径同步 gRPC，同时保证 8004 是道具唯一写入方。
+
+```mermaid
+sequenceDiagram
+    participant TC as 8003
+    participant IT as 8004
+    participant DS as DS
+    participant P as 客户端
+
+    TC->>IT: GetLootSnapshot(season_id, tower_id, content_version)
+    IT-->>TC: snapshot(sha256 + 掉落表版本 + 掉落组权重)
+    TC-->>DS: RunConfig 内携带 snapshot_sha + run_seed
+    DS->>IT: GetLootSnapshot(snapshot_sha)（只读，校验哈希）
+    IT-->>DS: 不可变快照内容
+    DS->>DS: 击杀/开箱 → drop_uid = H(run_seed, floor, source_uid, roll_idx)
+    DS->>DS: 用快照权重确定性 roll，生成掉落物 Actor
+    P->>DS: 拾取交互
+    DS->>DS: 记录 PickupEvent(run_id, drop_uid, steam_id)
+    Note over DS: 每层通关写 FloorCheckpoint（含 pickup 摘要，DS 签名）
+    TC->>IT: CommitRunDrops(run_id, run_seed, snapshot_sha, checkpoints, pickup_events, result_sig)
+    IT->>IT: 校验 drop_uid 派生、掉落组可能集合、数量/稀有度上限
+    IT->>IT: 幂等写入 item_instance（唯一键 run_id + drop_uid）
+    IT-->>TC: granted / rejected 摘要
+```
+
+规则：
+
+| # | 规则 | 目的 |
+| --- | --- | --- |
+| L-1 | `drop_uid = H(run_seed, floor_index, source_uid, roll_index)`，同一 Run 内唯一 | 可复算、可幂等、防重复 |
+| L-2 | 只有 `PickupEvent` 中的掉落才入库；未拾取不掉落 | 符合 ARPG 习惯，减少无效数据 |
+| L-3 | 失败/中止时，已拾取掉落仍入库（8004 校验后） | 避免玩家“白打”；不可被利用刷取，因为掉落由 DS 事件与快照约束 |
+| L-4 | 8004 校验 `drop_uid` 派生正确、`item_id` 属于该来源掉落组的可能集合、数量/稀有度不超上限 | 防 DS 被攻破或 bug 导致超发；不要求 8004 复算完整概率序列 |
+| L-5 | `(run_id, drop_uid)` 唯一键 + 幂等响应 | 重复结算不重复发 |
+| L-6 | 掉落表快照按 `content_version` 不可变；热修需新版本号 | 保证复算一致 |
+| L-7 | 保底/计数器按 Run 作用域，不读客户端存档 | 防读档刷保底 |
+
+### 3.5 结算顺序
+
+固定顺序，任一步失败进入 outbox 重试，不回滚前序已完成步骤：
+
+1. DS 提交 `RunResult`（签名）：`run_id`、`floor_reached`、`elapsed_ms`、每层检查点摘要、成员存活/贡献、`content_version`、`mapgen_version`、`difficulty_table_version`、`loot_snapshot_sha`。
+2. 8003 校验：签名、DS 身份、`run_id` 状态、阵容快照、赛季/塔/难度档、版本、幂等键。
+3. 8003 写 `tower_run`/`run_member` 最终状态与 `(steam_id, tower_id)` 进度；无限塔写赛季最佳。
+4. 8003 调 8004 `CommitRunDrops`；8004 入库道具并返回摘要。
+5. 8003 调 8005 `SubmitRunResult`；8005 调 8008 `CheckEligibility`，通过后写榜。
+6. 8003 记录结算完成；客户端拉取结算页。
+
+**为什么不是 8005 直接收 DS 结果**：8005 不持有阵容/检查点/掉落快照，无法做完整校验；8003 是运行状态的唯一所有者。
+
+### 3.6 与 AntiCheat 8008 的关系
+
+8008 **不在战斗热路径**，也不做网关。它的角色是“赛后审计 + 资格闸门”：
+
+| 输入 | 频率 | 内容 |
+| --- | --- | --- |
+| RunSummary | 每 Run 一次 | 塔/层/时间/人数/难度档/成员/检查点摘要/版本 |
+| CombatMetric（采样） | 每 10s 或每层 | DPS、承伤、技能 uptime、移动速度分布、异常事件计数 |
+| ClientAttestation | 登录/开局 | EAC/VAC 状态、客户端完整性（由 8007/客户端上报） |
+| 玩家举报 | 事件 | 被举报者、证据链接 |
+
+| 输出 | 使用方 | 语义 |
+| --- | --- | --- |
+| `Eligibility` | 8003（开局）、8005（上榜） | `ELIGIBLE / QUARANTINED / BANNED` |
+| `SuspicionScore` | 8005/运营 | 0–100，用于隔离而非直接封禁 |
+| `Ban` | 8003/8007 | 禁止开局/登录 |
+| `ViolationRecord` | 运营后台 | 证据、类型、严重度 |
+
+策略：
+
+- 排名结果先写 `season_floor_record`，`eligibility` 非 `ELIGIBLE` 时**不写公共榜**，只写隔离表；人工复核后可补上榜或删除。
+- 8005 写榜前的资格检查走 Redis 缓存（TTL 60s）+ 8008 同步查询（200ms 超时）；超时则**排队重试，不先上榜**（fail-closed）。
+- 封禁不即时踢出进行中的 Run（避免误封打断 4 人局）；结算时不上榜，道具按规则处理（通常保留，除非确认刷取）。
+- 8008 只做统计与规则，不信任任何客户端上报的伤害/掉落/层数；这些值以 DS/8003 为准。
+
+---
+
+## 4. 赛季无限塔层（问题 3）
+
+### 4.1 生成模型：预烘焙 + 运行时确定性拼装
+
+结合地图生成增补的离线生产管线，运行时**不再做 Python 几何合成**，改为：
+
+| 内容类型 | 生成方式 | 运行时行为 |
+| --- | --- | --- |
+| 主线/DLC 固定塔（6/8/10/12 层） | 离线全量预烘焙，每层一份 manifest + 资产，随基础包/DLC 交付 | DS 加载 manifest；客户端按同一 manifest 装配；全服同图 |
+| 赛季有限塔 | 离线全量预烘焙，随赛季内容包交付 | 同上 |
+| 赛季无限塔（前 K 层） | 赛季开季前批量预烘焙（建议 K=500），随赛季内容包/热更新交付 | DS 直接加载；超出 K 的层走拼装 |
+| 赛季无限塔（> K 层） | 预烘焙“层段模块库”（房间/走廊/机制模块），运行时按种子确定性拼装 | DS 用 C++ 拼装器选模块 + 变换；客户端按 DS 下发的模块 ID/变换装配 |
+
+拼装器约束：
+
+- 只做**整数/定点**选择与变换，不做浮点几何布尔；模块端口（门/走廊）预定义，拼装只做合法连接；
+- 每层模块数量、连通性、Boss/精英位置由难度表与种子共同决定；
+- 拼装结果生成 `layout_digest`，随 `FloorCheckpoint` 上报；客户端装配后校验 digest，不一致则重拉/报错；
+- 运行时预算：拼装 < 200ms，装配 < 800ms，整层可操作 < 1.5s（与地图生成增补 C-14 对齐，且比 Python 合成的 1000ms 预算更宽裕）。
+
+### 4.2 种子链（在地图生成增补 §3.5 基础上扩展）
+
+地图生成增补已冻结 `SplitMix64 + FNV-1a` 的实现文档版本，并规定 `tower_seed` 不含 `steam_id`。本文继承该公式，补充 Run 维度：
+
+```
+# 固定塔（主线/DLC/赛季有限塔）：全服同图，可预烘焙
+tower_seed  = SplitMix64(FNV1a64(theme_id + "#" + tower_id))
+floor_seed  = SplitMix64(FNV1a64(str(tower_seed) + "#floor#" + str(floor_index) + "#" + branch_id))
+retry_seed  = SplitMix64(floor_seed XOR FNV1a64("retry#" + str(attempt)))
+
+# 赛季无限塔：每个 Run 不同，同队一致，可复现
+season_tower_seed = SplitMix64(FNV1a64(season_id + "#" + tower_id + "#" + content_version))
+run_seed          = SplitMix64(FNV1a64(str(season_tower_seed) + "#run#" + run_id))
+floor_seed        = SplitMix64(FNV1a64(str(run_seed) + "#floor#" + str(floor_index) + "#" + branch_id))
+drop_seed         = SplitMix64(floor_seed XOR FNV1a64("drop#" + source_uid + "#" + roll_index))
+```
+
+| 维度 | 是否进入种子 | 理由 |
+| --- | --- | --- |
+| `season_id` | 是（无限塔） | 赛季隔离；同赛季同塔共享基准 |
+| `content_version` | 是（无限塔） | 内容热修后不复用旧几何 |
+| `run_id` | 是（无限塔） | 每次挑战不同，避免背板；同队 4 人共享同一 `run_seed` |
+| `steam_id` | **否** | 保证同队同图；单人/组队同层几何一致 |
+| `party_size` | **否** | 只影响数值与机制密度，不影响几何；否则预烘焙与榜单不可比 |
+| `difficulty_tier` | **否** | 同上；只影响数值，不影响几何 |
+| `floor_index` / `branch_id` | 是 | 层与支线隔离 |
+| `attempt` | 仅重试/重生 | 门禁失败重试不改变正式层结果 |
+
+**安全要求**：
+
+- `run_id` 必须由 8003 用 CSPRNG 生成，客户端不可指定；
+- 客户端拿不到 `run_seed` 之前不能预生成无限塔，防止提前“挑图”；
+- 同队成员由 DS 下发同一份 `run_seed`/`floor_seed`，客户端只用于装配；
+- 主线塔的 `tower_seed` 只由 `theme_id + tower_id` 决定；内容更新通过 manifest 版本与内容包控制，已通关层几何保持不变。
+
+### 4.3 与地图生成增补的对接与修订
+
+**继承**：
+
+| # | 继承项 | 说明 |
+| --- | --- | --- |
+| I-1 | `SplitMix64 + FNV-1a` 种子公式与 `tower_seed/floor_seed` 派生 | 跨进程逐位可复现 |
+| I-2 | manifest `schema: mapgen/1.0`、`tower/floor/branch_plan`、`monsters/vegetation/entrance/exit`、`sha256` | 作为内容与运行时唯一结构化契约 |
+| I-3 | 离线扩散生产 + 门禁 + 资产装配分层 | 运行时零推理、零 Python 依赖 |
+| I-4 | 服务端 `TowerGenerator` 降级为参数提供者，不下发布局 | 解决旧 C-01/C-02 |
+| I-5 | 客户端 `FFloorLayout` 增加 `FloorSeed/ThemeId/ManifestPath` 只读字段 | 与现有 `TowerManager` 兼容 |
+| I-6 | 反作弊抽样上报层摘要 | 复用 8008，不改契约 |
+
+**修订**（因 4 人联机而必须改）：
+
+| # | 地图生成增补的原假设 | 本文修订 | 理由 |
+| --- | --- | --- | --- |
+| R-1 | “当前玩法是单人爬塔，无多人同图需求”（§1.4） | 4 人同 Run 必须同图；DS 是运行时布局权威 | 多客户端各自生成会碰撞/导航不一致 |
+| R-2 | 运行时由客户端 Python core 生成布局（§2.3） | 运行时改为 DS 加载/拼装；Python core 退居离线生产与黄金样本 | DS 打包 Python 风险高（RSK-001），且 DS 需要碰撞/导航权威 |
+| R-3 | A-2 推荐“全服同图”，未区分内容类型 | 拆成两口径：固定塔全服同图；无限塔按 Run 分叉、同队一致 | 固定塔可预烘焙；无限塔需要新鲜感与防背板 |
+| R-4 | A-1 “塔=有限 10 层”与“无尽”二选一 | 混合模型：32 座有限塔 + 赛季无限塔是两种 `tower.kind` | 直接匹配新需求 |
+| R-5 | C-03 BOSS/精英节奏三套口径 | 统一：有限塔 Boss 在末层；无限塔每 10 层 Boss、每 5 层精英 | 消除三套规则 |
+| R-6 | C-04 怪物列表双产出 | DS 权威：8003 给怪物池/预算，DS 在层内布点；客户端只装配 | 解决“服务端怪 + 本地怪”两套 |
+| R-7 | C-14 运行时 1000ms 生成 + 装配余量不足 | 预烘焙/拼装 < 200ms + 装配 800ms | 给进场留出余量 |
+
+**新增冲突**（登记，不在本文改源）：
+
+| # | 冲突 | 证据 | 处置建议 |
+| --- | --- | --- | --- |
+| C-16 | 8004 身份不一致 | `service_config.json` 8004=SkillResonance；新需求 8004=ItemService | 先拍板 A-02/A-03；改配置与 CMake，不改端口 |
+| C-17 | `tower_climb.proto` 无 `tower_id`/`run_id`/`mode`/`tier` | `Server/Common/proto/tower_climb.proto` | 加法式扩展，见 §6.2 |
+| C-18 | `player_tower_progress` 以 `steam_id` 为唯一主键 | `DataLayer/MySQL/schema.sql` | 新建 v2 表，主键 `(steam_id, tower_id)`；旧表只读保留 |
+| C-19 | 地图生成增补以客户端为布局真相 | 增补 §1.4/§2.3 | 按 R-1/R-2 修订；需要地图生成文档同步升版 |
+| C-20 | 现有 `TowerGenerator` 使用 `std::random_device` | `Server/Services/TowerClimb/src/TowerGenerator.cpp` | 迁移 M-03 一并替换为确定性种子；无限塔不再由该生成器布局 |
+| C-21 | 现有 `LeaderboardManager` 使用全局 Redis key `leaderboard` | `Server/Services/Season/src/LeaderboardManager.cpp` | 改为按赛季/模式/人数/难度的分榜 key；旧 key 归档 |
+| C-22 | `GenerateFloorResponse.monster_ids` 为 `uint32`，manifest 怪物 id 为 string | proto + manifest 样例 | 增加 id 映射表；或新增 string 字段，旧字段保留兼容 |
+
+### 4.4 难度曲线
+
+难度由**数值曲线 + 机制密度 + 人数缩放 + 难度档**四部分组成，几何不随难度变化。
+
+**基础数值锚点**（建议初值，需战斗策划标定；层间按对数线性插值）：
+
+| 层 | 1 | 10 | 25 | 50 | 75 | 100 | 150 | 200 | 300 | 500 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 怪物生命倍率 | 1.00 | 2.20 | 5.00 | 14.0 | 30.0 | 62.0 | 210 | 650 | 4,200 | 60,000 |
+| 怪物伤害倍率 | 1.00 | 1.60 | 2.80 | 5.50 | 9.00 | 14.0 | 30.0 | 60.0 | 200 | 1,800 |
+| 机制预算（新增机制数） | 0 | 1 | 2 | 3 | 4 | 5 | 7 | 9 | 12 | 15 |
+
+**难度档倍率**：
+
+| Tier | 生命 | 伤害 | 掉落/积分 |
+| --- | --- | --- | --- |
+| NORMAL | ×1.00 | ×1.00 | ×1.00 |
+| HARD | ×1.35 | ×1.25 | ×1.30 |
+| NIGHTMARE | ×1.80 | ×1.55 | ×1.70 |
+
+**组队缩放**（`n` = 2–4）：
+
+```
+HP_mult   = 1 + 0.50 × (n - 1)     # 4 人 = 2.5×
+DMG_mult  = 1 + 0.25 × (n - 1)     # 4 人 = 1.75×
+Mechanic  = 基础机制预算 + (n >= 3 ? 1 : 0)
+Reward    = 1 + 0.15 × (n - 1)     # 4 人 = 1.45×
+```
+
+**曲线约束**：
+
+- 每 5 层精英、每 10 层 Boss；Boss 层机制数 +2，且必须有至少一个可打断/可躲机制；
+- 层数增长不能只堆血量：每 25 层引入一个新机制标签（环境、词缀、特殊怪），每 50 层做一次机制组合检查；
+- 软上限：300 层后数值增长趋缓，靠机制与词缀维持挑战，避免“只有数值”；
+- 单层最短通关时间用于反作弊下限（例如 `max(20s, 8s + 1.5s × floor)`），低于下限的结果进入 8008 隔离；
+- 难度表必须有 `difficulty_table_version`，写入 `tower_run` 与榜单记录，热修不追溯旧 Run。
+
+### 4.5 层记录
+
+| 数据 | 存储 | 粒度 | 保留 |
+| --- | --- | --- | --- |
+| Run 摘要 | MySQL `tower_run` | 每 Run 一行 | 热 90 天，归档 1 年 |
+| 成员快照 | MySQL `run_member` | 每 Run × 成员 | 随 Run |
+| 层检查点 | MySQL `run_floor_checkpoint`（或 Tcaplus） | 每 Run × 层 | 30 天，聚合后归档 |
+| 掉落事件 | MySQL `run_drop_event`（或 Tcaplus） | 每 Run × 掉落 | 30 天，入库后聚合 |
+| 赛季最佳 | MySQL `season_floor_record` | 每榜成员 × 赛季 × 模式 × 人数 × 难度 | 永久（归档） |
+| 榜单 | Redis ZSET + MySQL 归档 | Top N + 个人窗口 | 赛季 + 30 天 |
+| 遥测 | TcaplusDB（可选）/ MySQL | 采样 | 30 天 |
+
+**写入策略**：
+
+- 进度（`player_tower_progress_v2`）每层通关写一次，不依赖 Run 结束；
+- 赛季最佳只在 Run 结算时更新，避免中途退出刷记录；
+- 层检查点用于崩溃恢复，不直接作为榜单依据；
+- 所有写操作带 `run_id` 幂等键，重复提交返回首次结果。
+
+### 4.6 排行榜
+
+**榜单数量**：
+
+- 单人：3 个（NORMAL/HARD/NIGHTMARE）；
+- 组队：3 档 × 3 种人数（2/3/4）= 9 个；
+- 合计 12 个主榜；如需“全组队”总览，由三个分榜前端聚合展示，不新增混合榜。
+
+**成员口径**：
+
+| 模式 | ZSET member | 说明 |
+| --- | --- | --- |
+| SOLO | `steam_id` | 每人一行 |
+| COOP | `team_key = SHA-256(sorted(steam_ids).join(","))` 取前 16 字节（hex） | 固定阵容一行；换人即新队，避免同一玩家出现在大量队伍行 |
+
+**分数编码**（Redis ZSET，double 安全范围）：
+
+```
+score = floor_reached × 1,000,000 + (999,999 - min(elapsed_sec, 999,999))
+```
+
+- 层数优先；同层用时短者分数高；
+- `floor_reached` 上限 10 万层时，`score < 1e11`，远小于 2^53，无精度问题；
+- 完全同分（同层同秒）时，MySQL 以 `achieved_at` 升序做最终裁决；Redis 仅用于快速 Top N；
+- 只允许“更好”覆盖：新分数必须严格大于旧分数，或同层用时更短；
+- 组队榜写入时保存 `roster_snapshot`（steam_id、slot、职业/流派摘要），便于展示与申诉。
+
+**读取**：
+
+- Top 100：`ZREVRANGE`；
+- 自己附近：`ZREVRANK` + 窗口；
+- 好友榜：8007 取好友列表后过滤，不在 Redis 建好友榜；
+- 响应 P99 ≤ 50ms；热点榜单本地缓存 5s。
+
+**Steam 排行榜**：
+
+- **只同步单人榜**。Steam Leaderboard 的模型是“每个用户一个分数”，无法表达队伍；强行同步会造成队长独占或重复。
+- 组队榜只在游戏内展示；如需 Steam 曝光，可把每名成员的“个人最高层”同步到单人榜，但这会与单人榜口径混淆，默认不做。
+- Steam 同步失败不回滚游戏内榜；由 8005 重试并记录。
+
+**赛季结束**：
+
+- 冻结：停止新 Run，榜单只读；
+- 归档：Top 1000 + 所有有成绩的玩家写入 `season_leaderboard_archive`；
+- 发奖：按归档快照发放，不在线玩家走邮件；
+- 清理：Redis 榜单键 TTL 30 天，之后只能查归档。
+
+### 4.7 赛季生命周期与无限塔开关
+
+| 阶段 | 无限塔行为 | 榜单行为 |
+| --- | --- | --- |
+| 预热 | 可见、可查看规则、不可开局 | 空榜/预览 |
+| 进行中 | 可开局；`season_id + tower_id + tier` 锁定在 Run | 实时更新 |
+| 冻结（结束时刻） | 停止新 Run；已在 Run 中允许最多 30 分钟完成 | 只读，最终排名快照 |
+| 归档 | 塔入口关闭；内容包保留 | 写归档表，发奖 |
+
+规则：
+
+- Run 创建时记录 `season_id`；结算时 8005 只接受与当前赛季一致的 Run（冻结期接受“结束前创建”的 Run）；
+- 赛季切换时，旧 Run 不允许写入新赛季榜；
+- 赛季内容版本（`content_version`、`mapgen_version`、`difficulty_table_version`、`loot_snapshot_sha`）随 Run 冻结，不因热修改变；
+- 若赛季中必须热修难度，采用“新版本只影响新 Run”，旧 Run 继续用旧版本，榜单记录版本号并在前端标注。
+
+### 4.8 反作弊口径（无限塔）
+
+| 检测 | 规则 | 动作 |
+| --- | --- | --- |
+| 最短通关时间 | 低于 §4.4 下限 | 结果标记 `QUARANTINED`，不上榜，人工复核 |
+| DPS/承伤异常 | 超出同层同难度 P99.9 的 N 倍 | 采样上报 8008，累计触发隔离 |
+| 层数跃迁 | 单次 Run 层数增长超过理论上限 | 直接隔离 |
+| 掉落异常 | 8004 复算拒绝率 > 阈值 | 隔离 + 审计 DS/版本 |
+| 重连滥用 | 短时间频繁掉线重连 | 观察名单，不直接封禁 |
+| 客户端完整性 | EAC/VAC 未通过 | 禁止进入排名模式（非排名可玩） |
+| 多人共号/代打 | 设备/IP/行为聚类 | 人工审核，确认后处罚 |
+
+---
+
+## 5. 与 8003、8004 的接口关系（问题 5）
+
+### 5.1 TowerClimb 8003
+
+**定位**：塔内容目录 + 玩家进度 + 队伍/会话/运行编排 + 结算编排。它是 Run 状态的唯一所有者，也是 DS 的控制面。
+
+| 接口组 | 代表 RPC | 调用方 | 说明 |
+| --- | --- | --- | --- |
+| 塔目录 | `ListTowers`、`GetTowerDetail` | 客户端（经网关） | 返回 32 座塔、层数、解锁、赛季标记 |
+| 进度 | `GetTowerProgressV2(steam_id, tower_id)` | 客户端 | 每塔独立进度 |
+| 队伍 | `CreateParty`、`Invite`、`Join`、`Leave`、`Kick`、`SetReady`、`TransferLeader`、`Dissolve` | 客户端 | 1–4 人；Redis 热状态 |
+| 匹配 | `EnqueueCasual`、`CancelQueue`（可选） | 客户端 | 仅非排名主线；排名不开放随机补位 |
+| 运行 | `StartRun`、`GetRunState`、`ResumeRun`、`AbandonRun`、`GetJoinTicket` | 客户端 | 服务端生成 `run_id`/种子 |
+| DS 控制 | `RegisterDedicatedServer`、`Heartbeat`、`GetRunConfig`、`ReportFloorCheckpoint`、`SubmitRunResult` | DS | mTLS + server token；独立 service，便于限流 |
+| 层参数 | `GetFloorParams(run_id/tower_id, floor, tier, party_size)` | DS（或本地单人客户端） | 只返回难度/怪物池/机制预算/`floor_seed`，不返回布局 |
+
+**不做**：不存道具、不发奖、不写榜单、不做战斗计算。
+
+### 5.2 ItemService 8004
+
+**定位**：道具实例与背包的唯一写入方；掉落表与快照的唯一所有者；运行结算的入库执行者。
+
+| 接口组 | 代表 RPC | 调用方 | 说明 |
+| --- | --- | --- | --- |
+| 背包 | `GetInventory`、`GetItemInstance` | 客户端（经网关） | 分页、筛选 |
+| 装备/外观 | `EquipItem`、`UnequipItem`、`GetLoadout` | 客户端/8003 | 8003 聚合角色战力时读取 |
+| 掉落快照 | `GetLootSnapshot(season_id, tower_id, content_version)` / `GetLootSnapshot(snapshot_sha)` | 8003 / DS | 8003 取快照元数据，DS 取不可变快照内容（只读，校验哈希） |
+| 结算入库 | `CommitRunDrops(run_id, run_seed, snapshot_sha, checkpoints, pickup_events, result_sig)` | 8003 | 校验派生/可能集合/上限 + 幂等 + 返回 granted/rejected |
+| 回滚/补偿 | `RollbackRunDrops(run_id, reason)`、`GrantByMail` | 8003/运营 | 仅异常与补偿 |
+| 道具流水 | `GetItemLedger(steam_id, cursor)` | 客户端/运营 | 审计与客服 |
+
+**不做**：不知道 DS 地址、不持有运行状态、不计算层进度、不写榜单。
+
+### 5.3 调用矩阵
+
+| 调用方 → 被调方 | 8003 | 8004 | 8005 | 8008 | DS |
+| --- | --- | --- | --- | --- | --- |
+| 8003 | — | 快照/结算入库 | 提交结果/查榜 | 开局校验/结果审计 | RunConfig/票据 |
+| 8004 | 无（被动） | — | 无 | 可选上报异常 | 只读快照 |
+| 8005 | 无（被动） | 无 | — | 上榜资格 | 无 |
+| 8008 | 无（被动） | 无 | 无 | — | 遥测 |
+| DS | 控制面 | 快照（只读） | 无 | 异步遥测 | — |
+
+**禁止**：8004 → 8003 同步回调；8005 → 8003 写进度；DS 直写 MySQL；客户端直连 8004 做结算。
+
+### 5.4 关键时序：开局到结算
+
+```mermaid
+sequenceDiagram
+    participant C as 客户端
+    participant TC as 8003
+    participant IT as 8004
+    participant SE as 8005
+    participant AC as 8008
+    participant AL as DS Allocator
+    participant DS as DS
+
+    C->>TC: StartRun
+    TC->>SE: 校验赛季塔/档位
+    TC->>AC: 成员资格
+    TC->>IT: GetLootSnapshot
+    IT-->>TC: snapshot_sha
+    TC->>AL: Allocate(run_id)
+    AL-->>TC: ds_id + address
+    TC->>DS: GetRunConfig（DS 启动后）
+    DS->>IT: GetLootSnapshot(snapshot_sha)
+    TC-->>C: JoinTicket
+    C->>DS: 连接
+    loop 每层
+        DS->>TC: ReportFloorCheckpoint
+        TC->>TC: 更新进度
+    end
+    DS->>TC: SubmitRunResult(签名)
+    TC->>IT: CommitRunDrops
+    IT-->>TC: granted
+    TC->>SE: SubmitRunResult
+    SE->>AC: CheckEligibility
+    AC-->>SE: ELIGIBLE
+    SE->>SE: 写榜/赛季最佳
+    TC-->>C: 结算完成
+```
+
+### 5.5 幂等、超时与错误码
+
+| 接口 | 幂等键 | 超时 | 重试 | 失败语义 |
+| --- | --- | --- | --- | --- |
+| `StartRun` | `(party_id, client_request_id)` | 5s | 不自动重试 | 返回明确原因；不产生半开 Run |
+| `Allocate` | `run_id` | 3s | 2 次 | Run FAILED |
+| `GetRunConfig` | `run_id + ds_id` | 2s | 3 次 | DS 启动失败，回收实例 |
+| `ReportFloorCheckpoint` | `(run_id, floor_index)` | 1s | 3 次（异步） | 进 outbox；不阻塞战斗 |
+| `SubmitRunResult` | `run_id` | 5s | 3 次 | 进 outbox；不重复发奖 |
+| `CommitRunDrops` | `run_id`（批次）+ `(run_id, drop_uid)`（道具） | 5s | 3 次 | 进 outbox；道具延迟到账 |
+| `SubmitRunResult`（8005） | `run_id` | 3s | 3 次 | 榜单延迟；不回滚进度 |
+| `CheckEligibility` | `steam_id + run_id` | 200ms | 1 次 | fail-closed，排队重试 |
+
+**建议错误码段**（具体数值由 `ErrorCode` 统一分配）：
+
+| 段 | 含义 | 示例 |
+| --- | --- | --- |
+| 2xxx | 队伍/会话 | `PARTY_FULL`、`PARTY_NOT_READY`、`ALREADY_IN_RUN` |
+| 3xxx | 运行/票据 | `RUN_NOT_FOUND`、`TICKET_EXPIRED`、`ROSTER_MISMATCH` |
+| 4xxx | 内容/赛季 | `TOWER_LOCKED`、`SEASON_INACTIVE`、`TIER_NOT_AVAILABLE` |
+| 5xxx | 结算/道具 | `RESULT_SIG_INVALID`、`DROP_REPLAY_MISMATCH`、`DUPLICATE_SETTLE` |
+| 6xxx | 反作弊 | `NOT_ELIGIBLE`、`BANNED` |
+
+### 5.6 数据所有权
+
+| 数据 | 唯一写入方 | 只读方 |
+| --- | --- | --- |
+| `tower_definition` / `tower_branch` / `season_tower` | 8003（目录）/ 8005（赛季绑定） | 全服务 |
+| `party` / `party_member` | 8003 | 8005（只读阵容） |
+| `tower_run` / `run_member` / `run_floor_checkpoint` | 8003 | 8004/8005/8008 |
+| `player_tower_progress_v2` | 8003 | 8001/8005 |
+| `item_instance` / `item_ledger` / `item_drop_snapshot` | 8004 | 8003/8006 |
+| `season_floor_record` / `season_leaderboard_archive` | 8005 | 8003/8008/8007 |
+| `violation_records` / `player_anti_cheat_status` | 8008 | 8003/8005/8007 |
+
+---
+
+## 6. proto / schema 变更清单与迁移顺序（问题 4）
+
+> 本节只给方案，**不修改任何契约文件**。所有变更以“加法优先、旧字段保留、版本并存”为原则。
+
+### 6.1 原则
+
+| # | 原则 | 说明 |
+| --- | --- | --- |
+| P-1 | 加法优先 | 只加字段/消息/RPC；不改既有字段编号与语义 |
+| P-2 | 新服务独立文件 | `session.proto`、`item.proto` 新增；旧客户端不受影响 |
+| P-3 | 语义变更用新 RPC | 例如 `GetTowerProgressV2`，旧 `GetTowerProgress` 保留至少一个赛季 |
+| P-4 | 表结构只增不改 | 不改 `player_tower_progress` 主键；新建 v2 表并双写 |
+| P-5 | 版本随 Run 冻结 | `content_version`/`mapgen_version`/`difficulty_table_version`/`loot_snapshot_sha` |
+| P-6 | 先影子后生效 | 掉落复算、榜单写入先 shadow，再切主 |
+
+### 6.2 proto 变更清单
+
+| 文件 | 变更 | 内容 | 兼容性 |
+| --- | --- | --- | --- |
+| `session.proto`（新增） | 新 service `PartyService` | 队伍 CRUD/准备/邀请/转移队长/解散 | 全新，无兼容问题 |
+| `session.proto`（新增） | 新 service `RunControlService` | DS 注册/心跳/RunConfig/检查点/提交结果 | 仅 DS 使用，mTLS |
+| `tower_climb.proto` | 扩展 `TowerClimbService` | `ListTowers`、`GetTowerDetail`、`GetTowerProgressV2`、`GetFloorParams` | 加法 |
+| `tower_climb.proto` | 扩展 `GetTowerProgressRequest` | `tower_id`（默认空=旧主线） | 加法 |
+| `tower_climb.proto` | 扩展 `GenerateFloorRequest/Response` | 请求加 `tower_id/run_id/branch_id/party_size/difficulty_tier`；响应加 `floor_seed/content_version/difficulty_params/monster_pool` | 加法；旧字段保留，语义降级为“参数回执” |
+| `tower_climb.proto` | 扩展 `CompleteFloorRequest` | `run_id`、`party_size`、`tier`、`elapsed_ms`、`checkpoint_digest` | 加法；旧客户端仍可用 |
+| `season.proto` | 扩展 | `GetSeasonTowers`、`RegisterSeasonTower`、`GetLeaderboardV2`（`season_id/mode/party_size/tier/page`）、`SubmitRunResult` | 加法 |
+| `season.proto` | 扩展 `LeaderboardEntry` | `party_size`、`difficulty_tier`、`elapsed_ms`、`roster`、`run_id`、`content_version` | 加法 |
+| `item.proto`（新增） | 新 service `ItemService` | `GetInventory`、`GetLoadout`、`GetLootSnapshot`、`CommitRunDrops`、`RollbackRunDrops`、`GrantByMail` | 全新；8004 从 SkillResonance 切换 |
+| `anti_cheat.proto` | 扩展 | `ReportRunSummary`、`CheckRunEligibility`、`ReportCombatMetrics` | 加法 |
+| `steam.proto` | 可选扩展 | `CreateLobbyTicket`/`GetFriends`（如果 8007 代建 Lobby） | 加法，可延后 |
+
+**关键 IDL 示意**（仅示意，不落盘）：
+
+```protobuf
+// session.proto（新增，示意）
+service PartyService {
+  rpc CreateParty (CreatePartyRequest) returns (CreatePartyResponse);
+  rpc JoinParty   (JoinPartyRequest)   returns (JoinPartyResponse);
+  rpc SetReady    (SetReadyRequest)    returns (SetReadyResponse);
+  rpc LeaveParty  (LeavePartyRequest)  returns (LeavePartyResponse);
+  rpc GetParty    (GetPartyRequest)    returns (GetPartyResponse);
+}
+
+service RunControlService {
+  rpc RegisterDedicatedServer (RegisterDsRequest) returns (RegisterDsResponse);
+  rpc Heartbeat               (HeartbeatRequest)  returns (HeartbeatResponse);
+  rpc GetRunConfig            (GetRunConfigRequest) returns (GetRunConfigResponse);
+  rpc ReportFloorCheckpoint   (FloorCheckpointRequest) returns (FloorCheckpointResponse);
+  rpc SubmitRunResult         (RunResultRequest) returns (RunResultResponse);
+}
+```
+
+```protobuf
+// item.proto（新增，示意）
+service ItemService {
+  rpc GetInventory     (GetInventoryRequest) returns (GetInventoryResponse);
+  rpc GetLootSnapshot  (LootSnapshotRequest) returns (LootSnapshotResponse);
+  rpc CommitRunDrops   (CommitDropsRequest)  returns (CommitDropsResponse);
+  rpc RollbackRunDrops (RollbackDropsRequest) returns (RollbackDropsResponse);
+}
+```
+
+### 6.3 schema 变更清单
+
+> 不改 `player_tower_progress`、`steam_leaderboards` 等既有表结构；新增表通过迁移脚本创建，旧表保留只读。
+
+| 表 | 主键 | 关键字段 | 归属 | 用途 |
+| --- | --- | --- | --- | --- |
+| `tower_definition` | `tower_id` | `kind`、`floor_count`、`boss_floor`、`elite_interval`、`theme_id`、`content_version`、`unlock_tower_id`、`status` | 8003 | 32 座塔 + DLC/赛季塔目录 |
+| `tower_branch` | `(tower_id, branch_id)` | `parent_floor`、`kind`、`depth_ratio`、`area_scale` | 8003 | 支线定义 |
+| `season_tower` | `(season_id, tower_id)` | `mode`、`tier_mask`、`start_time`、`end_time`、`precompute_floor_limit` | 8005 | 赛季塔启用 |
+| `party` | `party_id` | `leader_steam_id`、`state`、`created_at`、`updated_at` | 8003 | 队伍 |
+| `party_member` | `(party_id, steam_id)` | `slot`、`state`、`joined_at` | 8003 | 队伍成员 |
+| `tower_run` | `run_id` | `party_id`、`tower_id`、`season_id`、`mode`、`party_size`、`tier`、`state`、`ds_id`、`run_seed`、`content_version`、`mapgen_version`、`difficulty_table_version`、`loot_snapshot_sha`、`started_at`、`ended_at`、`result_sig`、`fail_reason` | 8003 | 运行主表 |
+| `run_member` | `(run_id, steam_id)` | `slot`、`state`、`joined_at`、`left_at`、`disconnect_at`、`reconnect_count` | 8003 | 成员快照 |
+| `run_floor_checkpoint` | `(run_id, floor_index)` | `cleared_at`、`elapsed_ms`、`alive_bitmap`、`boss_killed`、`digest` | 8003 | 崩溃恢复/审计 |
+| `run_drop_event` | `(run_id, drop_uid)` | `floor_index`、`source_uid`、`item_id`、`owner_steam_id`、`picked_at` | 8003（采集）/ 8004（读取校验） | 掉落事件 |
+| `player_tower_progress_v2` | `(steam_id, tower_id)` | `current_floor`、`highest_floor`、`total_play_time`、`total_defeats`、`in_progress`、`last_save_time` | 8003 | 每塔独立进度 |
+| `season_floor_record` | `(season_id, mode, party_size, tier, owner_key)` | `best_floor`、`best_elapsed_ms`、`best_run_id`、`roster_json`、`achieved_at`、`eligibility` | 8005 | 赛季最佳/榜单源 |
+| `season_leaderboard_archive` | `(season_id, mode, party_size, tier, rank)` | `owner_key`、`floor_reached`、`elapsed_ms`、`run_id`、`roster_json` | 8005 | 赛季归档 |
+| `item_drop_snapshot` | `(version, season_id, tower_id)` | `sha256`、`payload_json`、`created_at` | 8004 | 不可变掉落表快照 |
+| `item_instance` | `instance_id` | `steam_id`、`item_id`、`bound`、`source`、`run_id`、`drop_uid`、`state`、`created_at` | 8004 | 道具实例；唯一 `(run_id, drop_uid)` |
+| `item_ledger` | `id` | `steam_id`、`instance_id`、`change_type`、`delta`、`ref`、`created_at` | 8004 | 道具流水 |
+| `idempotency_key` | `(scope, key)` | `response_hash`、`created_at`、`expire_at` | 通用 | 幂等 |
+| `outbox_event` | `id` | `aggregate_id`、`type`、`payload`、`state`、`retry_count`、`next_retry_at` | 8003/8005 | 异步重试 |
+
+**`tower_run` 示例（示意，不落盘）**：
+
+```sql
+CREATE TABLE tower_run (
+  run_id           BINARY(16)      NOT NULL,
+  party_id         BINARY(16)      NOT NULL,
+  tower_id         VARCHAR(32)     NOT NULL,
+  season_id        INT UNSIGNED    NOT NULL DEFAULT 0,
+  mode             TINYINT UNSIGNED NOT NULL,      -- 0 SOLO, 1 COOP
+  party_size       TINYINT UNSIGNED NOT NULL,
+  difficulty_tier  TINYINT UNSIGNED NOT NULL,      -- 0 N, 1 H, 2 NM
+  state            TINYINT UNSIGNED NOT NULL,
+  ds_id            VARCHAR(64)     NOT NULL DEFAULT '',
+  run_seed         BIGINT UNSIGNED NOT NULL,
+  content_version  VARCHAR(32)     NOT NULL,
+  mapgen_version   VARCHAR(32)     NOT NULL,
+  difficulty_table_version VARCHAR(32) NOT NULL,
+  loot_snapshot_sha CHAR(64)       NOT NULL,
+  started_at       BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  ended_at         BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  result_sig       VARBINARY(128)  NOT NULL DEFAULT '',
+  fail_reason      VARCHAR(255)    NOT NULL DEFAULT '',
+  PRIMARY KEY (run_id),
+  INDEX idx_party (party_id),
+  INDEX idx_season_tower (season_id, tower_id),
+  INDEX idx_state (state)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+### 6.4 Redis key 设计
+
+| Key | 类型 | 内容 | TTL |
+| --- | --- | --- | --- |
+| `party:{party_id}` | Hash | 队伍状态、队长、成员槽位、版本 | 24h |
+| `player_party:{steam_id}` | String | 当前 `party_id` | 24h |
+| `run:{run_id}` | Hash | Run 状态、DS、票据版本、最后心跳 | 7d |
+| `run_ticket:{nonce}` | String | 票据单次使用标记 | 5min |
+| `ds:{ds_id}` | Hash | 地址、容量、版本、心跳 | 30s |
+| `lb:{season}:{mode}:{size}:{tier}` | ZSET | 榜单 | 赛季+30d |
+| `eligibility:{steam_id}` | String | 8008 资格缓存 | 60s |
+| `season:{season_id}` | Hash | 当前赛季状态/塔列表 | 1h |
+| `idem:{scope}:{key}` | String | 幂等响应 | 24h |
+
+**旧 key**：`leaderboard` 保留只读 30 天，迁移完成后删除；不再写入。
+
+### 6.5 迁移顺序
+
+按“契约 → 数据 → 服务 → 联机 → 排名 → 收尾”推进，每一步都有门禁与回滚：
+
+| 步骤 | 动作 | 前置 | 门禁 | 回滚 |
+| --- | --- | --- | --- | --- |
+| M0 | 冻结版本：新建 `contract_version=2`、`content_version`、`mapgen_version`、`difficulty_table_version`；加 feature flag | 无 | 文档评审通过 | 无（纯标记） |
+| M1 | 新增 `session.proto`、`item.proto`；对 `tower_climb/season/anti_cheat` 做加法扩展；跑 protoc 与兼容性检查 | M0 | 旧客户端可编译、旧字段不破；proto lint 通过 | 删除新文件/字段（未上线） |
+| M2 | 新建 §6.3 表（只增不改）；实现双写 `player_tower_progress_v2` + 旧表 | M1 | 双写差异 < 0.1%；回填校验通过 | 关双写，旧表仍可用 |
+| M3 | 8004 身份切换：共鸣并入 8002；部署 ItemService 8004；`service_config.json` 改名不改端口 | M2 | 8004 健康检查、背包/快照接口通过；8002 共鸣回归通过 | 回切 8004=SkillResonance（保留旧镜像） |
+| M4 | 8003 内实现 Party/Session/Run 模块 + `AllocationPort`（开发环境静态 DS 池） | M1 | 单人固定塔 1 层跑通；票据校验通过 | 关 feature flag |
+| M5 | 4 人联机固定塔：DS 权威、检查点、断线重连 | M4 | 4 人同 Run 通关；重连 180s 内恢复；无重复进度 | 关 4 人 flag，回单人 |
+| M6 | 掉落流水线：快照 + DS roll + 8004 复算；先 shadow（只记日志不入库） | M5 | 复算一致率 100%；重复结算不重复发 | 关 shadow/切回直发 |
+| M7 | 赛季有限塔 + 无限塔前 K 层预烘焙；单人榜 shadow → live | M6 | 预烘焙 manifest 校验；榜单口径正确；隔离规则生效 | 关榜单写入 |
+| M8 | 组队榜（2/3/4 人 × 3 档）；Steam 单人榜同步 | M7 | 分榜正确；队伍签名稳定；Steam 同步幂等 | 停同步/回滚榜单版本 |
+| M9 | 归档与收尾：旧 `leaderboard` key 只读、旧进度表只读、赛季归档 | M8 | 归档完整；旧接口仍可读；监控无异常 | 保留双写一赛季 |
+
+**顺序理由**：
+
+- 先契约后代码：避免“先写实现再改 proto”造成返工；
+- 先数据后服务：v2 表与双写先就位，8003 才能安全切换；
+- 先单人后多人：4 人问题最多，先用单人验证 DS 控制面；
+- 先影子后生效：掉落与榜单是资损/公信力高风险，必须 shadow；
+- 最后才停旧口径：旧客户端/旧赛季数据需要一个赛季的兼容窗口。
+
+### 6.6 回滚与兼容
+
+| 场景 | 回滚动作 |
+| --- | --- |
+| 新 proto 导致旧客户端异常 | 新 RPC 走独立 service/字段；旧客户端不调用即不受影响 |
+| 双写差异 | 关双写，以旧表为准；v2 表保留待修 |
+| 8004 切换失败 | 回切 SkillResonance 镜像；道具写入暂停，结算进 outbox |
+| DS 分配不稳定 | 降级为单人本地（仅非排名）；排名模式暂停开局 |
+| 掉落复算不一致 | 停 Commit，保留事件；人工核对后补发 |
+| 榜单异常 | 冻结榜单，按 `season_floor_record` 重算；Redis 可重建 |
+
+---
+
+## 7. 部署与平台
+
+### 7.1 进程与端口
+
+| 组件 | 端口/协议 | 扩容方式 | 备注 |
+| --- | --- | --- | --- |
+| 8001–8008 | gRPC + mTLS | 无状态水平扩容；8003 的 Party/Run/DS 状态必须落共享 Redis + MySQL，不依赖粘性会话 | 端口不变 |
+| 8003 RunControl | gRPC + mTLS，独立监听 | 与 8003 同进程，可独立限流；DS 心跳可落任意实例 | 仅 DS 可达 |
+| DS | UDP 游戏端口 + 查询端口 | Agones/云游戏服务器池 | 不在 8001–8008 内 |
+| Allocator | Agones CRD/云 API | 基础设施 | 8003 通过 `AllocationPort` 调用 |
+| MySQL/Redis | 内网 | 主从/集群 | 8003 的 Run 状态需 Redis 持久化 + MySQL 落库 |
+
+### 7.2 平台结论
+
+- **客户端**：Win64，单平台交付。`TargetPlatforms: Windows` 与 Build.cs 的 Win64 Steam SDK 路径保持不变。Steam Deck（Linux）客户端不在本里程碑承诺。
+- **DS**：首期 Win64，复用 MSVC 2022 工具链，降低打包风险；Linux DS 作为第二阶段专项，前置条件：
+  - 运行时不含 Python/扩散依赖（本文已满足）；
+  - FMOD/Steamworks 的 Linux 原生库可用；
+  - 拼装器使用定点/整数，跨平台逐位一致；
+  - Agones/Linux 镜像与日志链路验证通过。
+- **为什么 DS 首期不用 Linux**：当前仓库服务端按 Windows/MSVC 编写，Linux 未验证；在“8 进程尚不可构建”的阶段同时引入 Linux DS 会把构建问题叠加。先 Win64 打通端到端，再评估 Linux 成本。
+
+### 7.3 容量与性能预算
+
+| 项 | 目标 |
+| --- | --- |
+| DS tick | 30Hz |
+| 单 DS 承载 | 首期 1 个 Run（1–4 人）；稳定后评估多 Run |
+| 单客户端下行 | ≤ 64 KB/s（相关性裁剪后） |
+| 单客户端上行 | ≤ 8 KB/s |
+| StartRun → 可操作 | ≤ 10s（不含内容下载） |
+| 分配 DS | P99 ≤ 3s |
+| 层切换 | ≤ 2s（预烘焙）/ ≤ 3s（拼装） |
+| 心跳 | 5s/次；15s 丢失判 unhealthy |
+| 结算 | P99 ≤ 2s（不含异步重试） |
+| 榜单读 | P99 ≤ 50ms |
+| 8003 会话 RPC | P99 ≤ 100ms |
+
+### 7.4 可观测性
+
+- 全链路带 `run_id`、`party_id`、`steam_id`、`season_id`、`tower_id`、`floor_index`；
+- 指标：开局成功率、分配耗时、DS 心跳丢失率、重连率、结算成功率、掉落复算拒绝率、榜单写入延迟、隔离率；
+- 日志：结构化 JSON，敏感字段脱敏；保存 30 天；
+- 告警：DS 无容量、结算积压、复算拒绝率突增、榜单写入失败、赛季切换失败。
+
+---
+
+## 8. 风险与待拍板
+
+### 8.1 风险
+
+| ID | 风险 | 概率 | 影响 | 响应 |
+| --- | --- | --- | --- | --- |
+| R-01 | 8004 身份冲突未拍板，导致接口返工 | 高 | 高 | 先评审 A-02/A-03；未定前不落 8004 代码 |
+| R-02 | 地图生成增补以客户端为布局真相，与 4 人权威冲突 | 高 | 高 | 按 §4.3 修订；地图生成文档升版并补 DS 装配章节 |
+| R-03 | 拼装器模块库多样性不足，无限塔观感重复 | 中 | 中 | 提高模块数量/旋转/装饰变体；前 K 层预烘焙兜底 |
+| R-04 | 单人排名也走 DS，服务器成本高 | 高 | 中 | 评估排队/合服/按赛季限时；必要时只对前 N 名保存 DS 成绩 |
+| R-05 | UE5.3 4 人同步与技能 GAS 预测复杂度 | 中 | 高 | 先做 4 人垂直切片；限制同屏怪物/特效；性能门禁 |
+| R-06 | proto 加法扩展仍可能破坏旧客户端序列化 | 低 | 中 | 独立 service/字段；兼容性测试；灰度 |
+| R-07 | 双写漂移导致进度不一致 | 中 | 中 | 差异监控、回填脚本、以 v2 为准的切换门禁 |
+| R-08 | 断线重连被用于规避死亡 | 中 | 中 | 驻留状态、战斗计时不重置、频繁重连进观察名单 |
+| R-09 | 掉落复算与 DS 版本不一致 | 中 | 高 | 快照哈希随 Run 冻结；版本不匹配拒绝结算并告警 |
+| R-10 | TcaplusDB 客户端缺失 | 高 | 低 | V2.1 用 MySQL/Redis，接口留扩展点 |
+| R-11 | 内容热修破坏榜单可比性 | 中 | 中 | 版本随 Run 冻结；新版本只影响新 Run；前端标注 |
+| R-12 | 8003 同时承担会话与内容，故障域过大 | 中 | 中 | 模块隔离、独立限流、拆分触发条件（§2.2） |
+
+### 8.2 待拍板
+
+| # | 事项 | 建议 | 影响 |
+| --- | --- | --- | --- |
+| Q-1 | 8004 改为 ItemService，共鸣并入 8002 | **建议通过** | 本文全部 8004 接口 |
+| Q-2 | 无限塔预烘焙层数 K | 建议 K=500，按内容包体积调整 | 观感、包体、运行时拼装比例 |
+| Q-3 | 单人排名是否强制 DS | **建议强制**；非排名主线可本地 | 成本 vs 榜单公信力 |
+| Q-4 | 组队榜是否允许随机匹配补位 | **建议不允许**，仅预组队 | 公平性、匹配时长 |
+| Q-5 | 主线塔是否加速通榜 | 建议首期不做；要做则主线也走 DS | 成本、范围 |
+| Q-6 | Linux DS 时间点 | 第二阶段专项，先 Win64 | 部署成本、SteamOS 支持 |
+| Q-7 | 掉落未拾取是否补发 | 建议不补发（仅已拾取入库） | 玩家体验 vs 经济控制 |
+| Q-8 | 赛季热修是否重置榜单 | 建议不重置，按版本标注 | 公平性、运营沟通 |
+
+---
+
+## 9. 验收要点
+
+| # | 验收项 | 通过标准 |
+| --- | --- | --- |
+| V-01 | 8 进程启动 | 8001–8008 全部可启动、健康检查通过、配置读取一致 |
+| V-02 | 单人固定塔 | 选择 32 座塔中任意一座，进入、通关、进度写 `(steam_id, tower_id)` |
+| V-03 | 4 人联机 | 4 人同 Run、同层、同几何；队伍准备/开局/结算完整 |
+| V-04 | 断线重连 | 180s 内重连恢复角色/层/怪物血量/掉落归属；超时 ABORTED |
+| V-05 | DS 权威 | 客户端改伤害/冷却/掉落无效；DS 校验拒绝异常 |
+| V-06 | 掉落幂等 | 同一 `run_id` 重复结算 10 次，道具数量不变 |
+| V-07 | 赛季无限塔 | 生成层、难度档、人数缩放正确；前 K 层预烘焙加载成功 |
+| V-08 | 榜单口径 | 单人/2/3/4 人 × 3 档共 12 个榜互不污染；同层用时排序正确 |
+| V-09 | 反作弊 | 低于最短时间/异常 DPS 的结果被隔离，不上公共榜；封禁账号不能开局 |
+| V-10 | 赛季切换 | 冻结后新 Run 被拒；旧 Run 结果归旧赛季；归档完整 |
+| V-11 | 兼容性 | 旧客户端（旧 proto）可继续使用旧接口；新客户端向后兼容 |
+| V-12 | 故障演练 | DS 杀死、全员掉线、8004/8005 宕机、重复提交，均有确定结果且不资损 |
+
+---
+
+## 附录 A：状态与字段速查
+
+### A.1 Run 状态
+
+| 状态 | 含义 | 允许的下一步 |
+| --- | --- | --- |
+| CREATED | 已创建，未分配 | ALLOCATING / FAILED |
+| ALLOCATING | 正在分配 DS | ALLOCATED / FAILED |
+| ALLOCATED | 已分配，DS 未就绪 | LOADING / FAILED |
+| LOADING | DS 拉配置、加载层 | ACTIVE / FAILED |
+| ACTIVE | 战斗进行中 | SETTLING / ABORTED |
+| SETTLING | 结算中 | SETTLED / FAILED |
+| SETTLED | 完成 | 终态 |
+| ABORTED | 中止（掉线/心跳丢失） | 终态，可保留进度 |
+| FAILED | 失败（分配/加载/结算） | 终态 |
+
+### A.2 榜单 Key 速查
+
+```
+lb:{season_id}:solo:1:{N|H|NM}
+lb:{season_id}:coop:2:{N|H|NM}
+lb:{season_id}:coop:3:{N|H|NM}
+lb:{season_id}:coop:4:{N|H|NM}
+```
+
+### A.3 关键字段来源
+
+| 字段 | 来源 | 是否可信 |
+| --- | --- | --- |
+| `run_id` | 8003 CSPRNG | 是 |
+| `run_seed` | 8003 派生 | 是（客户端不可提前获取） |
+| `floor_reached` | DS 检查点/结果 | 是（签名） |
+| `elapsed_ms` | DS 单调时钟 | 是（签名） |
+| `pickup_events` | DS | 是（签名 + 8004 校验） |
+| `result_sig` | DS | 是（8003 校验） |
+| `eligibility` | 8008 | 是（服务端规则） |
+| `content_version` | 8003/内容包 | 是 |
+
+---
+
+## 修订记录
+
+| 版本 | 日期 | 修订 | 作者 |
+| --- | --- | --- | --- |
+| v1.0 | 2026-12-21 | 初稿：4 人联机会话/队伍/匹配/进场/重连归属；DS 战斗与掉落权威；赛季无限塔生成/难度/种子/记录/榜单；proto/schema 变更清单与迁移顺序；8003/8004 接口关系 | 架构 |
