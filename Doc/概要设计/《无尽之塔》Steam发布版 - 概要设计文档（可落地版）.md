@@ -2,6 +2,11 @@
 
 本文档为《无尽之塔》Steam发布版（PC端为主，兼容SteamOS/Linux）的概要设计文档，基于《无尽之塔》Steam发布版需求说明文档编制，明确系统总体架构、核心模块设计、技术选型落地、接口设计、数据设计、部署设计及安全设计，作为详细设计、开发实施、测试验收的核心依据，确保设计方案可落地、可执行，贴合需求目标，同时兼顾开发效率、系统稳定性与Steam平台适配要求。
 
+> **文档状态（V2，2026-12）**：玩法已调整为“开放大世界 + 32 座塔 + 塔之石 / 天赋 / 掉落 / 合成”。
+> 本文第 3.3 节“爬塔玩法”、第 6.1 节“爬塔数据表”以及第 3.1/3.4 节中与“单塔层数”绑定的描述，仍为旧的单人单塔按层爬基线，仅作为历史设计参考。
+> 服务边界、共享契约、数据所有权与迁移顺序以《无尽之塔》Steam发布版 - 开放世界服务边界与共享契约（V2）为准。
+> 现有 8001–8008 端口在 P2 切换前保持不变；V2 目标拓扑见 `Server/Config/service_topology_v2.json`。
+
 # 一、文档概述
 
 ## 1.1 文档目的
@@ -49,6 +54,30 @@
 4. 服务器将处理结果反馈至客户端，同时更新数据层的玩家数据，同步至Steam云存档；
 5. 若触发Steam相关操作（成就解锁、排行榜更新），服务器通过Steam接口同步数据至Steam平台；
 6. 反作弊系统实时监控玩家行为与数据，发现作弊行为立即触发封禁机制，并记录日志。
+
+## 2.3 服务边界与共享契约（V2）
+
+玩法切换为“开放大世界 + 32 座塔 + 塔之石 / 天赋 / 掉落 / 合成”后，服务边界调整为仍是 **8 个进程、8001–8008**：
+
+| 端口 | 进程 | 承载契约 | V2 变化 |
+| --- | --- | --- | --- |
+| 8001 | `CharacterGrowthService` | `CharacterGrowthService` | 新增幂等 `GrantExperience` |
+| 8002 | `SkillSystemService` | `SkillSystemService` + `SkillResonanceService` | 共鸣并入，释放 8004 |
+| 8003 | `TowerClimbService` | `TowerClimbService` + `WorldTowerService` | 新增开放世界 / 32 塔 / 塔实例 / 塔之石 / 天赋 |
+| 8004 | `ItemService` | `ItemService` | 新增道具/背包/装备/钱包/掉落/合成 |
+| 8005 | `SeasonService` | `SeasonService` | 新增分塔排行榜 |
+| 8006 | `TradingService` | `TradingService` | 挂单按物品实例托管 |
+| 8007 | `SteamService` | `SteamService` | 不变 |
+| 8008 | `AntiCheatService` | `AntiCheatService` | 接收资产事件 |
+
+决策要点：
+
+- 道具、掉落、合成合并进**新增的 `ItemService`**，因为三者共享“物品实例 + 钱包”的同一事务边界；不并入角色成长服务，避免超级服务与写热点。
+- `SkillResonanceService` 合并进 `SkillSystemService`，因为共鸣是技能标签的纯计算，唯一状态是图鉴解锁记录；合并后释放 8004 给 `ItemService`。
+- `TowerClimbService` 进程与二进制名保留，在同一进程内新增 `WorldTowerService` 契约，保证旧客户端与旧 RPC 在切换期可用。
+- 既有 13 张表不改，V2 只追加 34 张表；所有写 RPC 带 `op_id` 幂等，跨服务不做分布式事务。
+
+完整端口切换顺序、数据所有权矩阵、schema/proto 变更与回滚方案见《无尽之塔》Steam发布版 - 开放世界服务边界与共享契约（V2）。
 
 # 三、核心模块概要设计
 

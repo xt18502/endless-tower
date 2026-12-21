@@ -11,6 +11,38 @@
 - **数据层**：MySQL 8.0+、Redis 6.0+、TcaplusDB
 - **部署**：Steam Pipe、阿里云/腾讯云
 
+## 服务边界（V2 开放世界契约）
+
+玩法已确定为“开放大世界 + 32 座塔 + 塔之石 / 天赋 / 掉落 / 合成”。目标态仍为 **8 个进程、8001–8008**，不新增第 9 个进程：
+
+| 端口 | 进程（二进制） | 承载契约 | 说明 |
+| --- | --- | --- | --- |
+| 8001 | `CharacterGrowthService` | `CharacterGrowthService` | 等级、属性、经验 |
+| 8002 | `SkillSystemService` | `SkillSystemService` + `SkillResonanceService` | 共鸣并入技能进程 |
+| 8003 | `TowerClimbService` | `TowerClimbService` + `WorldTowerService` | 开放世界 / 32 塔 / 塔实例 / 塔之石 / 天赋 |
+| 8004 | `ItemService` | `ItemService` | 道具/背包/装备/钱包/掉落/合成（新增） |
+| 8005 | `SeasonService` | `SeasonService` | 赛季、任务、分塔排行榜 |
+| 8006 | `TradingService` | `TradingService` | 挂单、交易、税，按物品实例托管 |
+| 8007 | `SteamService` | `SteamService` | 登录、成就、云存档 |
+| 8008 | `AntiCheatService` | `AntiCheatService` | 行为与资产风控 |
+
+- 运行时配置仍是 [`Server/Config/service_config.json`](Server/Config/service_config.json)，当前 8 个服务条目未改；
+- 目标拓扑与 P0–P3 切换顺序见 [`Server/Config/service_topology_v2.json`](Server/Config/service_topology_v2.json)；
+- 完整决策、数据所有权、迁移与回滚说明见 [《开放世界服务边界与共享契约（V2）》](Doc/概要设计/《无尽之塔》Steam发布版%20-%20开放世界服务边界与共享契约（V2）.md)。
+
+### 新增契约与迁移
+
+- 契约：`Server/Common/proto/common.proto`、`item.proto`、`world_tower.proto`；
+- 既有契约只做增量字段/RPC，`tower_climb.proto` 字段不变并标记 LEGACY；
+- 新表：34 张，纯追加，不改既有 13 张表；定义见 `DataLayer/MySQL/schema.sql` 的 V2 追加段；
+- 存量库迁移：`DataLayer/MySQL/migrations/002_open_world_contract.sql`；
+- 32 塔/天赋/掉落/合成种子：`DataLayer/MySQL/migrations/003_seed_open_world.sql`。
+
+```bash
+mysql -u root -p < DataLayer/MySQL/migrations/002_open_world_contract.sql
+mysql -u root -p < DataLayer/MySQL/migrations/003_seed_open_world.sql
+```
+
 ## 目录结构
 
 ```
@@ -41,25 +73,28 @@
 │   └── EndlessTower.uproject # UE5项目文件
 ├── Server/                 # 服务器代码
 │   ├── Services/           # 微服务
-│   │   ├── Character Growth/  # 角色成长服务
-│   │   ├── Skill System/      # 技能体系服务
-│   │   ├── Tower Climb/       # 爬塔玩法服务
-│   │   ├── Skill Resonance/   # 技能共鸣服务
-│   │   ├── Season/            # 赛季制服务
-│   │   ├── Trading/           # 自由交易服务
-│   │   ├── Steam/             # Steam平台适配服务
-│   │   └── AntiCheat/         # 反作弊服务
+│   │   ├── CharacterGrowth/   # 8001 角色成长
+│   │   ├── SkillSystem/       # 8002 技能体系（V2 同时承载共鸣）
+│   │   ├── TowerClimb/        # 8003 爬塔（V2 同时承载 WorldTowerService）
+│   │   ├── SkillResonance/    # 8004 共鸣（P2 后并入 8002）
+│   │   ├── Season/            # 8005 赛季
+│   │   ├── Trading/           # 8006 交易
+│   │   ├── Steam/             # 8007 Steam 适配
+│   │   ├── AntiCheat/         # 8008 反作弊
+│   │   └── Item/              # 8004 道具/掉落/合成（V2 新增，骨架待建）
 │   ├── Common/             # 公共代码
-│   └── Config/             # 配置文件
+│   │   ├── include/        # 公共头文件
+│   │   ├── src/            # 公共实现
+│   │   └── proto/          # 8 份既有契约 + common/item/world_tower
+│   └── Config/             # service_config.json（现行）+ service_topology_v2.json（计划）
 ├── DataLayer/              # 数据层
-│   ├── MySQL/              # MySQL配置与脚本
-│   ├── Redis/              # Redis配置与脚本
-│   └── TcaplusDB/          # TcaplusDB配置与脚本
-├── Deploy/                 # 部署相关
-│   ├── Docs/               # 部署文档
-│   └── Scripts/            # 部署脚本
+│   ├── MySQL/
+│   │   ├── schema.sql      # 基线 + V2 追加段
+│   │   └── migrations/     # 002 契约迁移、003 种子
+│   └── Redis/redis.conf    # Redis 配置
+├── Deploy/                 # 规划中，尚未落地
 └── Doc/                    # 设计文档
-    ├── 概要设计/            # 概要设计文档
+    ├── 概要设计/            # 含《开放世界服务边界与共享契约（V2）》
     ├── 详细设计/            # 详细设计文档
     └── 需求说明/            # 需求说明文档
 ```

@@ -1,0 +1,192 @@
+{
+  "contract_version": "v2",
+  "topology_epoch": 2,
+  "status": "planned",
+  "note": "本文件是 V2 目标拓扑与切换计划，不是当前运行时配置。P2 之前 service_config.json 保持原样，现有 8 进程不受影响。",
+  "service_config_source": "Server/Config/service_config.json",
+  "target_process_count": 8,
+  "target_port_range": [8001, 8008],
+  "services": [
+    {
+      "name": "CharacterGrowthService",
+      "binary": "CharacterGrowthService",
+      "port": 8001,
+      "host": "127.0.0.1",
+      "hosts_contracts": ["CharacterGrowthService"],
+      "dependencies": ["MySQL", "Redis"],
+      "change": "none",
+      "proto": ["character_growth.proto"]
+    },
+    {
+      "name": "SkillSystemService",
+      "binary": "SkillSystemService",
+      "port": 8002,
+      "host": "127.0.0.1",
+      "hosts_contracts": ["SkillSystemService", "SkillResonanceService"],
+      "dependencies": ["MySQL", "Redis"],
+      "change": "merge_resonance",
+      "proto": ["skill_system.proto", "skill_resonance.proto"]
+    },
+    {
+      "name": "WorldTowerService",
+      "binary": "TowerClimbService",
+      "port": 8003,
+      "host": "127.0.0.1",
+      "hosts_contracts": ["TowerClimbService", "WorldTowerService"],
+      "dependencies": ["MySQL", "Redis"],
+      "change": "extend_contract_keep_binary",
+      "proto": ["tower_climb.proto", "world_tower.proto", "common.proto", "item.proto"]
+    },
+    {
+      "name": "ItemService",
+      "binary": "ItemService",
+      "port": 8004,
+      "host": "127.0.0.1",
+      "hosts_contracts": ["ItemService"],
+      "dependencies": ["MySQL", "Redis"],
+      "change": "new_takes_over_8004",
+      "proto": ["item.proto", "common.proto"],
+      "note": "道具/背包/装备/钱包/掉落/合成；不依赖 TcaplusDB"
+    },
+    {
+      "name": "SeasonService",
+      "binary": "SeasonService",
+      "port": 8005,
+      "host": "127.0.0.1",
+      "hosts_contracts": ["SeasonService"],
+      "dependencies": ["MySQL", "Redis"],
+      "change": "add_tower_score",
+      "proto": ["season.proto"],
+      "note": "V2 新增分塔榜单；TcaplusDB 归档改为可选，不再阻塞启动"
+    },
+    {
+      "name": "TradingService",
+      "binary": "TradingService",
+      "port": 8006,
+      "host": "127.0.0.1",
+      "hosts_contracts": ["TradingService"],
+      "dependencies": ["MySQL", "Redis"],
+      "change": "item_instance_escrow",
+      "proto": ["trading.proto"],
+      "note": "挂单改为物品实例托管，旧 item_id 挂单保持兼容"
+    },
+    {
+      "name": "SteamService",
+      "binary": "SteamService",
+      "port": 8007,
+      "host": "127.0.0.1",
+      "hosts_contracts": ["SteamService"],
+      "dependencies": ["MySQL", "Redis"],
+      "change": "none",
+      "proto": ["steam.proto"]
+    },
+    {
+      "name": "AntiCheatService",
+      "binary": "AntiCheatService",
+      "port": 8008,
+      "host": "127.0.0.1",
+      "hosts_contracts": ["AntiCheatService"],
+      "dependencies": ["MySQL", "Redis"],
+      "change": "asset_events",
+      "proto": ["anti_cheat.proto"],
+      "note": "接收 DROP_GRANT / SYNTHESIS / TRADE_SETTLE 资产事件；TcaplusDB 改为可选"
+    }
+  ],
+  "cutover": {
+    "current_phase": "P0",
+    "phases": [
+      {
+        "id": "P0",
+        "name": "契约落地",
+        "actions": [
+          "合并 common.proto / item.proto / world_tower.proto",
+          "执行 002_open_world_contract.sql 与 003_seed_open_world.sql",
+          "现有 8 进程与 service_config.json 不变"
+        ],
+        "rollback": "不涉及运行时变更"
+      },
+      {
+        "id": "P1",
+        "name": "影子运行",
+        "actions": [
+          "ItemService 以 dev_port=8009 启动，仅内网灰度",
+          "旁路校验掉落/合成/背包读写，不接生产流量"
+        ],
+        "rollback": "停止 8009 进程即可"
+      },
+      {
+        "id": "P2",
+        "name": "端口切换",
+        "actions": [
+          "SkillSystemService 进程内同时注册 SkillSystemService 与 SkillResonanceService",
+          "把 SkillResonanceService 的服务发现地址从 8004 改为 8002",
+          "停止独立 SkillResonanceService 进程，释放 8004",
+          "启动 ItemService 监听 8004，客户端按服务名发现",
+          "WorldTowerService 随 TowerClimbService 进程上线 8003"
+        ],
+        "rollback": "ItemService 退回 8009；重启独立 SkillResonanceService 占用 8004；服务发现改回"
+      },
+      {
+        "id": "P3",
+        "name": "旧契约退役",
+        "actions": [
+          "所有客户端切到 WorldTowerService 后，TowerClimbService RPC 置为只读",
+          "旧 trade_listings.item_id 挂单自然过期后，Trading 只接受 item_instance_uid",
+          "评估是否删除独立 SkillResonance CMake 目标（proto 文件永久保留）"
+        ],
+        "rollback": "保留旧二进制与旧表，不回滚数据库"
+      }
+    ],
+    "config_switch": {
+      "resonance_mode": "embedded",
+      "resonance_embedded_port": 8002,
+      "item_service_port": 8004,
+      "item_service_dev_port": 8009,
+      "world_tower_contract_in_process": "TowerClimbService"
+    }
+  },
+  "data_ownership": {
+    "CharacterGrowthService": ["player_character"],
+    "SkillSystemService": ["player_skills", "player_proficiency", "player_resonance"],
+    "WorldTowerService": [
+      "world_zone",
+      "world_tower_placement",
+      "tower_definition",
+      "tower_stage",
+      "player_world_unlock",
+      "player_tower_unlock",
+      "player_tower_clear",
+      "tower_instance",
+      "tower_instance_participant",
+      "tower_instance_stage",
+      "tower_talent_tree",
+      "tower_talent_node",
+      "player_tower_talent",
+      "player_tower_talent_state",
+      "player_tower_progress"
+    ],
+    "ItemService": [
+      "item_template",
+      "item_instance",
+      "player_inventory",
+      "player_wallet",
+      "wallet_transaction",
+      "asset_operation",
+      "tower_stone_template",
+      "stone_affix_entry",
+      "drop_table",
+      "drop_table_entry",
+      "drop_binding",
+      "player_drop_pity",
+      "drop_grant",
+      "drop_grant_item",
+      "synthesis_recipe",
+      "synthesis_recipe_material",
+      "synthesis_record"
+    ],
+    "SeasonService": ["season_tasks", "season_tower_score"],
+    "TradingService": ["trade_listings", "trade_history", "trade_listing_asset"],
+    "SteamService": ["player_achievements", "player_cloud_saves", "steam_leaderboards"],
+    "AntiCheatService": ["player_anti_cheat_status", "violation_records"]
+  }
+}

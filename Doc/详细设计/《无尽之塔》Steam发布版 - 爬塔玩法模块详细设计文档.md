@@ -2,6 +2,21 @@
 
 本文档基于《无尽之塔》Steam发布版概要设计文档编制，作为独立核心模块详细设计文档，全面说明爬塔玩法模块的设计细节、子模块实现逻辑、接口定义、数据结构、异常处理、开发规范及测试要点，为开发人员提供精准开发依据，确保模块可落地、可测试、可集成，严格贴合概要设计框架与Steam发布需求，同时与角色成长模块、技能体系模块、道具模块、赛季制模块、战斗模块实现无缝联动，打造流畅、有挑战性且具趣味性的爬塔核心玩法。
 
+> **文档状态（V2，已被取代）**：本文描述的是旧的“单人单塔、按层无限爬”方案。新玩法为“开放大世界 + 32 座塔 + 塔实例 + 塔之石 + 塔天赋 + 服务端掉落/合成”，契约以 `Server/Common/proto/world_tower.proto`、`item.proto` 和《开放世界服务边界与共享契约（V2）》为准。
+>
+> V2 概念映射：
+>
+> | 本文旧概念 | V2 对应 |
+> | --- | --- |
+> | `player_tower_progress.current_floor/highest_floor` | `player_tower_clear.highest_stage`（按 `tower_id + difficulty` 分行）+ `tower_instance.current_stage` |
+> | 单塔 100 层 / 每 10 层精英 / 每 20 层 BOSS | 32 座塔 × 每塔 10 阶段；第 5 阶段精英、第 10 阶段 BOSS（种子基线，可配置） |
+> | `GenerateFloor` 客户端生成 | `tower_stage` 配置 + `WorldTower.CreateTowerInstance` 下发服务端 `seed` |
+> | `CompleteFloor` + `GetFloorReward` 固定奖励 | `WorldTower.CompleteTowerStage` → `ItemService.RollDrops`（掉落表/保底/幸运）+ `CharacterGrowth.GrantExperience` |
+> | 塔层进度单行保存 | `tower_instance` / `tower_instance_stage` 状态机 + `player_tower_clear` |
+> | 无塔之石、无塔天赋 | `tower_stone_template` + `item_instance(location=TOWER_SOCKET)` + `tower_talent_node` / `player_tower_talent_state` |
+>
+> 旧 RPC（`tower_climb.proto`）在 P3 前保留，P3 后建议只读；新功能一律走 `WorldTowerService`。
+
 # 1. 模块概述
 
 ## 1.1 模块职责

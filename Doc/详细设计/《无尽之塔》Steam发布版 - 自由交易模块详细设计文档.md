@@ -2,6 +2,17 @@
 
 本文档基于《无尽之塔》Steam发布版概要设计文档编制，作为独立核心模块详细设计文档，全面说明自由交易模块的设计细节、子模块实现逻辑、接口定义、数据结构、异常处理、开发规范及测试要点，为开发人员提供精准开发依据，确保模块可落地、可测试、可集成。本模块严格贴合概要设计框架与Steam发布需求，同时与道具模块、角色成长模块、数据层模块、Steam平台适配模块、安全风控模块实现无缝联动，通过交易市场、点对点交易、交易规则管控、交易数据同步等核心机制，为玩家提供安全、便捷、公平的自由交易渠道，适配Steam平台玩家对道具流通、资源互换的核心需求，丰富游戏经济体系，提升玩家留存率与活跃度。
 
+> **文档状态（V2 增量）**：道具模块已从“只有 `item_id` 模板”升级为“模板 + 物品实例”双模型。交易挂单必须锁定具体实例 `item_instance_uid`，否则无法防止同一件装备重复上架/复制。
+>
+> V2 交易链路：
+>
+> 1. 上架：`TradingService.CreateListing` 校验可交易/非绑定/价格后，调 `ItemService.MoveItem` 把物品移到 `location_type=TRADE_ESCROW`、`location_ref=listing_id`，再写 `trade_listings` 与 `trade_listing_asset`；
+> 2. 购买：`TradingService.PurchaseItem` 调 `ItemService.SettleTrade`，在 ItemService 的单个事务内完成“买家扣款 + 卖家入账 + 税入账 + 物品托管→买家背包”；
+> 3. 取消：`TradingService.CancelListing` 调 `ItemService.MoveItem` 把物品移回背包；
+> 4. 旧 `trade_listings.item_id` 挂单不迁移、不双写，自然过期后只接受实例挂单。
+>
+> 契约变更：`trading.proto` 只做增量字段（`item_instance_uid`、`op_id`、`trade_id`、`quantity`），旧字段保留；物品位置的唯一权威在 `ItemService`，Trading 不直接读写 `item_instance` 表。详见《开放世界服务边界与共享契约（V2）》。
+
 # 1. 模块概述
 
 ## 1.1 模块职责

@@ -1,0 +1,546 @@
+syntax = "proto3";
+
+// 道具 / 背包 / 装备 / 钱包 / 掉落 / 合成 的统一资产契约。
+// 进程：ItemService，端口 8004（V2 拓扑；切换步骤见架构文档）。
+// 设计原则：
+//   1. 本服务是“物品实例、归属、位置、数量”的唯一权威；
+//   2. 其它服务不得直接读写本服务的表，只能通过本契约调用；
+//   3. 所有写 RPC 必须携带 op_id，服务端按 op_id 幂等重放。
+package endless_tower.item.v1;
+
+import "common.proto";
+
+service ItemService {
+  // ---------- 道具模板（只读） ----------
+  rpc GetItemTemplates (GetItemTemplatesRequest) returns (GetItemTemplatesResponse);
+  rpc GetItemTemplate (GetItemTemplateRequest) returns (GetItemTemplateResponse);
+
+  // ---------- 背包与物品实例 ----------
+  rpc GetInventory (GetInventoryRequest) returns (GetInventoryResponse);
+  rpc GetItemInstance (GetItemInstanceRequest) returns (GetItemInstanceResponse);
+  rpc ListHostItems (ListHostItemsRequest) returns (ListHostItemsResponse);
+  rpc AddItem (AddItemRequest) returns (AddItemResponse);
+  rpc RemoveItem (RemoveItemRequest) returns (RemoveItemResponse);
+  rpc MoveItem (MoveItemRequest) returns (MoveItemResponse);
+  rpc SplitStack (SplitStackRequest) returns (SplitStackResponse);
+  rpc ExpandInventory (ExpandInventoryRequest) returns (ExpandInventoryResponse);
+
+  // ---------- 装备 ----------
+  rpc EquipItem (EquipItemRequest) returns (EquipItemResponse);
+  rpc UnequipItem (UnequipItemRequest) returns (UnequipItemResponse);
+  rpc GetEquipment (GetEquipmentRequest) returns (GetEquipmentResponse);
+  rpc GetEquipmentBonus (GetEquipmentBonusRequest) returns (GetEquipmentBonusResponse);
+
+  // ---------- 钱包 ----------
+  rpc GetWallet (GetWalletRequest) returns (GetWalletResponse);
+  rpc AddCurrency (AddCurrencyRequest) returns (AddCurrencyResponse);
+  rpc ConsumeCurrency (ConsumeCurrencyRequest) returns (ConsumeCurrencyResponse);
+  rpc SettleTrade (SettleTradeRequest) returns (SettleTradeResponse);
+
+  // ---------- 掉落 ----------
+  rpc PreviewDrops (PreviewDropsRequest) returns (PreviewDropsResponse);
+  rpc RollDrops (RollDropsRequest) returns (RollDropsResponse);
+  rpc GetDropHistory (GetDropHistoryRequest) returns (GetDropHistoryResponse);
+
+  // ---------- 合成 ----------
+  rpc GetSynthesisRecipes (GetSynthesisRecipesRequest) returns (GetSynthesisRecipesResponse);
+  rpc PreviewSynthesis (PreviewSynthesisRequest) returns (PreviewSynthesisResponse);
+  rpc Synthesize (SynthesizeRequest) returns (SynthesizeResponse);
+  rpc GetSynthesisHistory (GetSynthesisHistoryRequest) returns (GetSynthesisHistoryResponse);
+}
+
+// ============================================================
+// 模板与实例
+// ============================================================
+
+message ItemTemplate {
+  uint64 item_id = 1;
+  string code = 2;
+  string name = 3;
+  endless_tower.common.v1.ItemCategory category = 4;
+  endless_tower.common.v1.ItemRarity rarity = 5;
+  uint32 max_stack = 6;
+  endless_tower.common.v1.BindType bind_type = 7;
+  bool tradable = 8;
+  endless_tower.common.v1.EquipmentSlot equip_slot = 9;
+  uint32 required_level = 10;
+  repeated endless_tower.common.v1.AttrModifier base_modifiers = 11;
+  string description = 12;
+  string icon = 13;
+  uint32 version = 14;
+  // 仅塔之石填充，其它品类为空。
+  TowerStoneInfo stone = 15;
+}
+
+// 玩家持有的物品实例。堆叠品共享一条实例（quantity > 1）。
+message ItemInstance {
+  string instance_uid = 1;
+  uint64 item_id = 2;
+  uint64 owner_steam_id = 3;
+  uint32 quantity = 4;
+  endless_tower.common.v1.ItemRarity rarity = 5;
+  endless_tower.common.v1.BindType bind_state = 6;
+  endless_tower.common.v1.ItemLocation location = 7;
+  // BAG/EQUIPMENT 为空；TOWER_SOCKET=tower_id；TRADE_ESCROW=listing_id；MAIL=mail_id。
+  string location_ref = 8;
+  // BAG=背包格；EQUIPMENT=EquipmentSlot；TOWER_SOCKET=插槽序号；其它=容器内序号。
+  uint32 location_slot = 9;
+  uint32 item_level = 10;
+  repeated endless_tower.common.v1.Affix affixes = 11;
+  string source_type = 12;
+  string source_id = 13;
+  int64 create_time_ms = 14;
+  uint32 version = 15;
+  // 仅塔之石填充。
+  TowerStoneInfo stone = 16;
+}
+
+// 塔之石专属信息。实例 UID 由 ItemInstance 提供，这里不重复。
+message TowerStoneInfo {
+  uint32 stone_template_id = 1;
+  string name = 2;
+  endless_tower.common.v1.StoneType stone_type = 3;
+  uint32 level = 4;
+  uint32 talent_point_value = 5;
+  repeated endless_tower.common.v1.Affix affixes = 6;
+  // 可镶嵌限制的原始配置，WorldTower 负责解释。
+  string socket_restriction_json = 7;
+}
+
+message GetItemTemplatesRequest {
+  endless_tower.common.v1.ItemCategory category = 1;
+  endless_tower.common.v1.ItemRarity rarity = 2;
+  string keyword = 3;
+  endless_tower.common.v1.PageRequest page = 4;
+}
+
+message GetItemTemplatesResponse {
+  int32 error_code = 1;
+  repeated ItemTemplate templates = 2;
+  endless_tower.common.v1.PageMeta page = 3;
+}
+
+message GetItemTemplateRequest {
+  uint64 item_id = 1;
+}
+
+message GetItemTemplateResponse {
+  int32 error_code = 1;
+  ItemTemplate template = 2;
+}
+
+message InventoryEntry {
+  uint32 slot = 1;
+  ItemInstance item = 2;
+}
+
+message GetInventoryRequest {
+  uint64 steam_id = 1;
+  endless_tower.common.v1.PageRequest page = 2;
+}
+
+message GetInventoryResponse {
+  int32 error_code = 1;
+  uint32 capacity = 2;
+  uint32 used_slots = 3;
+  repeated InventoryEntry entries = 4;
+  endless_tower.common.v1.PageMeta page = 5;
+}
+
+message GetItemInstanceRequest {
+  uint64 steam_id = 1;
+  string instance_uid = 2;
+}
+
+message GetItemInstanceResponse {
+  int32 error_code = 1;
+  ItemInstance item = 2;
+}
+
+// 查询某个宿主下的物品：塔之石插槽、装备栏、交易托管、邮件。
+message ListHostItemsRequest {
+  uint64 owner_steam_id = 1;
+  endless_tower.common.v1.ItemLocation location = 2;
+  string location_ref = 3;
+}
+
+message ListHostItemsResponse {
+  int32 error_code = 1;
+  repeated ItemInstance items = 2;
+}
+
+message AddItemRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  uint64 item_id = 3;
+  uint32 quantity = 4;
+  // 0 表示沿用模板；否则覆盖（掉落品质、合成品质）。
+  endless_tower.common.v1.ItemRarity rarity_override = 5;
+  endless_tower.common.v1.BindType bind_override = 6;
+  uint32 item_level = 7;
+  string source_type = 8;
+  string source_id = 9;
+  // 服务端生成词条时使用；0 表示由 op_id 派生。
+  int64 affix_seed = 10;
+  bool auto_stack = 11;
+}
+
+message AddItemResponse {
+  int32 error_code = 1;
+  repeated ItemInstance added = 2;
+  uint32 used_slots = 3;
+}
+
+message ItemRef {
+  string instance_uid = 1;
+  uint32 quantity = 2;
+}
+
+message RemoveItemRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  repeated ItemRef items = 3;
+  string reason = 4;
+}
+
+message RemoveItemResponse {
+  int32 error_code = 1;
+  uint32 removed_count = 2;
+}
+
+message MoveItemRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  string instance_uid = 3;
+  endless_tower.common.v1.ItemLocation target_location = 4;
+  string target_ref = 5;
+  uint32 target_slot = 6;
+  bool auto_slot = 7;
+}
+
+message MoveItemResponse {
+  int32 error_code = 1;
+  ItemInstance item = 2;
+  ItemInstance displaced = 3;
+}
+
+message SplitStackRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  string instance_uid = 3;
+  uint32 quantity = 4;
+  uint32 target_slot = 5;
+  bool auto_slot = 6;
+}
+
+message SplitStackResponse {
+  int32 error_code = 1;
+  ItemInstance source = 2;
+  ItemInstance created = 3;
+}
+
+message ExpandInventoryRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+}
+
+message ExpandInventoryResponse {
+  int32 error_code = 1;
+  uint32 capacity = 2;
+  WalletInfo wallet = 3;
+}
+
+// ============================================================
+// 装备
+// ============================================================
+
+message EquippedItem {
+  endless_tower.common.v1.EquipmentSlot slot = 1;
+  ItemInstance item = 2;
+}
+
+message EquipItemRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  string instance_uid = 3;
+  // 0 表示使用模板默认槽位。
+  endless_tower.common.v1.EquipmentSlot slot = 4;
+}
+
+message EquipItemResponse {
+  int32 error_code = 1;
+  EquippedItem equipped = 2;
+  ItemInstance displaced = 3;
+}
+
+message UnequipItemRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  endless_tower.common.v1.EquipmentSlot slot = 3;
+  uint32 target_bag_slot = 4;
+  bool auto_slot = 5;
+}
+
+message UnequipItemResponse {
+  int32 error_code = 1;
+  ItemInstance item = 2;
+}
+
+message GetEquipmentRequest {
+  uint64 steam_id = 1;
+}
+
+message GetEquipmentResponse {
+  int32 error_code = 1;
+  repeated EquippedItem items = 2;
+}
+
+// 装备与词条提供的加成，不含角色基础属性；由 CharacterGrowth 汇总。
+message GetEquipmentBonusRequest {
+  uint64 steam_id = 1;
+}
+
+message GetEquipmentBonusResponse {
+  int32 error_code = 1;
+  repeated endless_tower.common.v1.AttrModifier modifiers = 2;
+  repeated endless_tower.common.v1.Affix affixes = 3;
+}
+
+// ============================================================
+// 钱包
+// ============================================================
+
+message WalletInfo {
+  uint64 steam_id = 1;
+  int64 gold = 2;
+  int64 crystal = 3;
+  int64 season_point = 4;
+  uint32 version = 5;
+}
+
+message GetWalletRequest {
+  uint64 steam_id = 1;
+}
+
+message GetWalletResponse {
+  int32 error_code = 1;
+  WalletInfo wallet = 2;
+}
+
+message AddCurrencyRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  endless_tower.common.v1.CurrencyType currency = 3;
+  int64 amount = 4;
+  string reason = 5;
+  string ref_id = 6;
+}
+
+message AddCurrencyResponse {
+  int32 error_code = 1;
+  WalletInfo wallet = 2;
+  int64 ledger_id = 3;
+}
+
+message ConsumeCurrencyRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  endless_tower.common.v1.CurrencyType currency = 3;
+  int64 amount = 4;
+  string reason = 5;
+  string ref_id = 6;
+}
+
+message ConsumeCurrencyResponse {
+  int32 error_code = 1;
+  WalletInfo wallet = 2;
+  int64 ledger_id = 3;
+}
+
+// 交易结算：物品从托管位转移到买家，货币在买卖双方与系统税之间原子结清。
+// 仅 TradingService 调用；价格与税额由 TradingService 计算后传入。
+message SettleTradeRequest {
+  string op_id = 1;
+  string trade_id = 2;
+  uint64 buyer_steam_id = 3;
+  uint64 seller_steam_id = 4;
+  string instance_uid = 5;
+  endless_tower.common.v1.CurrencyType currency = 6;
+  int64 price = 7;
+  int64 tax = 8;
+  // 挂单 ID：ItemService 用它校验实例确实托管在该挂单下。
+  string listing_id = 9;
+}
+
+message SettleTradeResponse {
+  int32 error_code = 1;
+  ItemInstance item = 2;
+  WalletInfo buyer_wallet = 3;
+  WalletInfo seller_wallet = 4;
+}
+
+// ============================================================
+// 掉落
+// ============================================================
+
+message DropRequestContext {
+  uint64 steam_id = 1;
+  endless_tower.common.v1.DropSourceType source_type = 2;
+  // 塔关卡填 tower_id；怪物/世界节点填对应配置 ID。
+  uint32 source_id = 3;
+  string tower_instance_uid = 4;
+  uint32 stage = 5;
+  uint32 difficulty = 6;
+  uint32 player_level = 7;
+  // 掉落率加成，basis point，10000 = +100%。
+  uint32 luck_bp = 8;
+  // 0 表示由 op_id 派生，客户端不得传入可信种子。
+  int64 rng_seed = 9;
+  repeated string luck_tags = 10;
+  // 0 表示按 source_type/source_id/difficulty 查 drop_binding。
+  uint32 drop_table_id = 11;
+}
+
+message DropEntry {
+  uint64 item_id = 1;
+  uint32 quantity = 2;
+  endless_tower.common.v1.ItemRarity rarity = 3;
+  bool guaranteed = 4;
+  string pity_group = 5;
+}
+
+message PreviewDropsRequest {
+  DropRequestContext context = 1;
+}
+
+message PreviewDropsResponse {
+  int32 error_code = 1;
+  uint32 drop_table_id = 2;
+  repeated DropEntry entries = 3;
+}
+
+message RollDropsRequest {
+  string op_id = 1;
+  DropRequestContext context = 2;
+}
+
+message RollDropsResponse {
+  int32 error_code = 1;
+  string grant_id = 2;
+  repeated endless_tower.common.v1.GrantedItemRef granted = 3;
+  uint32 drop_table_id = 4;
+}
+
+message DropHistoryEntry {
+  string grant_id = 1;
+  endless_tower.common.v1.DropSourceType source_type = 2;
+  uint32 source_id = 3;
+  uint32 stage = 4;
+  uint32 difficulty = 5;
+  int64 create_time_ms = 6;
+  repeated endless_tower.common.v1.GrantedItemRef items = 7;
+}
+
+message GetDropHistoryRequest {
+  uint64 steam_id = 1;
+  endless_tower.common.v1.PageRequest page = 2;
+}
+
+message GetDropHistoryResponse {
+  int32 error_code = 1;
+  repeated DropHistoryEntry entries = 2;
+  endless_tower.common.v1.PageMeta page = 3;
+}
+
+// ============================================================
+// 合成
+// ============================================================
+
+message RecipeMaterial {
+  uint64 item_id = 1;
+  uint32 quantity = 2;
+  // 合成失败时是否仍消耗。
+  bool consume_on_fail = 3;
+}
+
+message SynthesisRecipe {
+  uint32 recipe_id = 1;
+  string code = 2;
+  string name = 3;
+  endless_tower.common.v1.ItemCategory category = 4;
+  uint64 result_item_id = 5;
+  uint32 result_quantity = 6;
+  endless_tower.common.v1.CurrencyType currency_type = 7;
+  int64 currency_cost = 8;
+  uint32 required_level = 9;
+  // 成功率 basis point，10000 = 100%。
+  uint32 success_rate_bp = 10;
+  repeated RecipeMaterial materials = 11;
+  uint32 version = 12;
+}
+
+message GetSynthesisRecipesRequest {
+  uint64 steam_id = 1;
+  endless_tower.common.v1.ItemCategory category = 2;
+  endless_tower.common.v1.PageRequest page = 3;
+}
+
+message GetSynthesisRecipesResponse {
+  int32 error_code = 1;
+  repeated SynthesisRecipe recipes = 2;
+  endless_tower.common.v1.PageMeta page = 3;
+}
+
+message MaterialHolding {
+  uint64 item_id = 1;
+  uint32 required = 2;
+  uint32 owned = 3;
+}
+
+message PreviewSynthesisRequest {
+  uint64 steam_id = 1;
+  uint32 recipe_id = 2;
+  uint32 count = 3;
+}
+
+message PreviewSynthesisResponse {
+  int32 error_code = 1;
+  bool can_craft = 2;
+  repeated MaterialHolding materials = 3;
+  int64 currency_cost = 4;
+  endless_tower.common.v1.CurrencyType currency_type = 5;
+}
+
+message SynthesizeRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  uint32 recipe_id = 3;
+  uint32 count = 4;
+}
+
+message SynthesizeResponse {
+  int32 error_code = 1;
+  repeated ItemInstance results = 2;
+  repeated endless_tower.common.v1.GrantedItemRef consumed = 3;
+  WalletInfo wallet = 4;
+}
+
+message SynthesisHistoryEntry {
+  string op_id = 1;
+  uint32 recipe_id = 2;
+  uint32 count = 3;
+  bool success = 4;
+  int64 create_time_ms = 5;
+  repeated endless_tower.common.v1.GrantedItemRef results = 6;
+}
+
+message GetSynthesisHistoryRequest {
+  uint64 steam_id = 1;
+  endless_tower.common.v1.PageRequest page = 2;
+}
+
+message GetSynthesisHistoryResponse {
+  int32 error_code = 1;
+  repeated SynthesisHistoryEntry entries = 2;
+  endless_tower.common.v1.PageMeta page = 3;
+}

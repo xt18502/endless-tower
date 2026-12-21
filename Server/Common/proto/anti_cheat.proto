@@ -13,11 +13,18 @@ message ReportPlayerActionRequest {
     uint64 steam_id = 1;
     string action_type = 2;
     uint32 value = 3;
+    // V2 新增：道具/掉落/合成/交易类行为的上下文，JSON 字符串。
+    // action_type 约定见 anti_cheat 文档：DROP_GRANT / SYNTHESIS / TRADE_SETTLE 等。
+    string detail_json = 4;
+    // V2 新增：对应 asset_operation.op_id，便于跨服务追踪。
+    string op_id = 5;
 }
 
 message ReportPlayerActionResponse {
     int32 error_code = 1;
     bool suspicious = 2;
+    // V2 新增：风控案件号，便于人工复核。
+    string case_id = 3;
 }
 
 message CheckPlayerStatusRequest {

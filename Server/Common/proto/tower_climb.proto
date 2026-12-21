@@ -1,5 +1,9 @@
 syntax = "proto3";
 
+// LEGACY（兼容保留）：
+// 本契约描述“单人单塔按层爬”，已被 world_tower.proto 的 32 塔 + 开放世界契约取代。
+// 为不破坏现有 8003 进程与旧客户端，本文件不改字段、不删 RPC；
+// 新功能一律走 WorldTowerService，旧 RPC 在切换期只读或映射到 1 号塔。
 package TowerClimbService;
 
 service TowerClimbService {

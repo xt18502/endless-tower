@@ -1,0 +1,509 @@
+syntax = "proto3";
+
+// 开放世界 + 32 座塔的元数据契约。
+// 进程：TowerClimbService 二进制，端口 8003；同进程同时注册旧的 TowerClimbService，
+//       保证旧客户端与旧 RPC 在切换期继续可用。
+// 边界：本服务只管理“塔/世界/实例/插槽/天赋”的元数据与状态机，
+//       不负责实时战斗模拟，也不直接持有物品实例（物品由 ItemService 权威管理）。
+package endless_tower.world_tower.v1;
+
+import "common.proto";
+import "item.proto";
+
+service WorldTowerService {
+  // ---------- 世界地图与塔定义 ----------
+  rpc GetWorldMap (GetWorldMapRequest) returns (GetWorldMapResponse);
+  rpc ListTowers (ListTowersRequest) returns (ListTowersResponse);
+  rpc GetTowerDetail (GetTowerDetailRequest) returns (GetTowerDetailResponse);
+  rpc UnlockTower (UnlockTowerRequest) returns (UnlockTowerResponse);
+
+  // ---------- 塔实例生命周期 ----------
+  rpc CreateTowerInstance (CreateTowerInstanceRequest) returns (CreateTowerInstanceResponse);
+  rpc JoinTowerInstance (JoinTowerInstanceRequest) returns (JoinTowerInstanceResponse);
+  rpc GetTowerInstance (GetTowerInstanceRequest) returns (GetTowerInstanceResponse);
+  rpc ListActiveTowerInstances (ListActiveTowerInstancesRequest) returns (ListActiveTowerInstancesResponse);
+  rpc StartTowerInstance (StartTowerInstanceRequest) returns (StartTowerInstanceResponse);
+  rpc CompleteTowerStage (CompleteTowerStageRequest) returns (CompleteTowerStageResponse);
+  rpc FailTowerInstance (FailTowerInstanceRequest) returns (FailTowerInstanceResponse);
+  rpc CloseTowerInstance (CloseTowerInstanceRequest) returns (CloseTowerInstanceResponse);
+
+  // ---------- 塔之石插槽 ----------
+  rpc GetTowerSockets (GetTowerSocketsRequest) returns (GetTowerSocketsResponse);
+  rpc ListSocketableStones (ListSocketableStonesRequest) returns (ListSocketableStonesResponse);
+  rpc SocketTowerStone (SocketTowerStoneRequest) returns (SocketTowerStoneResponse);
+  rpc UnsocketTowerStone (UnsocketTowerStoneRequest) returns (UnsocketTowerStoneResponse);
+
+  // ---------- 塔天赋 ----------
+  rpc GetTowerTalentTree (GetTowerTalentTreeRequest) returns (GetTowerTalentTreeResponse);
+  rpc GetTowerTalentState (GetTowerTalentStateRequest) returns (GetTowerTalentStateResponse);
+  rpc AllocateTowerTalent (AllocateTowerTalentRequest) returns (AllocateTowerTalentResponse);
+  rpc ResetTowerTalent (ResetTowerTalentRequest) returns (ResetTowerTalentResponse);
+}
+
+enum TowerUnlockState {
+  TOWER_UNLOCK_STATE_LOCKED = 0;
+  TOWER_UNLOCK_STATE_UNLOCKED = 1;
+  TOWER_UNLOCK_STATE_CLEARED = 2;
+}
+
+enum TowerMode {
+  TOWER_MODE_UNSPECIFIED = 0;
+  TOWER_MODE_SOLO = 1;
+  TOWER_MODE_PARTY = 2;
+}
+
+enum TowerInstanceState {
+  TOWER_INSTANCE_STATE_UNSPECIFIED = 0;
+  TOWER_INSTANCE_STATE_CREATED = 1;
+  TOWER_INSTANCE_STATE_ACTIVE = 2;
+  TOWER_INSTANCE_STATE_CLEARED = 3;
+  TOWER_INSTANCE_STATE_FAILED = 4;
+  TOWER_INSTANCE_STATE_CLOSED = 5;
+  TOWER_INSTANCE_STATE_EXPIRED = 6;
+}
+
+enum TowerStageType {
+  TOWER_STAGE_TYPE_UNSPECIFIED = 0;
+  TOWER_STAGE_TYPE_NORMAL = 1;
+  TOWER_STAGE_TYPE_ELITE = 2;
+  TOWER_STAGE_TYPE_BOSS = 3;
+  TOWER_STAGE_TYPE_EVENT = 4;
+}
+
+enum TowerStageResult {
+  TOWER_STAGE_RESULT_UNSPECIFIED = 0;
+  TOWER_STAGE_RESULT_VICTORY = 1;
+  TOWER_STAGE_RESULT_DEFEAT = 2;
+  TOWER_STAGE_RESULT_ABANDON = 3;
+}
+
+// ============================================================
+// 世界地图
+// ============================================================
+
+message TowerPlacement {
+  uint32 tower_id = 1;
+  string code = 2;
+  string name = 3;
+  double x = 4;
+  double y = 5;
+  double z = 6;
+  TowerUnlockState unlock_state = 7;
+  uint32 highest_stage = 8;
+}
+
+message WorldZone {
+  uint32 zone_id = 1;
+  uint32 parent_id = 2;
+  string code = 3;
+  string name = 4;
+  uint32 level_min = 5;
+  uint32 level_max = 6;
+  bool unlocked = 7;
+  uint32 world_server_id = 8;
+  repeated TowerPlacement towers = 9;
+}
+
+message WorldRegion {
+  uint32 region_id = 1;
+  string code = 2;
+  string name = 3;
+  uint32 level_min = 4;
+  uint32 level_max = 5;
+  bool unlocked = 6;
+  repeated WorldZone zones = 7;
+}
+
+message GetWorldMapRequest {
+  uint64 steam_id = 1;
+}
+
+message GetWorldMapResponse {
+  int32 error_code = 1;
+  repeated WorldRegion regions = 2;
+}
+
+// ============================================================
+// 塔定义与玩家进度
+// ============================================================
+
+message TowerSummary {
+  uint32 tower_id = 1;
+  string code = 2;
+  string name = 3;
+  uint32 zone_id = 4;
+  uint32 theme = 5;
+  uint32 level_min = 6;
+  uint32 level_max = 7;
+  uint32 max_stage = 8;
+  uint32 highest_stage = 9;
+  uint32 clear_count = 10;
+  TowerUnlockState unlock_state = 11;
+  uint32 stone_slots = 12;
+  uint32 unlocked_stone_slots = 13;
+  uint32 available_talent_points = 14;
+}
+
+message ListTowersRequest {
+  uint64 steam_id = 1;
+  uint32 region_id = 2;
+  uint32 zone_id = 3;
+  endless_tower.common.v1.PageRequest page = 4;
+}
+
+message ListTowersResponse {
+  int32 error_code = 1;
+  repeated TowerSummary towers = 2;
+  endless_tower.common.v1.PageMeta page = 3;
+}
+
+message TowerStageInfo {
+  uint32 stage = 1;
+  TowerStageType stage_type = 2;
+  uint32 difficulty = 3;
+  uint32 recommended_power = 4;
+  uint32 boss_id = 5;
+  uint32 drop_table_id = 6;
+  string clear_condition = 7;
+}
+
+message PlayerTowerProgressInfo {
+  uint32 tower_id = 1;
+  TowerUnlockState unlock_state = 2;
+  uint32 highest_stage = 3;
+  uint32 clear_count = 4;
+  uint32 total_attempts = 5;
+  uint64 best_time_ms = 6;
+  uint32 stone_slots = 7;
+  uint32 unlocked_stone_slots = 8;
+  uint32 total_talent_points = 9;
+  uint32 available_talent_points = 10;
+}
+
+message TowerDefinitionInfo {
+  uint32 tower_id = 1;
+  string code = 2;
+  string name = 3;
+  uint32 zone_id = 4;
+  uint32 theme = 5;
+  uint32 level_min = 6;
+  uint32 level_max = 7;
+  uint32 max_stage = 8;
+  uint32 stone_slots = 9;
+  uint32 talent_tree_id = 10;
+  string unlock_condition = 11;
+}
+
+message GetTowerDetailRequest {
+  uint64 steam_id = 1;
+  uint32 tower_id = 2;
+  uint32 difficulty = 3;
+}
+
+message GetTowerDetailResponse {
+  int32 error_code = 1;
+  TowerDefinitionInfo definition = 2;
+  PlayerTowerProgressInfo progress = 3;
+  repeated TowerStageInfo stages = 4;
+  repeated TowerSocketInfo sockets = 5;
+  TowerTalentState talent_state = 6;
+}
+
+message UnlockTowerRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  uint32 tower_id = 3;
+}
+
+message UnlockTowerResponse {
+  int32 error_code = 1;
+  PlayerTowerProgressInfo progress = 2;
+}
+
+// ============================================================
+// 塔实例
+// ============================================================
+
+message TowerParticipant {
+  uint64 steam_id = 1;
+  uint32 role = 2;
+  TowerStageResult result = 3;
+  int64 joined_time_ms = 4;
+  int64 left_time_ms = 5;
+  uint32 contribution = 6;
+}
+
+message TowerInstanceInfo {
+  string instance_uid = 1;
+  uint32 tower_id = 2;
+  uint64 owner_steam_id = 3;
+  string party_id = 4;
+  TowerMode mode = 5;
+  TowerInstanceState state = 6;
+  uint32 difficulty = 7;
+  int64 seed = 8;
+  uint32 current_stage = 9;
+  uint32 max_stage = 10;
+  int32 world_server_id = 11;
+  string world_server_endpoint = 12;
+  int64 create_time_ms = 13;
+  int64 start_time_ms = 14;
+  int64 expire_time_ms = 15;
+  repeated TowerParticipant participants = 16;
+  uint32 version = 17;
+}
+
+message CreateTowerInstanceRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  uint32 tower_id = 3;
+  TowerMode mode = 4;
+  uint32 difficulty = 5;
+  // 组队实例由后续 PartyService 提供；当前可为空。
+  string party_id = 6;
+}
+
+message CreateTowerInstanceResponse {
+  int32 error_code = 1;
+  TowerInstanceInfo instance = 2;
+  // 只返回一次，服务端仅存哈希；用于向世界服务器换取入场凭证。
+  string session_token = 3;
+}
+
+message JoinTowerInstanceRequest {
+  string op_id = 1;
+  string instance_uid = 2;
+  uint64 steam_id = 3;
+  string session_token = 4;
+}
+
+message JoinTowerInstanceResponse {
+  int32 error_code = 1;
+  TowerInstanceInfo instance = 2;
+}
+
+message GetTowerInstanceRequest {
+  string instance_uid = 1;
+  uint64 steam_id = 2;
+}
+
+message GetTowerInstanceResponse {
+  int32 error_code = 1;
+  TowerInstanceInfo instance = 2;
+}
+
+message ListActiveTowerInstancesRequest {
+  uint64 steam_id = 1;
+}
+
+message ListActiveTowerInstancesResponse {
+  int32 error_code = 1;
+  repeated TowerInstanceInfo instances = 2;
+}
+
+message StartTowerInstanceRequest {
+  string op_id = 1;
+  string instance_uid = 2;
+  uint64 steam_id = 3;
+}
+
+message StartTowerInstanceResponse {
+  int32 error_code = 1;
+  TowerInstanceInfo instance = 2;
+}
+
+message CompleteTowerStageRequest {
+  string op_id = 1;
+  string instance_uid = 2;
+  uint64 steam_id = 3;
+  uint32 stage = 4;
+  TowerStageResult result = 5;
+  uint32 elapsed_ms = 6;
+  // 世界服务器/客户端战斗摘要，用于反作弊与回放校验；不参与业务判定。
+  string combat_digest = 7;
+}
+
+message CompleteTowerStageResponse {
+  int32 error_code = 1;
+  bool stage_cleared = 2;
+  bool first_clear = 3;
+  uint32 next_stage = 4;
+  TowerInstanceState instance_state = 5;
+  string drop_grant_id = 6;
+  repeated endless_tower.common.v1.GrantedItemRef drops = 7;
+  uint64 exp_gained = 8;
+  uint32 talent_points_gained = 9;
+  PlayerTowerProgressInfo progress = 10;
+}
+
+message FailTowerInstanceRequest {
+  string op_id = 1;
+  string instance_uid = 2;
+  uint64 steam_id = 3;
+  uint32 stage = 4;
+  string reason = 5;
+  string combat_digest = 6;
+}
+
+message FailTowerInstanceResponse {
+  int32 error_code = 1;
+  TowerInstanceState instance_state = 2;
+  PlayerTowerProgressInfo progress = 3;
+}
+
+message CloseTowerInstanceRequest {
+  string op_id = 1;
+  string instance_uid = 2;
+  uint64 steam_id = 3;
+}
+
+message CloseTowerInstanceResponse {
+  int32 error_code = 1;
+  TowerInstanceState instance_state = 2;
+}
+
+// ============================================================
+// 塔之石插槽
+// ============================================================
+
+message TowerSocketInfo {
+  uint32 slot = 1;
+  bool unlocked = 2;
+  endless_tower.common.v1.StoneType required_stone_type = 3;
+  string unlock_condition = 4;
+  // 未镶嵌时为空；已镶嵌时包含完整实例与 stone 扩展信息。
+  endless_tower.item.v1.ItemInstance stone = 5;
+}
+
+message GetTowerSocketsRequest {
+  uint64 steam_id = 1;
+  uint32 tower_id = 2;
+}
+
+message GetTowerSocketsResponse {
+  int32 error_code = 1;
+  repeated TowerSocketInfo sockets = 2;
+  uint32 unlocked_slots = 3;
+  uint32 total_slots = 4;
+}
+
+message ListSocketableStonesRequest {
+  uint64 steam_id = 1;
+  uint32 tower_id = 2;
+  endless_tower.common.v1.PageRequest page = 3;
+}
+
+message ListSocketableStonesResponse {
+  int32 error_code = 1;
+  repeated endless_tower.item.v1.ItemInstance stones = 2;
+  endless_tower.common.v1.PageMeta page = 3;
+}
+
+message SocketTowerStoneRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  uint32 tower_id = 3;
+  uint32 slot = 4;
+  string stone_instance_uid = 5;
+}
+
+message SocketTowerStoneResponse {
+  int32 error_code = 1;
+  TowerSocketInfo socket = 2;
+  TowerTalentState talent_state = 3;
+}
+
+message UnsocketTowerStoneRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  uint32 tower_id = 3;
+  uint32 slot = 4;
+}
+
+message UnsocketTowerStoneResponse {
+  int32 error_code = 1;
+  TowerSocketInfo socket = 2;
+  TowerTalentState talent_state = 3;
+}
+
+// ============================================================
+// 塔天赋
+// ============================================================
+
+message TowerTalentNode {
+  uint32 node_id = 1;
+  uint32 tree_id = 2;
+  uint32 tier = 3;
+  string name = 4;
+  endless_tower.common.v1.TalentNodeType node_type = 5;
+  uint32 max_rank = 6;
+  uint32 point_cost = 7;
+  repeated uint32 prerequisite_node_ids = 8;
+  endless_tower.common.v1.StoneType required_stone_type = 9;
+  repeated endless_tower.common.v1.AttrModifier modifiers = 10;
+  string description = 11;
+  int32 pos_x = 12;
+  int32 pos_y = 13;
+}
+
+message TowerTalentRank {
+  uint32 node_id = 1;
+  uint32 rank = 2;
+}
+
+message TowerTalentState {
+  uint32 tower_id = 1;
+  uint32 tree_id = 2;
+  uint32 total_points = 3;
+  uint32 spent_points = 4;
+  uint32 available_points = 5;
+  repeated TowerTalentRank ranks = 6;
+  uint32 respec_count = 7;
+  int64 respec_cost_gold = 8;
+}
+
+message GetTowerTalentTreeRequest {
+  uint64 steam_id = 1;
+  uint32 tower_id = 2;
+}
+
+message GetTowerTalentTreeResponse {
+  int32 error_code = 1;
+  uint32 tree_id = 2;
+  repeated TowerTalentNode nodes = 3;
+  TowerTalentState state = 4;
+}
+
+message GetTowerTalentStateRequest {
+  uint64 steam_id = 1;
+  uint32 tower_id = 2;
+}
+
+message GetTowerTalentStateResponse {
+  int32 error_code = 1;
+  TowerTalentState state = 2;
+}
+
+message AllocateTowerTalentRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  uint32 tower_id = 3;
+  uint32 node_id = 4;
+  uint32 ranks = 5;
+}
+
+message AllocateTowerTalentResponse {
+  int32 error_code = 1;
+  TowerTalentState state = 2;
+}
+
+message ResetTowerTalentRequest {
+  string op_id = 1;
+  uint64 steam_id = 2;
+  uint32 tower_id = 3;
+}
+
+message ResetTowerTalentResponse {
+  int32 error_code = 1;
+  TowerTalentState state = 2;
+}

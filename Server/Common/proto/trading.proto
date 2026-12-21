@@ -11,18 +11,27 @@ service TradingService {
 
 message CreateListingRequest {
     uint64 seller_id = 1;
+    // 旧字段：模板 ID，仅兼容旧挂单；V2 新挂单必须带 item_instance_uid。
     uint32 item_id = 2;
     uint32 price = 3;
+    // V2 新增：具体物品实例，由 ItemService 托管到 TRADE_ESCROW。
+    string item_instance_uid = 4;
+    // V2 新增：幂等键，重复提交返回同一 listing_id。
+    string op_id = 5;
 }
 
 message CreateListingResponse {
     int32 error_code = 1;
     uint64 listing_id = 2;
+    // V2 新增：物品托管状态（1=已托管）。
+    uint32 escrow_state = 3;
 }
 
 message CancelListingRequest {
     uint64 listing_id = 1;
     uint64 seller_id = 2;
+    // V2 新增：幂等键。
+    string op_id = 3;
 }
 
 message CancelListingResponse {
@@ -43,15 +52,24 @@ message ListingInfo {
     uint32 item_id = 3;
     uint32 price = 4;
     uint32 status = 5;
+    // V2 新增：实例 UID 与数量，旧挂单为空/1。
+    string item_instance_uid = 6;
+    uint32 quantity = 7;
 }
 
 message PurchaseItemRequest {
     uint64 listing_id = 1;
     uint64 buyer_id = 2;
     uint32 price = 3;
+    // V2 新增：幂等键与交易流水号。
+    string op_id = 4;
+    string trade_id = 5;
 }
 
 message PurchaseItemResponse {
     int32 error_code = 1;
     uint32 tax_amount = 2;
+    // V2 新增：结算后的实例与流水号，便于客户端立即刷新背包。
+    string trade_id = 3;
+    string item_instance_uid = 4;
 }

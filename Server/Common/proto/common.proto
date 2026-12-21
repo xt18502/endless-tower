@@ -1,0 +1,157 @@
+syntax = "proto3";
+
+// V2 开放世界契约的公共类型。
+// 约束：本文件只放跨服务复用的枚举/值对象，不放任何服务的业务 RPC。
+// 数值与 DataLayer/MySQL 中对应列保持一致，变更必须同步迁移脚本与文档。
+package endless_tower.common.v1;
+
+// 道具大类，对应 item_template.category。
+enum ItemCategory {
+  ITEM_CATEGORY_UNSPECIFIED = 0;
+  ITEM_CATEGORY_CONSUMABLE = 1;      // 消耗品
+  ITEM_CATEGORY_MATERIAL = 2;        // 材料
+  ITEM_CATEGORY_EQUIPMENT = 3;       // 装备
+  ITEM_CATEGORY_TOWER_STONE = 4;     // 塔之石
+  ITEM_CATEGORY_SKILL_FRAGMENT = 5;  // 技能碎片
+  ITEM_CATEGORY_QUEST = 6;           // 任务道具
+  ITEM_CATEGORY_CURRENCY = 7;        // 货币类道具（仅展示，实际余额见钱包）
+}
+
+// 稀有度，对应 item_template.rarity / item_instance.rarity。
+enum ItemRarity {
+  ITEM_RARITY_UNSPECIFIED = 0;
+  ITEM_RARITY_COMMON = 1;
+  ITEM_RARITY_RARE = 2;
+  ITEM_RARITY_EPIC = 3;
+  ITEM_RARITY_LEGENDARY = 4;
+  ITEM_RARITY_MYTHIC = 5;
+}
+
+// 绑定规则，对应 item_template.bind_type / item_instance.bind_state。
+enum BindType {
+  BIND_TYPE_NONE = 0;
+  BIND_TYPE_ON_PICKUP = 1;
+  BIND_TYPE_ON_EQUIP = 2;
+}
+
+// 物品所在位置，对应 item_instance.location_type。
+// 该列是“物品在哪”的唯一权威，交易托管、塔之石镶嵌都以它为准。
+enum ItemLocation {
+  ITEM_LOCATION_UNSPECIFIED = 0;
+  ITEM_LOCATION_BAG = 1;           // 背包
+  ITEM_LOCATION_EQUIPMENT = 2;     // 装备栏
+  ITEM_LOCATION_TOWER_SOCKET = 3;  // 塔之石插槽（location_ref = tower_id）
+  ITEM_LOCATION_TRADE_ESCROW = 4;  // 交易托管（location_ref = listing_id）
+  ITEM_LOCATION_MAIL = 5;          // 邮件附件
+  ITEM_LOCATION_VOID = 6;          // 已销毁/待清算
+}
+
+// 装备槽位，对应 item_template.equip_slot / item_instance.location_slot。
+enum EquipmentSlot {
+  EQUIPMENT_SLOT_UNSPECIFIED = 0;
+  EQUIPMENT_SLOT_HEAD = 1;
+  EQUIPMENT_SLOT_CHEST = 2;
+  EQUIPMENT_SLOT_LEGS = 3;
+  EQUIPMENT_SLOT_HANDS = 4;
+  EQUIPMENT_SLOT_FEET = 5;
+  EQUIPMENT_SLOT_MAIN_HAND = 6;
+  EQUIPMENT_SLOT_OFF_HAND = 7;
+  EQUIPMENT_SLOT_NECK = 8;
+  EQUIPMENT_SLOT_RING_1 = 9;
+  EQUIPMENT_SLOT_RING_2 = 10;
+}
+
+// 货币类型，对应 player_wallet 的列。
+enum CurrencyType {
+  CURRENCY_TYPE_UNSPECIFIED = 0;
+  CURRENCY_TYPE_GOLD = 1;
+  CURRENCY_TYPE_CRYSTAL = 2;
+  CURRENCY_TYPE_SEASON_POINT = 3;
+}
+
+// 掉落来源，对应 drop_binding.source_type / drop_grant.source_type。
+enum DropSourceType {
+  DROP_SOURCE_TYPE_UNSPECIFIED = 0;
+  DROP_SOURCE_TYPE_TOWER_STAGE = 1;
+  DROP_SOURCE_TYPE_TOWER_BOSS = 2;
+  DROP_SOURCE_TYPE_WORLD_NODE = 3;
+  DROP_SOURCE_TYPE_MONSTER = 4;
+  DROP_SOURCE_TYPE_SYNTHESIS = 5;
+  DROP_SOURCE_TYPE_SEASON_REWARD = 6;
+  DROP_SOURCE_TYPE_MAIL = 7;
+}
+
+// 幂等操作状态，对应 asset_operation.status。
+enum OperationStatus {
+  OPERATION_STATUS_UNSPECIFIED = 0;
+  OPERATION_STATUS_PENDING = 1;
+  OPERATION_STATUS_SUCCEEDED = 2;
+  OPERATION_STATUS_FAILED = 3;
+}
+
+// 塔之石类型，对应 tower_stone_template.stone_type。
+enum StoneType {
+  STONE_TYPE_UNSPECIFIED = 0;
+  STONE_TYPE_ATTACK = 1;
+  STONE_TYPE_DEFENSE = 2;
+  STONE_TYPE_UTILITY = 3;
+  STONE_TYPE_ELEMENTAL = 4;
+}
+
+// 天赋节点类型，对应 tower_talent_node.node_type。
+enum TalentNodeType {
+  TALENT_NODE_TYPE_UNSPECIFIED = 0;
+  TALENT_NODE_TYPE_MINOR = 1;
+  TALENT_NODE_TYPE_MAJOR = 2;
+  TALENT_NODE_TYPE_KEYSTONE = 3;
+}
+
+// 属性修正方式，对应 modifiers_json 中的 modifier_type。
+enum AttrModifierType {
+  ATTR_MODIFIER_TYPE_UNSPECIFIED = 0;
+  ATTR_MODIFIER_TYPE_FLAT = 1;     // 固定值
+  ATTR_MODIFIER_TYPE_PERCENT = 2;  // 百分比（basis point，10000 = 100%）
+}
+
+message PageRequest {
+  int32 page = 1;
+  int32 page_size = 2;
+}
+
+message PageMeta {
+  int32 page = 1;
+  int32 page_size = 2;
+  int64 total = 3;
+}
+
+// 通用属性修正，attr_id 由配置表定义（如 attack、max_hp、drop_rate_bp）。
+message AttrModifier {
+  string attr_id = 1;
+  AttrModifierType modifier_type = 2;
+  double value = 3;
+}
+
+// 随机词条，塔之石与装备共用。
+message Affix {
+  string affix_id = 1;
+  int32 tier = 2;
+  repeated AttrModifier modifiers = 3;
+}
+
+// 道具模板摘要，避免跨服务传递整份模板。
+message ItemBrief {
+  uint64 item_id = 1;
+  string code = 2;
+  string name = 3;
+  ItemCategory category = 4;
+  ItemRarity rarity = 5;
+}
+
+// 掉落/奖励发放结果的最小引用。完整实例由 ItemService.GetItemInstance 拉取。
+message GrantedItemRef {
+  string instance_uid = 1;
+  uint64 item_id = 2;
+  uint32 quantity = 3;
+  ItemRarity rarity = 4;
+  bool bind_on_pickup = 5;
+}

@@ -7,6 +7,8 @@ service SeasonService {
     rpc GetSeasonTasks (GetSeasonTasksRequest) returns (GetSeasonTasksResponse);
     rpc CompleteTask (CompleteTaskRequest) returns (CompleteTaskResponse);
     rpc GetLeaderboard (GetLeaderboardRequest) returns (GetLeaderboardResponse);
+    // V2 新增：WorldTower 通关后提交 32 塔分塔成绩，幂等 upsert。
+    rpc SubmitTowerScore (SubmitTowerScoreRequest) returns (SubmitTowerScoreResponse);
 }
 
 message GetCurrentSeasonRequest {
@@ -50,6 +52,10 @@ message CompleteTaskResponse {
 }
 
 message GetLeaderboardRequest {
+    // V2 新增：按塔分榜；0 表示旧的“总层数”榜。
+    uint32 tower_id = 1;
+    uint32 season_id = 2;
+    uint32 limit = 3;
 }
 
 message GetLeaderboardResponse {
@@ -63,4 +69,26 @@ message LeaderboardEntry {
     uint32 rank = 3;
     uint32 floor_reached = 4;
     uint32 score = 5;
+    // V2 新增：分塔榜单字段。
+    uint32 tower_id = 6;
+    uint32 stage_reached = 7;
+    uint64 score_value = 8;
+}
+
+// V2 新增：分塔成绩提交。服务端按 (season_id, tower_id, steam_id) 取更优值，
+// 同一 op_id 重放不重复计分。
+message SubmitTowerScoreRequest {
+    string op_id = 1;
+    uint64 steam_id = 2;
+    uint32 season_id = 3;
+    uint32 tower_id = 4;
+    uint32 stage_reached = 5;
+    uint64 best_time_ms = 6;
+    uint64 score = 7;
+}
+
+message SubmitTowerScoreResponse {
+    int32 error_code = 1;
+    uint32 rank = 2;
+    uint64 best_score = 3;
 }
