@@ -2,10 +2,10 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.2 |
+| 文档版本 | v1.3 |
 | 日期 | 2026-12-21 |
 | 状态 | 核对清单（不改代码） |
-| 基线 | 《V2 服务边界文档》v1.3（D-V2-8004 / D-V2-8006）、联机增补 v1.8 §3.8/§5.2/§6.2、`DataLayer/MySQL/schema.sql` |
+| 基线 | 《V2 服务边界文档》v1.4（D-V2-8004 / D-V2-8006 / D-MM-01 / D-V2-8008-01）、联机增补 v1.9 §3.8/§5.2/§5.8/§6.2、`DataLayer/MySQL/schema.sql` |
 | 当前骨架 | 8004 `ItemService` 已落地；`item.proto` 仅 5 个 RPC：`GetInventory`、`GetItemInfo`、`AddItem`、`RemoveItem`、`UseItem`；全部返回 `UNIMPLEMENTED` |
 | 覆盖范围 | 塔之石、塔之石碎片、消耗品、塔门碎片、邮件与道具流水；**不含外观**（外观归 8006 `CosmeticService`，见 V2 文档 D-V2-8006） |
 
@@ -47,7 +47,7 @@
 | --- | --- | --- | --- | --- |
 | 12 | `UseItem` | `steam_id`、`instance_id`、`count`、`context`（`run_id`/`floor_index`/`source`）、`idempotency_key` | `error_code`、`changes[]`、`inventory_version` | 消耗品使用与塔之石/碎片合成；必须服务端校验，不允许客户端直接扣道具 |
 
-### 2.3 邮件与塔门碎片（P0，v1.1 新增）
+### 2.3 邮件、塔门碎片与材料扣减（P0，v1.3 新增）
 
 | # | RPC | 方向/调用方 | 请求字段 | 响应字段 | 说明 |
 | --- | --- | --- | --- | --- | --- |
@@ -56,8 +56,9 @@
 | 15 | `RevokeMail` | 运营 | `steam_id`、`mail_id`、`reason`、`operator_id`、`idempotency_key` | `error_code`、`revoked` | 仅未领取可撤回；已领取只能走补偿 |
 | 16 | `GetTowerGateStatus` | 客户端/8003 | `steam_id`、`tower_id` | `error_code`、`gates[]`（`gate_id`、`unlocked`、`shard_instance_id`） | 塔门开启状态 |
 | 17 | `UnlockTowerGate` | 客户端（经网关） | `steam_id`、`tower_id`、`gate_id`、`shard_instance_id`、`idempotency_key` | `error_code`、`gate`、`consumed` | 校验碎片归属与 `gate_id`；写 `tower_gate_unlock`；幂等 |
+| 18 | `ConsumeItems` | 8001/8002（内部） | `steam_id`、`items[]`（`item_id`/`count`/`item_type`）、`context`（`BREAKTHROUGH`/`VARIANT_UNLOCK`）、`idempotency_key` | `error_code`、`consumed[]`、`inventory_version` | **批量原子扣减**；供突破/变体解锁；不做客户端调用；不足则全失败 |
 
-> 合计 **16 个 P0**（§2.1 的 11 个，其中 `GrantByMail` 已含在 #10，本节不重复；§2.3 新增 5 个）+ 1 个 P1。`GrantByMail` 的 30 天过期与审计要求见 §3.2。
+> 合计 **17 个 P0**（§2.1 的 11 个，其中 `GrantByMail` 已含在 #10，本节不重复；§2.3 新增 6 个，含 `ConsumeItems`）+ 1 个 P1。`GrantByMail` 的 30 天过期与审计要求见 §3.2。
 
 ### 2.4 非权威/应降级
 
@@ -74,8 +75,8 @@
 
 | 消息 | 字段 | 约束 |
 | --- | --- | --- |
-| `ItemStack` | `instance_id`、`item_id`、`item_type`、`count`、`quality`、`bound`、`loot_scope`、`owner_steam_id`、`gate_id`、`source`、`run_id`、`drop_uid`、`state`、`created_at`、`updated_at` | `instance_id` 全局唯一；`(run_id, drop_uid)` 唯一；`state` 为枚举；`item_type` 见 §3.4 |
-| `ItemMeta` | `item_id`、`name_key`、`item_type`、`max_stack`、`tradable`、`bound_on_pickup`、`content_version` | 静态定义；不随玩家变化；**游戏内道具 `tradable` 恒为 false** |
+| `ItemStack` | `instance_id`、`item_id`、`item_type`、`count`、`quality`、`container`、`season_id`、`expires_at`、`bound`、`loot_scope`、`owner_steam_id`、`gate_id`、`source`、`run_id`、`drop_uid`、`state`、`created_at`、`updated_at` | `container` 区分 `BAG`/`MATERIAL`；`expires_at` 仅赛季材料非空；`(run_id, drop_uid)` 唯一 |
+| `ItemMeta` | `item_id`、`name_key`、`item_type`、`max_stack`、`tradable`、`bound_on_pickup`、`content_version` | 静态定义；材料 `max_stack=999`；游戏内道具 `tradable` 恒为 false |
 | `ItemFilter` | `item_type`、`bound`、`source`、`state` | 全部可选；空=不过滤 |
 | `PageRequest` | `offset`、`limit`、`cursor` | `limit` 上限建议 100；游标优先 |
 | `EquippedSlot` | `slot`、`instance_id`、`item_id` | `slot` 为枚举；同一实例不能占多个槽 |
@@ -156,6 +157,9 @@
 | D-19 | 无塔门碎片类型与唯一约束 | 新增 `TOWER_GATE_SHARD`；`(steam_id, tower_id, gate_id)` 唯一 | 重复获得/跨塔复用导致塔门被绕过 | 条件唯一索引 + `GATE_SHARD_MISMATCH` |
 | D-20 | 掉落为全队口径 | 联机个人掉落按玩家独立快照 | 同队抢掉落/重复发放 | `loot_scope` + `owner_steam_id` + `drop_uid` 含 `steam_id` |
 | D-21 | 无外观边界 | 外观（`COSMETIC`）不得进入 8004 | 8004/8006 双写，资损无法归因 | 契约声明外观归 8006；MP-12 门禁 |
+| D-22 | 无三类材料 | `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL` 与独立材料页 | 突破/变体/赛季玩法无载体；材料挤占 20/100 格 | 加枚举 + `container` 字段；`GetInventory` 过滤 |
+| D-23 | 无过期模型 | `expires_at` + 过期任务 + 提前 7 天邮件 | 赛季材料永不过期，破坏赛季经济 | 加字段 + 每日任务 + 邮件提醒 |
+| D-24 | 无批量原子扣减 | `ConsumeItems`（突破/变体解锁） | 8001/8002 直接改 item 表或多次扣减不一致 | 新增内部 RPC；幂等 + 全有或全无 |
 
 ---
 
@@ -236,6 +240,8 @@
 | A-11 | 邮件 | 附件 30 天过期；过期领取返回 `MAIL_EXPIRED` 且不入库；`ClaimMail` 重复 10 次不重复发放；背包满返回 `INVENTORY_FULL` 且邮件保持未领取 |
 | A-12 | 外观边界 | `GetInventory`/`CommitRunDrops` 不出现 `COSMETIC`；8004 无 Steam Inventory 调用；外观发放/撤销只由 8006 完成 |
 | A-13 | P-14 档位与保底 | 蓝整石 300bp、紫 120bp；金/红快照无 `TOWER_STONE` entry；伪造金红整石结算返回 `WHOLE_STONE_FORBIDDEN`；整石保底只在蓝/紫触发，金/红只产碎片；两池计数互不影响 |
+| A-14 | 三类材料 | 材料页独立且不占 20/100 格；堆叠 999；突破扣减 2/3 交替、必成；秘典每层 ≤1；赛季材料 20/5，到期作废且提前 7 天邮件 |
+| A-15 | 材料扣减原子性 | `ConsumeItems` 并发 50 次只成功一次；不足全失败；8001/8002 不得直接写 `item_instance` |
 
 ---
 
@@ -248,10 +254,74 @@
 
 ---
 
-## 8. 参考
+## 8. 契约增量清单（分级）
 
-- 《V2 服务边界文档》v1.3：D-V2-8004、D-V2-8006、§2、§5。
-- 《概要设计增补：4 人联机爬塔与赛季无限塔层》v1.8：§3.4、§3.8.3、§5.2、§5.7、§6.2、§6.3、§6.5 M11/M12。
+> 覆盖三处边界：塔前匹配（8003）、举报/拉黑（8008+8003）、三类材料（8004）。**只提方案，不改契约与代码。**
+
+### 9.1 无需变更
+
+| 项 | 说明 |
+| --- | --- |
+| 8 个业务进程与端口 | 匹配放 8003 进程内、举报放 8008，均不新增进程/端口 |
+| 8003 Run/DS 分配/票据 | 匹配成功后复用现有 Run 编排与 `AllocationPort` |
+| 8004 `GetInventory`/`UseItem`/`CommitRunDrops` | 语义不变；材料页用 `category`/`container` 过滤，不新开分页 RPC |
+| P-14 掉率数值 | 属掉落表配置，随 `content_version` 冻结，不进 proto 常量 |
+| 既有绑定/唯一约束 | 材料沿用 `bound=true`；塔门碎片唯一键不变 |
+
+### 9.2 加字段 / 加枚举
+
+| 契约 | 增量 | 兼容性 |
+| --- | --- | --- |
+| `item.proto` | `ItemType` 加 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL` | 枚举追加，旧值不变 |
+| `item.proto` | `ItemStack` 加 `container`、`season_id`、`expires_at` | 加法 |
+| `item.proto` | `GetInventoryRequest` 加 `category`、`container` | 加法；空值=旧行为 |
+| `item.proto` | `LootEntry` 加 `floor_cap`（秘典每层 ≤1） | 加法 |
+| `session.proto` | 新增消息 `MatchTicket`、`MatchFound`、`BlockEntry` | 新消息 |
+| `anti_cheat.proto` | 新增消息 `ReportTicket`、`ReportEvidenceRef`、`MatchmakingRestriction` | 新消息 |
+| `tower_climb.proto` | 结算/检查点不新增字段（材料走 8004） | 无变更 |
+
+### 9.3 加 RPC
+
+| 服务 | RPC | 级别 | 说明 |
+| --- | --- | --- | --- |
+| 8004 | `ConsumeItems` | **P0（第 17 个）** | 批量原子扣减；仅 8001/8002 内部调用 |
+| 8003 | `EnqueueMatch`/`CancelMatch`/`GetMatchStatus`/`ExtendMatch` | P0 | 塔前匹配；DLC/无限塔返回 `MATCH_NOT_ALLOWED` |
+| 8003 | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | P0 | 拉黑；匹配/邀请生效 |
+| 8008 | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | P0 | 举报受理、状态、7 天申诉 |
+| 8001 | `Breakthrough` | P0（8001 侧） | 校验突破点与必成，调 8004 `ConsumeItems` |
+| 8002 | `UnlockVariant` | P0（8002 侧） | 校验变体，调 8004 `ConsumeItems` |
+
+### 9.4 改表（只增列/新增表，不改既有列语义）
+
+| 表 | 变更 | 归属 |
+| --- | --- | --- |
+| `item_instance` | 加 `container`、`season_id`、`expires_at` + `(expires_at)` 索引 | 8004 |
+| `player_breakthrough` | 新增表 | 8001 |
+| `skill_variant_unlock` | 新增表 | 8002 |
+| `season_material_grant` | 新增表 | 8005 |
+| `player_blocklist` | 新增表 | 8003 |
+| `matchmaking_restriction` | 新增表 | 8008 写 / 8003 读 |
+| `report_ticket` | 新增表 | 8008 |
+| `report_evidence` | 新增表 | 8008 |
+
+### 9.5 与现有约束的冲突点
+
+| # | 冲突点 | 结论 |
+| --- | --- | --- |
+| C-1 | 8004 P0 从 16 增至 17 | 仅新增 `ConsumeItems`，其余不变；不改变 8004 服务身份与端口 |
+| C-2 | 8003 同时承载匹配与 Run | 同进程不同 service；队列不直连 DS；按 §2.2 拆分触发条件评估 8009 |
+| C-3 | 8008 既做审计又做举报 | 8008 只写冷却与举报表，不写队列/Party；拉黑归 8003；不进入战斗热路径 |
+| C-4 | 邮件 30 天 vs 赛季材料到期 | 两套过期独立：`MAIL_EXPIRED` 与 `SEASON_MATERIAL_EXPIRED`，互不折算 |
+| C-5 | 材料页“不占 20/100 格” | 用 `container=MATERIAL` 独立容量；`GetInventory` 分页按容器隔离，不计入背包上限 |
+| C-6 | 突破“必成”与跨服务扣减 | 8001 判定必成、8004 原子扣减；失败回滚 8001 状态；幂等键 `(steam_id, breakthrough_point)` |
+| C-7 | 秘典“每层最多 1 本”与个人掉落 | 秘典走 `TEAM` + `floor_cap=1`，不进入 PERSONAL 每人独立 roll；与 P-14 规则不冲突 |
+
+---
+
+## 9. 参考
+
+- 《V2 服务边界文档》v1.4：D-V2-8004、D-V2-8006、D-MM-01、D-V2-8008-01、§2、§5。
+- 《概要设计增补：4 人联机爬塔与赛季无限塔层》v1.9：§2.3.1、§3.4、§3.8.3、§3.8.7、§5.2、§5.7、§5.8、§6.2、§6.3、§6.5 M11–M15。
 - 《概要设计增补：地图生成模块与工程质量体系接入》v1.6：§1.6、§3.4。
 
 ---
@@ -263,3 +333,4 @@
 | v1.0 | 2026-12-21 | 初稿：V2 权威 RPC 与字段清单、与 5 RPC 骨架的差异、服务端下一步核对项 | 架构 |
 | v1.1 | 2026-12-21 | 道具与经济收口：覆盖塔之石/碎片/消耗品/塔门碎片/邮件/流水；联机个人掉落快照；全绑定与塔门碎片唯一约束；邮件 30 天过期；明确外观归 8006。RPC 增至 16 个 P0；补 D-17–D-21、A-09–A-12。不改代码/proto/schema | 架构 |
 | v1.2 | 2026-12-21 | 对齐 **P-14**：蓝整石 300bp、紫 120bp，金/红整石=0 且无整石掉落路径；`LootEntry`/新增 `TierRule` 字段；`WHOLE_STONE_PITY`/`SHARD_PITY` 分池；补 P0 校验项与 A-13。不改代码/proto/schema | 架构 |
+| v1.3 | 2026-12-21 | 三处边界对齐：塔前匹配（8003）、举报/拉黑（8008+8003）、三类材料（8004）；P0 增至 17（`ConsumeItems`）；新增 §8 契约增量清单（无需变更/加字段/加 RPC/改表）与 C-1–C-7 冲突点；补 D-22–D-24、A-14–A-15。不改代码/proto/schema | 架构 |

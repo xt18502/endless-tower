@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.8 |
+| 文档版本 | v1.9 |
 | 日期 | 2026-12-21 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
@@ -52,6 +52,9 @@
 | A-09 | 8006 的身份 | **`CosmeticService`：Steam 外观库存与市场；不做玩家间交易** | **已确认（D-V2-8006，2026-12-21）**：端口 8006 不变；`trading.proto` 退役，新增 `cosmetic.proto`；外观归 Steam Inventory，游戏内道具归 8004 |
 | A-10 | 道具绑定口径 | 塔之石、塔之石碎片、消耗品、塔门碎片**全部绑定**；外观可交易性由 Steam itemdef 决定 | 已定（§3.8.2）；绑定由 8004 入库事务写入，无解绑接口 |
 | A-11 | 塔之石掉率与保底口径 | **P-14（道具与经济 14 项已定）**：蓝整石 3%、紫 1.2%；**金/红只出碎片、无整石掉落路径**；整石保底只作用于蓝/紫，金/红走碎片保底 | 已定（§3.8.3）；数值随掉落快照冻结，8004 不写死概率 |
+| A-12 | 塔前匹配归属 | **队列在 8003 进程内（`MatchmakingModule`），Redis 权威；不新增第 9 个进程**；DLC/无限塔不入队 | 已定（§2.3.1，D-MM-01） |
+| A-13 | 举报职责 | **8008 受理+证据+自动判定；8003 执行拉黑与冷却；Steam 举报由客户端唤起，不代提交** | 已定（§5.8） |
+| A-14 | 三类材料 | 塔之心核/技能秘典/赛季材料为**独立材料页**，不占消耗品/仓库格；全绑定、金币买不到、不回收、不交易 | 已定（§3.8.7） |
 
 > **已确认**：A-02/A-03 由 D-V2-8004 关闭，详见《V2 服务边界文档》§2/§5。8004 改名不改端口；共鸣并入 8002；迁移按 M-V2-01–M-V2-05 执行。
 >
@@ -237,7 +240,8 @@ flowchart TB
 | 创建/解散队伍、邀请、加入、踢人、转移队长 | 8003 PartyService | 队伍状态写 Redis（热）+ MySQL（持久化） |
 | Steam 好友邀请/大厅展示 | 8007 + 客户端 Steamworks | 只做社交通道，不参与权威判定 |
 | 准备检查（等级、封禁、赛季开启、塔解锁、无活跃 Run） | 8003 | 调用 8001/8005/8008 做只读校验 |
-| 快速匹配（可选，仅非排名主线） | 8003 | Redis 队列，按 `tower_id + party_size + 战力段` 匹配；排名模式不开放随机补位 |
+| 塔前匹配（固定塔/赛季有限塔） | 8003 MatchmakingModule | Redis 权威队列；满员才开；DLC 塔与无限塔不入队；见 §2.3.1 |
+| 举报受理与证据归档 | 8008 | 三个入口统一受理；证据取 DS 事件流/战斗日志；见 §5.8 |
 | 创建 Run、选塔/模式/难度档 | 8003 | 服务端生成 `run_id`，客户端不得指定 |
 | DS 分配 | 8003 `AllocationPort` → Agones/云 API | 开发环境用静态池；生产用 Agones `GameServerAllocation` |
 | DS 注册/心跳/容量上报 | 8003 RunControlService | DS 每 5s 心跳，3 次丢失判 unhealthy |
@@ -252,17 +256,60 @@ flowchart TB
 | 排行榜写入/查询 | 8005 | 只接受 8003 提交的已校验结果 |
 | 反作弊资格 | 8008 | 只读判定 + 异步审计，不进战斗热路径 |
 
-#### 2.3.1 匹配口径
+#### 2.3.1 塔前匹配：归属、存储与恢复（D-MM-01）
 
-| 场景 | 是否匹配 | 规则 | 归属 |
+**已定行为**：匹配发生在塔前界面（选塔 → 选人数 → 匹配），**不设全局大厅**；1–4 人自选、**满员才开**、目标 1 人直接单人进；校验塔门已开、发起者可挑战上界 ≥ 起始层、赛季塔已开放，**不校验队员上界**；超时三选一、**不自动降人数**。
+
+| 裁定项 | 结论 | 理由 |
+| --- | --- | --- |
+| 队列归属 | **8003 TowerClimb 进程内的 `MatchmakingModule`**，对外暴露 `MatchmakingService` gRPC（同进程、复用 8003 端口与 mTLS；如需独立鉴权可同进程另开端口） | 不新增第 9 个业务进程；匹配与 Party/Run 是同一状态机，拆出去要跨服务事务 |
+| 队列状态 | **Redis 为权威**；进程内存只做本地索引/去抖缓存，可随时丢弃重建 | 多实例部署、滚动重启、超时清理都需要共享状态；内存队列会丢单/重复出队 |
+| 与 DS 分配衔接 | 匹配成功 → 原子摘队 → 创建 Run(`CREATED`) → `Allocate`（30s 超时）→ 成功发 JoinTicket；失败按退避回队首 | 复用 §2.5 进场时序，不在匹配层直连 DS |
+| 重启恢复 | Redis AOF/RDB + 条目 `lease_expires_at` 心跳续租；启动扫描 rehydrate；cleaner 每 5s 摘除过期条目并通知客户端重排 | 进程无状态化，滚动重启不丢队列；客户端看到“匹配已失效”而不是静默卡死 |
+
+**队列键与元素**：
+
+| Key | 类型 | 内容 | TTL |
 | --- | --- | --- | --- |
-| 单人 | 否 | 直接 `StartRun(party_size=1)`；排名模式同样走 DS | 8003 |
-| 预组队（主线/赛季有限塔） | 否 | Steam 好友邀请/加入码；8003 校验队伍状态与准备 | 8007（社交）+ 8003（权威） |
-| 预组队（赛季无限塔排名） | 否 | **只允许预组队**，禁止随机补位；阵容在开局时冻结 | 8003 |
-| 快速匹配（非排名主线） | 是 | Redis 队列，按 `tower_id + party_size + 战力段` 匹配；超时返回失败，不塞 BOT | 8003 |
-| 跨人数匹配 | 否 | 2 人队不会补进 4 人局；组队榜按人数分榜 | 8003 |
+| `mm:queue:{mode}:{tower_id}:{party_size}:{tier}` | ZSET | score=`enqueued_at`，member=`match_ticket_id` | 无（cleaner 摘除） |
+| `mm:ticket:{match_ticket_id}` | HASH | `party_id`、`leader_steam_id`、`roster_hash`、`start_floor`、`checks`、`state`、`lease_expires_at`、`retry_count` | 10min 滚动续租 |
+| `mm:lock:{mode}:{tower_id}:{party_size}:{tier}` | String | 出队互斥锁（Lua 原子摘取） | 5s |
+| `mm:party:{party_id}` | String | 防同一队伍重复入队 | 与 ticket 一致 |
 
-**原则**：排名模式不引入随机队友。随机匹配会带来“队友水平不可控”，使组队榜无法解释成绩差异；如运营需要降低组队门槛，可另开“非排名快速组队”，不进入榜单。
+**模式与组队方式**：
+
+| 塔类型 | 自动匹配 | 组队方式 | 说明 |
+| --- | --- | --- | --- |
+| 固定塔（主线/DLC 之外的有限塔） | 是 | 塔前匹配 或 邀请 | 满员才开；1 人直接单人 |
+| 赛季有限塔 | 是 | 塔前匹配 或 邀请 | 需赛季已开放 |
+| 赛季无限塔 | **否** | **仅好友组队** | 排名口径要求阵容可控，禁止随机补位 |
+| DLC 塔 | **否** | **仅邀请组队** | 不参与自动匹配；避免付费内容匹配池被稀释 |
+
+**入队校验（全部通过才入队）**：
+
+| # | 校验 | 对象 | 失败返回 |
+| --- | --- | --- | --- |
+| M-1 | 塔门已开启（塔门碎片/进度） | 全队每人 | `GATE_LOCKED` |
+| M-2 | 发起者可挑战上界 ≥ 起始层 | **仅发起者** | `FLOOR_OUT_OF_RANGE` |
+| M-3 | 赛季塔已开放且未冻结 | 全队 | `SEASON_CLOSED` |
+| M-4 | 无活跃 Run、无进行中匹配 | 全队每人 | `ALREADY_IN_RUN` / `ALREADY_IN_QUEUE` |
+| M-5 | 账号状态正常、无匹配冷却 | 全队每人 | `MATCH_RESTRICTED` |
+| M-6 | 未被队内任何人拉黑 | 两两校验 | `BLOCKED_BY_MEMBER` |
+| M-7 | `current_members == party_size`（满员） | 队伍 | `PARTY_NOT_FULL` |
+| M-8 | 塔类型允许自动匹配 | 塔 | `MATCH_NOT_ALLOWED` |
+
+> **不校验队员上界**（按已定行为）：只要求队员满足塔门/赛季/账号/黑名单；上界不足由发起者承担，进层后按 DS 规则处理。
+
+**超时与失败**：
+
+| 情况 | 处理 |
+| --- | --- |
+| 队列等待超时（默认 120s） | 客户端三选一：**继续等待**（+60s，最多 2 次）/ **放宽条件**（仅非排名，战力段 ±20%，不降人数）/ **取消**；服务端不自动降人数、不补 BOT、不跨人数 |
+| DS 分配失败 | 回队首，`retry_count+1`，退避 3/6/12s，最多 3 次；仍失败则通知取消 |
+| 队员掉线 | 15s 内重连可恢复 ticket；超时则整队出队并通知 |
+| 进程重启 | ticket 保留，`lease` 过期前可续；cleaner 通知失效 |
+
+**安全边界**：客户端不得指定成员、起始层、`run_seed`、`match_ticket_id`；`party_size` 以 Party 快照为准；服务端拒绝“少人开高人数局”“降人数开局”“跨塔复用 ticket”。
 
 ### 2.4 状态机
 
@@ -863,6 +910,29 @@ sequenceDiagram
 | 8004 ItemService | 契约扩到道具/碎片/塔门碎片/邮件/流水；新增 `item_mail`、`mail_attachment`、`tower_gate_unlock`；个人掉落快照需 `run_id + steam_id` 视角；`bound` 入库即真 | 邮件过期争议、塔门碎片重复发放、个人快照与共享奖励口径混淆、背包满导致领取失败 | §6.5 M11、§8 R-24–R-26 |
 | 8006 CosmeticService | 由交易服务改为外观库存与市场；`trading.proto` 退役、新增 `cosmetic.proto`；Steam Inventory 沙箱与生产隔离；本地镜像对账 | Steam 回调丢失/重复、退款撤销与镜像不一致、itemdef 可交易配置误配、市场无逐笔事件导致客服口径差 | §6.5 M12、§8 R-27–R-28 |
 
+#### 3.8.7 三类成长材料（塔之心核 / 技能秘典 / 赛季材料）
+
+| 材料 | `item_type` | 用途 | 获取 | 消耗 | 过期 |
+| --- | --- | --- | --- | --- | --- |
+| 塔之心核 | `HEART_CORE` | 等级上限突破 | 内容配置发放（掉落表/邮件，本文不定掉率） | 突破点 10/20/30/40/50/60，消耗 2/3/2/3/2/3（初/中/高各 5，共 15），**必成** | 永久 |
+| 技能秘典 | `SKILL_TOME` | 解锁高级常驻变体 | **首领层 4%，每层最多 1 本** | 每个变体 1 本 | 永久 |
+| 赛季材料 | `SEASON_MATERIAL` | 解锁赛季变体 | 每赛季产出 20 个 | 每个赛季变体 5 个 | **赛季结束作废，提前 7 天邮件提醒** |
+
+**共同约束**：全部绑定、金币买不到、不回收、不交易；独立“材料”页，**不占消耗品 20 格与仓库 100 格**；同种堆叠 999。
+
+| 裁定项 | 结论 | 影响级别 |
+| --- | --- | --- |
+| `item_type` 扩展 | 新增 3 个枚举值（`HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`）；不加新大类 | 加枚举 |
+| 材料页 | 用 `container=MATERIAL` 区分；**复用 `GetInventory`** 加 `category`/`container` 过滤，不新增分页 RPC | 加字段 |
+| 过期 | `item_instance.expires_at`（NULL=永久）；仅赛季材料写 `season_end_at`；每日过期任务 + 提前 7 天邮件（`source=SEASON_MATERIAL_EXPIRY`） | 加字段 + 改表 |
+| 突破消耗归属 | **规则在 8001**（等级/突破点/必成校验），**扣减在 8004**（`ConsumeItems` 原子批量）；8001 不写 item 表；幂等 `(steam_id, breakthrough_point)`；失败回滚 8001 状态 | 加 RPC（8004 内部） |
+| 秘典消耗 | 8002 判定变体解锁，8004 扣 1 本；幂等 `(steam_id, variant_id)` | 加 RPC（8004 内部） |
+| 秘典掉落 | `loot_scope=TEAM`，**每层一次 4% roll，`floor_cap=1`**，不按人 roll；与 P-14 个人掉落分开；归属由 DS 分配 | 加字段 |
+| 赛季材料 | 产出 20/赛季由 8005/8003 编排（任务/邮件）；赛季结束统一作废；与秘典**不互通**（不同 `item_id`，无转换配方） | 改表 |
+| 金币买不到 | 商店 SKU 不含这三类；8004 拒绝 `source=SHOP` 的入库；运营只能用邮件/掉落 | 无需变更（校验） |
+
+> 赛季材料过期不做“折算回收”，避免与“不回收”冲突；过期前 7 天邮件提醒为唯一补救窗口。
+
 ## 4. 赛季无限塔层（问题 3）
 
 ### 4.1 生成模型：预烘焙 + 运行时确定性拼装
@@ -1349,6 +1419,37 @@ sequenceDiagram
 
 **不做**：玩家间交易、挂单/撮合/拍卖行、游戏内定价、跨区交易、RMT 通道。详见 §3.8.5。
 
+### 5.8 举报、拉黑与匹配冷却（8008 / 8003 / 8007）
+
+**定位**：8008 承接**受理、证据归档、自动判定与处罚建议**；8003 承接**拉黑名单与匹配冷却的执行**（入队/邀请/开局时校验）；8007 只做 Steam 社交展示，不代玩家提交 Steam 举报。
+
+| 事项 | 归属 | 说明 |
+| --- | --- | --- |
+| 举报入口 | 客户端 → 8008 `SubmitReport` | 三个入口（结算界面、玩家列表、Steam 资料页）走同一 RPC，只传 `target_steam_id`、`category`、`source_ui`、`run_id`/上下文 |
+| 四类受理 | 8008 | `CHEATING`（作弊）、`GRIEFING`（恶意挂机/破坏）、`HARASSMENT`（辱骂骚扰）、`MALICIOUS_GROUPING`（恶意组队） |
+| 证据 | 8008 | 取 **DS 事件流 + `combat_digest` + 战斗日志**；不要求玩家录像；按 `run_id` 关联，保留 90 天；举报人不可见、不可改证据 |
+| 自动处罚 | 8008 判定 → 写 `matchmaking_restriction` | **仅**确认的挂机与掉线滥用 → 临时匹配冷却；作弊与辱骂转人工或 Steam，不自动封禁 |
+| 申诉 | 8008 | 处罚后 7 天内可提交一次；人工复核；期间冷却不延长 |
+| 拉黑名单 | **8003** `player_blocklist` | 匹配/邀请权威；8008 只读用于举报关联；8007 只读用于展示；**不改 Steam 好友关系** |
+| 拉黑效果 | 8003 + 客户端 | 不再同队匹配、不可被邀请、屏蔽标记表情；不阻断 Steam 私聊/好友 |
+| Steam 举报 | 客户端唤起 Overlay / Steam 资料页 | 8007 不代提交；8008 只记录站内举报，不感知 Valve 处理结果 |
+
+**新增 RPC 方案**：
+
+| 服务 | RPC | 用途 |
+| --- | --- | --- |
+| 8008 | `SubmitReport` | 统一受理；幂等键 `(reporter, target, run_id, category)`；每目标每日限 3 次 |
+| 8008 | `GetReportStatus` | 举报人查询处理状态（匿名化，不暴露被举报人处罚细节） |
+| 8008 | `SubmitAppeal` | 7 天内申诉一次 |
+| 8003 | `BlockPlayer` / `UnblockPlayer` / `GetBlocklist` | 拉黑增删查；上限 200；双方不可同队匹配 |
+
+**边界与冲突**：
+
+- 8008 不写匹配队列、不改 Party/Run 状态；8003 不做举报判定、不自动封禁。
+- 匹配冷却存 `matchmaking_restriction`（MySQL 持久 + Redis TTL 镜像），由 8008 写入、8003 只读；不在 8003 内产生。
+- 8008 仍不进入战斗热路径；举报与证据全部异步，DS 只持续上报既有遥测。
+- 端口不变：8008 新增 RPC 不新增进程；8003 的 `BlockPlayer` 与匹配共用 8003 端口。
+
 ---
 
 ## 6. proto / schema 变更清单与迁移顺序（问题 4）
@@ -1386,6 +1487,13 @@ sequenceDiagram
 | `trading.proto` | 退役 | 不再提供挂单/成交/玩家交易 RPC | 冻结新增调用方；一个赛季兼容窗口后归档 |
 | `skill_system.proto` | 扩展 8002 技能/共鸣/组合技/战斗规则 | `GetSkillConfig`、`GetResonanceConfig`、`GetComboConfig`、`GetCombatRules`、`ValidateLoadout`、`ResolveCombatSettlement`；旧共鸣 RPC 保留兼容窗口 | 加法；8002 成为配置与赛后结算权威 |
 | `anti_cheat.proto` | 扩展 | `ReportRunSummary`、`CheckRunEligibility`、`ReportCombatMetrics`、`CombatReplay`（含 `combat_digest`/`combo_summary`/`events[]`） | 加法；仅 DS/8003 上报 |
+| `session.proto` | 塔前匹配（8003 内新 service） | `MatchmakingService`：`EnqueueMatch`、`CancelMatch`、`GetMatchStatus`、`ExtendMatch`；`MatchTicket{party_id, leader_steam_id, tower_id, mode, tier, party_size, start_floor, state, lease_expires_at}` | 同 8003 进程/端口；无限塔与 DLC 塔不入队 |
+| `session.proto` | 拉黑名单（8003） | `BlockPlayer`、`UnblockPlayer`、`GetBlocklist`；`BlockEntry{target_steam_id, created_at, source}` | 加法；上限 200 |
+| `tower_climb.proto` | 匹配结果下发 | `MatchFound{run_id, join_ticket, roster_hash, matched_at}` | 加法 |
+| `anti_cheat.proto` | 举报受理 | `SubmitReport{reporter_steam_id, target_steam_id, category, source_ui, run_id, floor_index, note}`、`GetReportStatus`、`SubmitAppeal` | 加法；证据服务端取，不接受客户端录像/文件 |
+| `anti_cheat.proto` | 匹配冷却 | `MatchmakingRestriction{steam_id, reason, expires_at, source_report_id}` | 加法；8008 写、8003 只读 |
+| `item.proto` | 三类材料 | `ItemType` 加 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`；`ItemStack` 加 `container`/`expires_at`/`season_id`；`GetInventoryRequest` 加 `category`/`container`；新增 `ConsumeItems`（批量原子扣减） | 加枚举 + 加字段 + 加 RPC |
+| `item.proto` | 秘典每层上限 | `LootEntry` 加 `floor_cap`；`CommitDropsRequest` 按 `floor_index + floor_cap` 校验 | 加法；`floor_cap=1` |
 | `steam.proto` | 可选扩展 | `CreateLobbyTicket`/`GetFriends`（如果 8007 代建 Lobby） | 加法，可延后 |
 
 **关键 IDL 示意**（仅示意，不落盘）：
@@ -1479,8 +1587,15 @@ service CosmeticService {
 | `season_ranked_weekly_archive` | `(season_id, ranked_week, mode, party_size, tier, rank)` | `owner_key`、`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`run_id`、`run_seed`、`ranked_seed`、`layout_difficulty_index`、`roster_json` | 8005 | 周榜归档 |
 | `item_drop_snapshot` | `(version, season_id, tower_id, loot_scope)` | `sha256`、`payload_json`、`tier_rule_version`、`created_at` | 8004 | 不可变掉落表快照；`PERSONAL` 快照含每人掉落组与分池保底状态 |
 | `loot_tier_rule` | `(snapshot_version, tier)` | `whole_stone_rate_bp`（蓝 300/紫 120/金 0/红 0）、`whole_stone_allowed`、`pity_pool`、`pity_threshold`、`shard_item_id` | 8004 | P-14 档位规则；金/红 `whole_stone_allowed=0` 为发布硬校验 |
-| `item_instance` | `instance_id` | `steam_id`、`item_id`、`item_type`、`bound`、`source`、`run_id`、`drop_uid`、`owner_steam_id`、`gate_id`、`state`、`created_at` | 8004 | 道具实例；唯一 `(run_id, drop_uid)`；塔门碎片唯一 `(steam_id, tower_id, gate_id)` |
-| `item_ledger` | `id` | `steam_id`、`instance_id`、`item_id`、`change_type`（含 `MAIL_EXPIRED`/`GATE_SHARD_CONVERTED`）、`delta`、`ref`、`created_at` | 8004 | 道具流水；只追加 |
+| `item_instance` | `instance_id` | `steam_id`、`item_id`、`item_type`（含 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`）、`container`、`season_id`、`expires_at`、`bound`、`source`、`run_id`、`drop_uid`、`owner_steam_id`、`gate_id`、`state`、`created_at` | 8004 | 道具实例；唯一 `(run_id, drop_uid)`；塔门碎片唯一；`expires_at` 仅赛季材料非空，加索引 |
+| `item_ledger` | `id` | `steam_id`、`instance_id`、`item_id`、`change_type`（含 `MAIL_EXPIRED`/`GATE_SHARD_CONVERTED`/`SEASON_MATERIAL_EXPIRED`/`MATERIAL_CONSUMED`）、`delta`、`ref`、`created_at` | 8004 | 道具流水；只追加 |
+| `player_blocklist` | `(owner_steam_id, blocked_steam_id)` | `created_at`、`source`、`note` | 8003 | 拉黑名单；上限 200；匹配/邀请生效 |
+| `matchmaking_restriction` | `(steam_id, restriction_id)` | `reason`（`AFK_ABUSE`/`DISCONNECT_ABUSE`）、`source_report_id`、`expires_at`、`created_at` | 8008 写 / 8003 读 | 临时匹配冷却；Redis TTL 镜像 |
+| `report_ticket` | `report_id` | `reporter_steam_id`、`target_steam_id`、`category`、`source_ui`、`run_id`、`state`、`created_at`、`handled_at`、`handler` | 8008 | 举报受理主表 |
+| `report_evidence` | `(report_id, seq)` | `event_window`、`combat_digest`、`floor_index`、`log_ref`、`sha256` | 8008 | 证据引用（DS 事件流/战斗日志），保留 90 天 |
+| `player_breakthrough` | `(steam_id, breakthrough_point)` | `consumed_heart_core`、`state`、`created_at` | 8001 | 突破记录；必成；材料扣减在 8004 |
+| `skill_variant_unlock` | `(steam_id, variant_id)` | `consumed_tome_instance_id`、`unlocked_at` | 8002 | 高级常驻变体解锁 |
+| `season_material_grant` | `(season_id, steam_id)` | `granted_count`、`consumed_count`、`last_grant_at` | 8005 | 赛季材料产出/消耗对账（每赛季 20） |
 | `item_mail` | `mail_id` | `steam_id`、`title_key`、`body_key`、`source`、`state`、`created_at`、`expire_at`、`claimed_at`、`operator_id` | 8004 | 邮件主体；附件 30 天过期 |
 | `mail_attachment` | `(mail_id, seq)` | `item_id`、`count`、`bound`、`state`、`granted_instance_id` | 8004 | 邮件附件；领取幂等 |
 | `tower_gate_unlock` | `(steam_id, tower_id, gate_id)` | `unlocked_at`、`consumed_instance_id`、`run_id` | 8004 | 塔门开启记录（与塔门碎片唯一性对应） |
@@ -1568,6 +1683,11 @@ CREATE TABLE item_instance (
 | `run:{run_id}` | Hash | Run 状态、DS、`run_seed`、`ranked_week`、`ranked_seed`、票据版本、最后心跳 | 7d |
 | `run_ticket:{nonce}` | String | 票据单次使用标记 | 5min |
 | `ds:{ds_id}` | Hash | 地址、容量、版本、心跳 | 30s |
+| `mm:queue:{mode}:{tower_id}:{party_size}:{tier}` | ZSET | 塔前匹配队列，member=`match_ticket_id` | 无（cleaner 摘除） |
+| `mm:ticket:{match_ticket_id}` | Hash | 队伍快照、校验结果、`lease_expires_at`、`retry_count` | 10min 续租 |
+| `mm:party:{party_id}` | String | 防重复入队 | 与 ticket 一致 |
+| `blocklist:{steam_id}` | Set | 拉黑名单镜像（8003 权威在 MySQL） | 24h |
+| `mm_restriction:{steam_id}` | String | 匹配冷却截止时间（8008 写、8003 读） | 与处罚一致 |
 | `lb:{season}:{tower}:{mode}:{size}:{tier}` | ZSET | 赛季主榜 | 赛季+30d |
 | `lb:ranked:{season}:{week}:{tower}:{mode}:{size}:{tier}` | ZSET | 每周巅峰榜 | 周+30d |
 | `ranked_seed:{season}:{week}` | String | 本周 `ranked_seed` 与版本，8003/8005 读取 | 周+7d |
@@ -1598,6 +1718,9 @@ CREATE TABLE item_instance (
 | M10 | 归档与收尾：旧 `leaderboard` key 只读、旧进度表只读、赛季/周榜归档 | M9 | 归档完整；旧接口仍可读；监控无异常 | 保留双写一赛季 |
 | M11 | 8004 道具域扩展：塔之石/碎片/消耗品/塔门碎片/邮件/流水 + 个人掉落快照；新增 `item_mail`/`mail_attachment`/`tower_gate_unlock`；绑定与唯一约束上线；先 shadow 校验个人掉落 | M6；8004 契约冻结 | 个人掉落每人独立、互不可见；塔门碎片唯一约束生效；邮件 30 天过期与领取幂等；绑定不可被客户端改写；**P-14 档位规则校验通过（金红无整石、两池保底隔离）** | 关邮件/塔门碎片入口，回全队掉落口径 |
 | M12 | 8006 改为 CosmeticService：新增 `cosmetic.proto` + Steam Inventory 沙箱联调；`trading.proto` 冻结；外观掉落走 DS→8003→8006；市场/退款对账上线 | M11；D-V2-8006 | 外观发放幂等；Steam Inventory 与本地镜像一致率 100%；退款撤销可追溯；无玩家交易入口 | 停外观掉落与对账，回滚 8006 旧镜像；已发放外观保留 |
+| M13 | 三类材料：`item_type` 加 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`；`item_instance` 加 `container`/`season_id`/`expires_at`；`ConsumeItems` 批量扣减；8001 突破、8002 变体、8005 赛季材料对账 | M11 | 材料页不占消耗品/仓库格；堆叠 999；必成突破、秘典每层 ≤1、赛季材料 20/5 且到期作废；过期前 7 天邮件 | 停材料发放入口；已发放材料保留，不回滚 |
+| M14 | 塔前匹配池：8003 `MatchmakingModule` + `MatchmakingService`；Redis 权威队列；拉黑表 `player_blocklist` 与 `BlockPlayer` 上线 | M2/M3、M13 | 满员才开；DLC/无限塔不入队；重启不丢队列；不自动降人数；拉黑双方不同队 | 关闭匹配入口，回邀请制；队列与 ticket 保留只读 |
+| M15 | 举报与冷却：8008 `SubmitReport`/`GetReportStatus`/`SubmitAppeal` + `report_ticket`/`report_evidence`/`matchmaking_restriction`；8003 只读冷却 | M14 | 三入口统一受理；证据取 DS 事件流；仅挂机/掉线滥用自动冷却；申诉 7 天；不改 Steam 好友 | 停自动冷却，只保留人工受理；已生效冷却不延长 |
 
 **顺序理由**：
 
@@ -1607,6 +1730,8 @@ CREATE TABLE item_instance (
 - 先影子后生效：掉落与榜单是资损/公信力高风险，必须 shadow；
 - 先主榜后周榜：主榜验证归一化与排序，再引入周种子轮换，避免两套口径同时上线；
 - **先道具后外观**：8004 的个人掉落、绑定与邮件先稳定，8006 才接入 Steam Inventory；外观无数值，放在最后可避免经济系统同时变更；
+- **先材料后匹配**：材料只动 8004 与角色/技能/赛季三处表，匹配池依赖拉黑表；先材料可避免匹配联调时被道具问题干扰；
+- **先匹配后举报**：匹配只需要拉黑，冷却可以在举报上线前为空；举报证据依赖已有 DS 遥测，放在最后不影响核心玩法；
 - 最后才停旧口径：旧客户端/旧赛季数据需要一个赛季的兼容窗口。
 
 ### 6.6 回滚与兼容
@@ -1709,6 +1834,10 @@ CREATE TABLE item_instance (
 | R-27 | Steam Inventory 回调丢失/重复，本地镜像与 Steam 不一致，或 itemdef 可交易配置误配 | 中 | 高 | 发放/撤销幂等键 + outbox；定时对账并告警；以 Steam 为准；itemdef 配置走发布评审，禁止运行期修改可交易性；见 §3.8.5 |
 | R-28 | 退款撤销与市场成交无逐笔事件，导致客服无法解释外观归属 | 中 | 中 | `ApplyRefund` 幂等置 `REVOKED`；`market_reconciliation` 记录窗口差异；对外口径以 Steam 记录为准；不对已装备外观做游戏内回收；见 §3.8.5 |
 | R-29 | 掉落表配置错误或热更导致金/红出现整石，或整石保底与碎片保底串池，破坏 P-14 经济口径 | 中 | 高 | 快照发布期静态校验（金红 `whole_stone_allowed=0`、无 `TOWER_STONE` entry）+ 8004 结算期拒绝；两池独立计数；`tier_rule_version` 随快照冻结；MP-12 阻断；见 §3.8.3 |
+| R-30 | 匹配队列丢单、重复出队或进程重启后卡死，导致玩家无限等待 | 中 | 高 | Redis 权威 + Lua 原子摘取 + ticket 幂等 + `lease` 续租 + cleaner 5s 扫描；重启 rehydrate；见 §2.3.1 |
+| R-31 | 少人开高人数局、自动降人数或 BOT 补位，破坏组队榜口径 | 中 | 高 | 满员校验 M-7；`party_size` 以服务端快照为准；不自动降人数/BOT；见 §2.3.1 |
+| R-32 | 举报被刷或误判导致误冷却，或拉黑被用来规避正常匹配 | 中 | 中 | 每目标每日限 3 次；证据只取 DS 事件流；自动处罚仅挂机/掉线滥用；7 天申诉；拉黑上限 200 且双向校验；见 §5.8 |
+| R-33 | 赛季材料过期争议、材料页容量错算，或突破跨服务扣减不一致 | 中 | 高 | 提前 7 天邮件 + 过期审计；`container=MATERIAL` 独立容量；`ConsumeItems` 原子批量 + 幂等键 + 8001 失败回滚；见 §3.8.7 |
 
 ### 8.2 待拍板
 
@@ -1760,6 +1889,10 @@ CREATE TABLE item_instance (
 | V-22 | 邮件 | 附件 `expire_at` 为创建后 30 天；过期未领取返回/记录 `MAIL_EXPIRED` 且不入库；`ClaimMail` 重复 10 次不重复发放；背包满返回 `INVENTORY_FULL` 且邮件保持未领取 |
 | V-23 | 8006 外观与市场 | 8004 与 8006 不互写物品；外观发放/撤销幂等且与 Steam Inventory 对账一致率 100%；市场只对账不撮合；退款后状态置 `REVOKED` 且不影响战力/榜单；无玩家交易入口 |
 | V-24 | P-14 掉落与保底 | 蓝整石掉率 300bp、紫 120bp；金/红快照中不存在 `TOWER_STONE` entry，伪造金红整石结算被拒并记录 `WHOLE_STONE_FORBIDDEN`；整石保底只在蓝/紫池触发，金/红只出碎片；两池计数互不影响且 Run 结束清零 |
+| V-25 | 塔前匹配 | 目标 1 人直接单人进；2–4 人满员才开；DLC 塔与无限塔不入队；只校验发起者上界；超时三选一且不自动降人数；进程重启后队列可恢复 |
+| V-26 | 举报与拉黑 | 三个入口统一 `SubmitReport`；证据取 DS 事件流且不要求录像；仅挂机/掉线滥用自动冷却；7 天申诉；拉黑后不同队/不可邀请/表情屏蔽且不改 Steam 好友 |
+| V-27 | 三类材料 | 材料页独立且不占 20/100 格、堆叠 999；突破点 10–60 消耗 2/3 交替且必成；秘典首领层 4% 且每层 ≤1；赛季材料 20/5、到期作废、提前 7 天邮件 |
+| V-28 | 契约增量分级 | 新增 RPC 不新增进程/端口；8004 P0 由 16 增至 17（仅 `ConsumeItems`）；8008/8003 新增 RPC 不计入 8004 P0；材料只加枚举/字段与表，不改既有字段语义 |
 
 ---
 
@@ -1824,3 +1957,4 @@ lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:4:{N|H|NM}
 | v1.6 | 2026-12-21 | 补战斗权威与联机同步：混合判定（近战实时碰撞 + i-frame、远程/技能命中闪避数值）、DS 战斗状态与组合技 2s 窗口/降级/掉线/全队 CD、近战 200ms 延迟补偿与确定性 RNG/回放校验、8002 职责扩展与 proto 方案（只提方案）。新增 §3.7、MP-10/MP-11、R-19–R-23、V-15–V-19，同步 §6.2/§6.3。不改 proto/schema | 架构 |
 | v1.7 | 2026-12-21 | **已确认 D-V2-8006**：8006 改为 CosmeticService（Steam 外观库存与市场），不做玩家交易；新增 §3.8 道具与经济结构（六类物品归属、全绑定、塔门碎片唯一、联机个人掉落快照、邮件 30 天、Steam Inventory/Market/退款边界）、§5.7；更新 §3.4/§5.2/§5.3/§5.6/§6.2/§6.3/§6.4/§6.5/§6.6、MP-12、R-24–R-28、V-20–V-23。只提方案，不改 proto/schema | 架构 |
 | v1.8 | 2026-12-21 | 对齐 **P-14**（道具与经济 14 项定稿）：蓝整石 300bp、紫 120bp，金/红整石=0 且无整石掉落路径；个人保底改为**分池**（整石保底仅蓝/紫，金/红只走碎片保底）；更新 §3.4 L-4/L-7/L-9、§3.8.3、MP-12、§6.2/§6.3（`loot_tier_rule`）、M11、R-29、V-24、A-11。只提方案，不改 proto/schema | 架构 |
+| v1.9 | 2026-12-21 | 三处边界裁定：**①塔前匹配**归 8003 内 `MatchmakingModule`、Redis 权威、满员才开、DLC/无限塔不入队（§2.3.1、M14）；**②举报**归 8008 受理/证据/自动冷却，8003 执行拉黑与冷却（§5.8、M15）；**③三类材料** `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL` 独立材料页、突破扣减在 8004（§3.8.7、M13）。同步 §6.2/§6.3/§6.4、R-30–R-33、V-25–V-28、A-12–A-14。只提方案，不改 proto/schema | 架构 |
