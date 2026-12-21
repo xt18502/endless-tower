@@ -2,9 +2,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.1 |
+| 文档版本 | v1.2 |
 | 日期 | 2026-12-21 |
-| 状态 | 已确认（8004 身份决策） |
+| 状态 | 已确认（8004 / 8006 边界决策） |
 | 文档类型 | 架构基线（服务边界 / 端口 / 契约归属 / 迁移顺序） |
 | 基线 | 8 个独立 gRPC 进程（8001–8008）、`Server/Common/proto` 8 份契约、`Server/Config/service_config.json`、`DataLayer/MySQL/schema.sql`、UE5.3 客户端 |
 | 约束 | 本文只定义设计边界，**不修改任何 proto/schema/config 源码**；实际改名与构建调整见 §5 迁移顺序 |
@@ -26,7 +26,9 @@
 
 ---
 
-## 2. 已确认决策：8004 身份
+## 2. 已确认决策：8004 与 8006
+
+### 2.1 8004 身份（D-V2-8004）
 
 | 决策项 | 结论 | 状态 |
 | --- | --- | --- |
@@ -54,6 +56,36 @@
 | `Server/Common/proto/item.proto` | 不存在 | 新增（由联机增补定义） | 迁移 M-V2-01 |
 | `DataLayer/MySQL/schema.sql` | `player_resonance` 存在，无 item 表 | 表结构不变；item 表由联机增补以“新增表”方式提出 | 不在本文改 schema |
 
+**8004 覆盖范围（v1.2 补充）**：塔之石、塔之石碎片、消耗品、塔门碎片、邮件与道具流水；联机个人掉落按玩家独立快照（`loot_scope=PERSONAL`）；以上物品全部绑定，塔门碎片按 `(steam_id, tower_id, gate_id)` 唯一；邮件附件 30 天过期。详见联机增补 §3.8.1–§3.8.4。
+
+### 2.2 8006 身份（D-V2-8006）
+
+| 决策项 | 结论 | 状态 |
+| --- | --- | --- |
+| 8006 服务身份 | **`CosmeticService`：Steam 外观库存与市场**（外观目录、Steam Inventory 发放/撤销、市场成交对账、退款同步） | **已确认（2026-12-21）** |
+| 玩家交易 | **不做**：无挂单、无撮合、无拍卖行、无游戏内定价、无 RMT 通道 | **已确认（2026-12-21）** |
+| 端口 | **8006 不变** | **已确认（2026-12-21）** |
+| 决策编号 | **D-V2-8006** | 已确认 |
+| 替代关系 | 原 `TradingService` 与 `trading.proto` 退役；新增 `cosmetic.proto` | 兼容窗口一个赛季 |
+
+**决策含义**：
+
+- 外观（皮肤、武器外观、宠物外观等纯表现内容）由 Steam Inventory 承载，8006 是**唯一**调用 Steam Inventory / MicroTxn / 退款回调的服务。
+- 玩家之间的外观转手由 **Steam Community Market（Valve）** 完成；8006 只做库存变化对账，不参与撮合、不定价、不抽成、不记录买卖双方。
+- 游戏内道具（塔之石、碎片、消耗品、塔门碎片、邮件）继续归 8004；**8004 与 8006 不互写对方物品**，跨域由 8003 编排。
+- 外观不进入战力、掉落权重、进度与榜单计算；退款撤销只改外观状态，不回滚游戏内数值。
+- 端口仍为 8006；不新增第 9 个业务进程。
+
+**仓库现状与目标差异**：
+
+| 项 | 仓库现状 | 目标状态 | 处置 |
+| --- | --- | --- | --- |
+| `Server/Config/service_config.json` 8006 | `TradingService` | `CosmeticService` | 迁移 M-V2-07 改名，端口不变 |
+| `Server/Common/include/CommonDef.h` 8006 常量 | `TRADING` | `COSMETIC` | 迁移 M-V2-07 |
+| `Server/Services/Trading/` | 自由交易目标 | 改为外观库存与市场模块（Steam Inventory 适配层） | 迁移 M-V2-07 |
+| `Server/Common/proto/trading.proto` | 独立契约（挂单/成交） | 冻结，一个赛季后归档；新增 `cosmetic.proto` | 迁移 M-V2-08/M-V2-09 |
+| Steamworks 接入 | 未接入 Inventory/MicroTxn | 8006 独占；沙箱与生产隔离 | 迁移 M-V2-08 |
+
 ---
 
 ## 3. V2 八进程边界（目标状态）
@@ -63,17 +95,19 @@
 | 8001 | CharacterGrowthService | 角色等级、属性、成长 | `player_character` | `character_growth.proto` |
 | 8002 | SkillSystemService | 技能体系 + **技能共鸣**（原 8004 职责） | `player_skills`、`player_proficiency`、`player_resonance` | `skill_system.proto`（扩展共鸣 RPC） |
 | 8003 | TowerClimbService | 塔目录、进度、队伍/运行编排、DS 控制面、结算编排 | `player_tower_progress`、`tower_run` 等 | `tower_climb.proto`、`session.proto`（新增） |
-| 8004 | **ItemService** | 背包/装备、道具实例、掉落快照、结算入库 | `item_instance`、`item_ledger`、`item_drop_snapshot`（新增方案） | `item.proto`（新增） |
+| 8004 | **ItemService** | 背包/装备、道具实例（塔之石/碎片/消耗品/塔门碎片）、邮件/流水、掉落快照（含个人掉落）、结算入库 | `item_instance`、`item_ledger`、`item_drop_snapshot`、`item_mail`、`mail_attachment`、`tower_gate_unlock`（新增方案） | `item.proto`（新增） |
 | 8005 | SeasonService | 赛季、无限塔开关、主榜/周榜、归档 | `season_*`、周榜表 | `season.proto` |
-| 8006 | TradingService | 自由交易、挂单/成交 | `trade_listings`、`trade_history` | `trading.proto` |
+| 8006 | **CosmeticService** | Steam 外观库存与市场：外观目录、Steam Inventory 发放/撤销、市场成交对账、退款同步；**不做玩家交易** | `cosmetic_catalog`、`cosmetic_inventory`、`cosmetic_grant`、`market_reconciliation`（新增方案） | `cosmetic.proto`（新增，替代 `trading.proto`） |
 | 8007 | SteamService | Steam 登录/好友/Lobby/排行榜同步 | `steam_leaderboards` | `steam.proto` |
 | 8008 | AntiCheatService | 赛后审计、资格判定、封禁 | `violation_records`、`player_anti_cheat_status` | `anti_cheat.proto` |
 
 **边界原则**：
 
 - 8003 是 Run 状态与层进度的唯一所有者；8004 是道具实例的唯一写入方；8005 是榜单的唯一写入方；8008 只做审计与资格，不写战斗/道具事实。
+- 8006 是 Steam Inventory / MicroTxn / 退款回调的唯一调用方；8007 只管登录、好友、Lobby 与成就，不碰库存。
+- **8004 与 8006 不互写对方物品**：游戏内道具归 8004（MySQL 权威），外观归 8006（Steam Inventory 权威）；跨域只能由 8003 编排。
 - DS 是运行时布局、战斗、掉落的唯一权威；8 个 gRPC 进程不参与实时战斗模拟。
-- 客户端只做输入与表现，不本地生成权威布局、不提交权威伤害/掉落/层数。
+- 客户端只做输入与表现，不本地生成权威布局、不提交权威伤害/掉落/层数，不直连 Steam Inventory 发放接口。
 
 ---
 
@@ -84,19 +118,23 @@
 | 契约/数据 | 影响 | 处置 |
 | --- | --- | --- |
 | `Server/Common/proto/skill_resonance.proto` | 8004 改名后不再由 8004 提供 | 归档；共鸣 RPC 迁入 `skill_system.proto`，旧调用方按版本兼容窗口切换 |
-| 新增 `item.proto` | 8004 新契约 | 由联机增补 §6.2 定义；`ItemService` 提供背包/快照/结算入库/回滚/补发 |
+| 新增 `item.proto` | 8004 新契约 | 由联机增补 §6.2 定义；`ItemService` 提供背包/装备/个人掉落快照/结算入库/回滚/邮件/塔门碎片/流水 |
 | `skill_system.proto` | 增加共鸣相关 RPC/字段 | 加法扩展；旧 `skill_resonance.proto` 调用方在窗口期内由 8002 兼容或网关转发 |
-| `tower_climb.proto` | 结算编排需要 8004 | 只加字段/RPC，不改既有语义；`CommitRunDrops` 在 `item.proto` |
-| `season.proto` | 榜单/周榜 | 加法扩展；不涉及 8004 |
-| `anti_cheat.proto` | 道具异常审计 | 复用现有字段；8008 不直连 8004 写数据 |
+| `tower_climb.proto` | 结算编排需要 8004/8006 | 只加字段/RPC，不改既有语义；`CommitRunDrops` 在 `item.proto`，外观掉落转 8006 |
+| `season.proto` | 榜单/周榜 | 加法扩展；不涉及 8004/8006 |
+| `anti_cheat.proto` | 道具异常审计 | 复用现有字段；8008 不直连 8004/8006 写数据 |
+| 新增 `cosmetic.proto` | 8006 新契约 | 由联机增补 §5.7/§6.2 定义；外观目录/库存/发放/撤销/对账/退款 |
+| `trading.proto` | 8006 换语义后退役 | 冻结新增调用方；一个赛季兼容窗口后归档；不保留挂单/成交 RPC 别名 |
+| Steamworks Inventory/MicroTxn | 8006 独占接入 | 沙箱与生产隔离；DS、8003、8004、8007 均不得直连库存接口 |
 | `DataLayer/MySQL/schema.sql` 的 `player_resonance` | 归属从 8004 改为 8002 | **表结构不变**；只改代码访问方 |
-| `DataLayer/MySQL/schema.sql` item 表 | 仓库当前不存在 | 由联机增补提出新增表方案；本文不改 schema |
+| `DataLayer/MySQL/schema.sql` item 表 | 仓库当前不存在 | 由联机增补提出新增表方案（含邮件/塔门/外观镜像）；本文不改 schema |
 
 **兼容性口径**：
 
 - 端口不变，客户端按“服务名 + 版本”发现服务；旧客户端若仍调用 `SkillResonanceService`，在兼容窗口内由网关转发到 8002，窗口结束后返回明确弃用错误。
 - 8004 不保留 `SkillResonance` 的 RPC 别名，避免“同一端口两套语义”导致审计混乱。
-- 回滚只回滚部署镜像与配置，不回滚已写入的 item 数据；道具写入使用 outbox，切换失败时暂停入库。
+- 8006 不保留 `TradingService` 的挂单/成交 RPC 别名；旧调用方在窗口内收到明确弃用错误，避免出现“半交易”语义。
+- 回滚只回滚部署镜像与配置，不回滚已写入的 item 数据与已发放外观；道具写入使用 outbox，切换失败时暂停入库。
 
 ---
 
@@ -109,13 +147,18 @@
 | M-V2-03 | 8004 改名：`service_config.json`、`CommonDef.h`、CMake 目标、部署名从 `SkillResonanceService` 改为 `ItemService`；**端口保持 8004** | 配置/常量/CMake/部署清单 | M-V2-02 | 8004 健康检查为 ItemService；端口未变；服务发现正确 | 回切旧配置与旧镜像 |
 | M-V2-04 | 旧 `skill_resonance.proto` 归档；网关兼容转发窗口开启 | proto 归档目录、网关路由 | M-V2-03 | 旧客户端在窗口内可用；新客户端只走新契约 | 恢复旧 proto 与路由 |
 | M-V2-05 | 关闭兼容窗口；删除 8004 的旧共鸣路由；完成监控与文档收尾 | 网关、监控、文档 | M-V2-04 + 一个赛季 | 无旧调用；告警无异常 | 保留只读归档，不再回切 |
+| M-V2-06 | 8004 契约扩展（加法）：塔之石/碎片/消耗品/塔门碎片、邮件、流水、个人掉落快照；新增 `item_mail`/`mail_attachment`/`tower_gate_unlock` | `item.proto`、`Services/Item/**`、迁移脚本 | M-V2-01、联机增补 §3.8 评审通过 | 绑定与唯一约束生效；邮件 30 天与领取幂等；个人掉落每人独立；旧 RPC 不破 | 关邮件/塔门碎片入口，回全队掉落口径；已写数据保留 |
+| M-V2-07 | 新增 `cosmetic.proto` 与 8006 `CosmeticService` 目标骨架（不接流量）；`trading.proto` 冻结（不再新增调用方） | `cosmetic.proto`、`Services/Cosmetic/**`、CMake 目标 | M-V2-06、D-V2-8006 | 可编译、健康检查通过、无调用方；`trading.proto` 无新增引用 | 移除目标，不影响现网 |
+| M-V2-08 | 8006 身份切换：配置/常量/CMake/部署名从 `TradingService` 改为 `CosmeticService`；端口保持 8006；Steam Inventory 沙箱联调 | 配置/常量/CMake/部署清单、Steamworks 配置 | M-V2-07 | 8006 健康检查为 CosmeticService；端口未变；沙箱外观发放幂等 | 回切旧配置与 8006=Trading 镜像；外观掉落暂停进 outbox |
+| M-V2-09 | 关闭旧 `trading.proto` 兼容窗口；外观掉落、市场对账、退款撤销上线；客服口径切换到 Steam 记录 | 网关、监控、运营文档 | M-V2-08 + 一个赛季 | 无旧交易调用；镜像一致率 100%；退款可追溯；无玩家交易入口 | 停外观掉落与对账；已发放外观保留，不回滚 |
 
 **顺序理由**：
 
-1. 先有新契约与骨架，再迁职责，最后改身份，避免 8004 在同一时刻既换语义又换实现；
+1. 先有新契约与骨架，再迁职责，最后改身份，避免 8004/8006 在同一时刻既换语义又换实现；
 2. 共鸣先并入 8002，8004 才能空出为道具域；
 3. 端口不变降低客户端与服务发现风险；
-4. 旧契约保留一个兼容窗口，避免旧客户端直接断服。
+4. 旧契约保留一个兼容窗口，避免旧客户端直接断服；
+5. **先道具后外观**：8004 的绑定/邮件/个人掉落先稳定，8006 再接入 Steam Inventory，避免经济系统同时变更导致资损无法归因。
 
 ---
 
@@ -123,10 +166,11 @@
 
 | 文档 | 引用点 | 本文对应 |
 | --- | --- | --- |
-| 《概要设计增补：4 人联机爬塔与赛季无限塔层》 | A-02/A-03、C-16、M3、§5.2、§6.2 `item.proto` | D-V2-8004、§2、§4、§5 |
-| 《概要设计增补：地图生成模块与工程质量体系接入》 | §1.4 服务边界、§1.6 掉落入库、C-16 | D-V2-8004、§2、§3 |
+| 《概要设计增补：4 人联机爬塔与赛季无限塔层》 | A-02/A-03/A-09/A-10、C-16、M3、§3.8、§5.2、§5.7、§6.2 `item.proto`/`cosmetic.proto` | D-V2-8004、D-V2-8006、§2、§4、§5 |
+| 《概要设计增补：地图生成模块与工程质量体系接入》 | §1.4 服务边界、§1.6 掉落入库、C-16 | D-V2-8004、D-V2-8006、§2、§3 |
+| 《ItemService 8004 契约核对清单》 | §2 RPC 清单、§3 消息与绑定/唯一性、§5 下一步 | D-V2-8004、§2.1、§4、§5 |
 
-两份增补中的 8004 身份描述以本文为准；若出现“待拍板/建议”措辞，视为已由 D-V2-8004 关闭。
+两份增补中的 8004/8006 身份描述以本文为准；若出现“待拍板/建议”措辞，视为已由 D-V2-8004、D-V2-8006 关闭。
 
 ---
 
@@ -139,6 +183,13 @@
 | V2-R03 | 共鸣迁入 8002 后与技能事务边界不清 | 共鸣只读技能标签/熟练度；写操作仍由 8002 单事务处理 |
 | V2-R04 | 8004 道具表尚未落 schema | 联机增补先给新增表方案；落码前完成评审，不在本文改 schema |
 | V2-R05 | 回滚时 item 数据与旧服务语义冲突 | 道具写入 outbox；切换失败暂停入库，保留事件 |
+| V2-R06 | 8006 改名/换语义遗漏，导致 8006 仍起 TradingService 或同时暴露两套语义 | M-V2-08 启动自检校验服务名与端口；`trading.proto` 冻结新增引用；部署清单 Review |
+| V2-R07 | Steam Inventory 回调丢失/重复，外观发放与本地镜像不一致 | 幂等键 + outbox 重试；定时对账 + 差异告警；以 Steam 为准 |
+| V2-R08 | 退款撤销与已装备/已消耗外观冲突，误删玩家资产 | 已装备/已消耗只置 `REVOKED` 不回滚表现；未发货直接取消；建立客服口径 |
+| V2-R09 | itemdef 可交易/可市场价格配置误配，导致本应绑定外观进入市场 | itemdef 配置走发布评审；运行期禁止修改可交易性；上线前用沙箱清单核对 |
+| V2-R10 | Steam Community Market 无逐笔游戏侧事件，客服无法解释外观归属 | 对外口径以 Steam 记录为准；`market_reconciliation` 保留窗口差异；不承诺实时 |
+| V2-R11 | 8004 邮件/塔门碎片新增表未落 schema，迁移顺序被打乱 | M-V2-06 与 M2 同批评审；只增不改；回滚保留数据 |
+| V2-R12 | 8004 与 8006 职责渗透（互写对方物品）导致资损 | 调用矩阵显式禁止；代码评审 + MP-12 门禁；跨域只经 8003 |
 
 ---
 
@@ -148,3 +199,4 @@
 | --- | --- | --- | --- |
 | v1.0 | 2026-12-21 | 初稿：V2 八进程边界、端口、数据所有权、契约归属 | 架构 |
 | v1.1 | 2026-12-21 | **已确认 D-V2-8004**：8004 改名 ItemService，共鸣并入 8002，端口不变；新增受影响契约、迁移 M-V2-01–05、兼容与回滚、风险 | 架构 |
+| v1.2 | 2026-12-21 | **已确认 D-V2-8006**：8006 改为 CosmeticService（Steam 外观库存与市场），不做玩家交易，端口不变；新增 §2.2、8004 覆盖范围补充、`cosmetic.proto`、M-V2-06–09、V2-R06–R12；同步 §3/§4/§6 引用。只提方案，不改 proto/schema | 架构 |

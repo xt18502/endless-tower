@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.6 |
+| 文档版本 | v1.7 |
 | 日期 | 2026-12-21 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构接线 + 契约对齐 + 工程规范落地） |
@@ -48,7 +48,7 @@
 | SeasonService | 8005 | 赛季限定塔层 / 主题在赛季内启用（只影响内容配置，不影响几何算法） |
 | AntiCheatService | 8008 | 抽样校验 **DS 上报**的层摘要（几何哈希 / 覆盖报告），不参与生成 |
 | SteamService | 8007 | 排行榜层数来源；不参与生成 |
-| CharacterGrowth / SkillSystem / ItemService（8004，已确认 D-V2-8004）/ Trading | 8001/8002/8004/8006 | 不参与地图生成；8004 仅用于掉落入库 |
+| CharacterGrowth / SkillSystem / ItemService（8004，D-V2-8004）/ CosmeticService（8006，D-V2-8006） | 8001/8002/8004/8006 | 不参与地图生成；8004 仅用于游戏内道具掉落入库，8006 只承载外观（不进布局与掉落权重） |
 
 客户端既有入口：`Client/Source/EndlessTower/Private/Managers/TowerManager.cpp`（层进度与 `FFloorLayout`）、`NetworkManager.cpp`（gRPC 调用）、`EndlessTowerGameInstance`（生命周期）。
 
@@ -634,3 +634,4 @@ run_seed    = ranked_seed   # 周榜 Run 直接使用
 | v1.4 | 2026-12-21 | **已确认 D-V2-8004**：8004 = ItemService，共鸣并入 8002，端口不变；§0.4 增加跨文档决策表；更新 §1.4/§1.6/契约影响与迁移引用。未改 proto/schema | 架构 |
 | v1.5 | 2026-12-21 | **已确认 D-15/D-16**：每塔每周 1 个 `ranked_seed`，公示种子公式但不公示布局惩罚权重；归一化只影响排序/展示，结算档位按原始层数；更新 §0.4、§2.5、§3.5、§4.7、A-8。未改 proto/schema | 架构 |
 | v1.6 | 2026-12-21 | §4.2 增加跨文档关联：战斗权威/技能结算门禁 MP-10/MP-11 定义在联机增补 §3.7.7，M-08 的 P0 集合在 DS 权威切片接入后纳入 CI。本文几何/种子/归一化门禁不变；未改 proto/schema | 架构 |
+| v1.7 | 2026-12-21 | §0.3 服务表同步 **D-V2-8006**：8006 由 TradingService 改为 CosmeticService（Steam 外观库存与市场），外观不进布局与掉落权重。未改 proto/schema | 架构 |
