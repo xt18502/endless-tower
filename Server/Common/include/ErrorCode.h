@@ -20,6 +20,13 @@ public:
     static constexpr int32_t INVALID_REQUEST = -8;
     static constexpr int32_t RESOURCE_NOT_FOUND = -9;
     static constexpr int32_t INSUFFICIENT_PERMISSIONS = -10;
+    // ItemService V2 契约
+    static constexpr int32_t CALLER_NOT_ALLOWED = -11;
+    static constexpr int32_t SNAPSHOT_MISMATCH = -12;
+    static constexpr int32_t DUPLICATE_DROP = -13;
+    static constexpr int32_t VERSION_CONFLICT = -14;
+    static constexpr int32_t ITEMS_INSUFFICIENT = -15;
+    static constexpr int32_t ALREADY_ROLLED_BACK = -16;
 
     static std::string GetErrorMessage(int32_t error_code);
     static int32_t FromGrpcStatus(grpc::StatusCode code);

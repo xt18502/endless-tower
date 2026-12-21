@@ -211,6 +211,16 @@ void ServiceRunner::RegisterService(grpc::Service* service)
     }
 }
 
+std::string ServiceRunner::InternalToken() const
+{
+    const Json& root = ConfigManager::Instance().GetRoot();
+    if (!root.contains("security") || !root["security"].contains("internal_token"))
+    {
+        return {};
+    }
+    return ExpandEnv(root["security"]["internal_token"].get<std::string>());
+}
+
 int ServiceRunner::Run()
 {
     if (!initialized_)

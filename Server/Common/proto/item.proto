@@ -1,35 +1,65 @@
 syntax = "proto3";
 
-// V2 服务边界：8004 进程由 SkillResonanceService 改为 ItemService。
-// 本文件为道具/背包模块的对外契约骨架，仅定义接口与消息结构，
-// 掉落、背包、堆叠等业务逻辑不在本阶段实现（RPC 统一返回 UNIMPLEMENTED）。
+// V2 冻结契约：8004 ItemService（道具/背包/掉落结算）。
+//
+// 约定：
+// - 读接口允许客户端/内部服务调用；写接口（EquipItem/UnequipItem/CommitRunDrops/
+//   RollbackRunDrops/GrantByMail/Admin*）只允许内部服务调用，直连客户端返回 CALLER_NOT_ALLOWED。
+// - 掉落结算以 run_id + snapshot_sha + drop_uid 为幂等与防重依据，重复提交返回首次结果。
+// - 所有写接口带 idempotency_key，重放返回 replayed=true 且不产生新的道具实例。
 package ItemService;
 
 service ItemService {
+    // ---------- P0 读接口 ----------
     rpc GetInventory (GetInventoryRequest) returns (GetInventoryResponse);
     rpc GetItemInfo (GetItemInfoRequest) returns (GetItemInfoResponse);
-    rpc AddItem (AddItemRequest) returns (AddItemResponse);
-    rpc RemoveItem (RemoveItemRequest) returns (RemoveItemResponse);
+    rpc GetItemInstance (GetItemInstanceRequest) returns (GetItemInstanceResponse);
+    rpc GetLoadout (GetLoadoutRequest) returns (GetLoadoutResponse);
+    rpc GetLootSnapshot (GetLootSnapshotRequest) returns (GetLootSnapshotResponse);
+    rpc GetItemLedger (GetItemLedgerRequest) returns (GetItemLedgerResponse);
+
+    // ---------- P0 写接口（仅内部服务） ----------
+    rpc EquipItem (EquipItemRequest) returns (EquipItemResponse);
+    rpc UnequipItem (UnequipItemRequest) returns (UnequipItemResponse);
+    rpc CommitRunDrops (CommitRunDropsRequest) returns (CommitRunDropsResponse);
+    rpc RollbackRunDrops (RollbackRunDropsRequest) returns (RollbackRunDropsResponse);
+    rpc GrantByMail (GrantByMailRequest) returns (GrantByMailResponse);
+
+    // ---------- 运维接口（仅内部服务，替代 V1 的 AddItem/RemoveItem） ----------
+    rpc AdminGrantItem (AdminGrantItemRequest) returns (AdminGrantItemResponse);
+    rpc AdminRemoveItem (AdminRemoveItemRequest) returns (AdminRemoveItemResponse);
+
+    // ---------- P1 后置：使用道具（本阶段返回 UNIMPLEMENTED） ----------
     rpc UseItem (UseItemRequest) returns (UseItemResponse);
 }
 
-// 背包中的一个道具槽位
-message InventoryItem {
-    uint32 item_id = 1;
-    uint32 count = 2;
-    uint32 slot_index = 3;
+// 道具实例：同一 item_id 的每份掉落/补发都有独立 instance_id，装备与回滚以实例为粒度
+message ItemInstance {
+    string instance_id = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
     bool bound = 4;
+    // 装备槽位，-1 表示未装备（proto3 无符号，使用 4294967295 表达未装备时由服务端归一化）
+    int32 slot_index = 5;
+    uint32 version = 6;
+    uint64 acquired_at = 7;
+    string source = 8;
+    string run_id = 9;
+    string drop_uid = 10;
 }
 
 message GetInventoryRequest {
     uint64 steam_id = 1;
+    uint32 offset = 2;
+    uint32 limit = 3;
 }
 
 message GetInventoryResponse {
     int32 error_code = 1;
-    repeated InventoryItem items = 2;
+    repeated ItemInstance items = 2;
     uint32 used_slots = 3;
     uint32 capacity = 4;
+    uint32 total = 5;
 }
 
 message GetItemInfoRequest {
@@ -43,37 +73,200 @@ message GetItemInfoResponse {
     uint32 rarity = 4;
     uint32 item_type = 5;
     uint32 max_stack = 6;
+    bool tradeable = 7;
 }
 
-message AddItemRequest {
+message GetItemInstanceRequest {
     uint64 steam_id = 1;
-    uint32 item_id = 2;
-    uint32 count = 3;
-    // 来源标识，用于审计与反作弊（如 tower_floor、trade、mail）
-    string source = 4;
+    string instance_id = 2;
 }
 
-message AddItemResponse {
+message GetItemInstanceResponse {
     int32 error_code = 1;
-    uint32 new_count = 2;
+    ItemInstance item = 2;
 }
 
-message RemoveItemRequest {
+message GetLoadoutRequest {
+    uint64 steam_id = 1;
+}
+
+message LoadoutSlot {
+    uint32 slot_index = 1;
+    string instance_id = 2;
+    uint32 item_id = 3;
+    uint32 version = 4;
+}
+
+message GetLoadoutResponse {
+    int32 error_code = 1;
+    repeated LoadoutSlot slots = 2;
+}
+
+// 装备/卸下使用 expected_version 做乐观锁，版本不匹配返回 VERSION_CONFLICT
+message EquipItemRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+    uint32 slot_index = 3;
+    uint32 expected_version = 4;
+    string idempotency_key = 5;
+}
+
+message EquipItemResponse {
+    int32 error_code = 1;
+    ItemInstance item = 2;
+}
+
+message UnequipItemRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+    uint32 expected_version = 3;
+    string idempotency_key = 4;
+}
+
+message UnequipItemResponse {
+    int32 error_code = 1;
+    ItemInstance item = 2;
+}
+
+// 单次掉落的唯一标识，run 内唯一，全服唯一，重复出现即拒绝整批提交
+message RunDrop {
+    string drop_uid = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+    bool bound = 4;
+}
+
+message GetLootSnapshotRequest {
+    uint64 steam_id = 1;
+    string run_id = 2;
+}
+
+message GetLootSnapshotResponse {
+    int32 error_code = 1;
+    string run_id = 2;
+    string snapshot_sha = 3;
+    string result_sig = 4;
+    bool committed = 5;
+    bool rolled_back = 6;
+    repeated RunDrop drops = 7;
+    uint64 committed_at = 8;
+}
+
+message CommitRunDropsRequest {
+    uint64 steam_id = 1;
+    string run_id = 2;
+    // 服务端按 (steam_id, run_id, 按 drop_uid 排序的 drops) 重算 SHA256，不一致直接拒绝
+    string snapshot_sha = 3;
+    string idempotency_key = 4;
+    repeated RunDrop drops = 5;
+    uint32 floor_number = 6;
+}
+
+message CommitRunDropsResponse {
+    int32 error_code = 1;
+    string run_id = 2;
+    string snapshot_sha = 3;
+    // 结算结果签名，供 TowerClimb/反作弊校验
+    string result_sig = 4;
+    repeated string granted_instance_ids = 5;
+    uint32 total_item_count = 6;
+    bool replayed = 7;
+}
+
+message RollbackRunDropsRequest {
+    uint64 steam_id = 1;
+    string run_id = 2;
+    string reason = 3;
+    string idempotency_key = 4;
+}
+
+message RollbackRunDropsResponse {
+    int32 error_code = 1;
+    string run_id = 2;
+    uint32 removed_instance_count = 3;
+    uint32 removed_item_count = 4;
+    bool replayed = 5;
+}
+
+message GrantItem {
+    uint32 item_id = 1;
+    uint32 count = 2;
+    bool bound = 3;
+}
+
+message GrantByMailRequest {
+    uint64 steam_id = 1;
+    string mail_id = 2;
+    string idempotency_key = 3;
+    repeated GrantItem items = 4;
+}
+
+message GrantByMailResponse {
+    int32 error_code = 1;
+    repeated string granted_instance_ids = 2;
+    uint32 total_item_count = 3;
+    bool replayed = 4;
+}
+
+message GetItemLedgerRequest {
+    uint64 steam_id = 1;
+    uint32 offset = 2;
+    uint32 limit = 3;
+}
+
+message ItemLedgerEntry {
+    uint64 ledger_id = 1;
+    string instance_id = 2;
+    uint32 item_id = 3;
+    int32 delta = 4;
+    string reason = 5;
+    string run_id = 6;
+    string drop_uid = 7;
+    string idempotency_key = 8;
+    uint32 version = 9;
+    uint64 created_at = 10;
+}
+
+message GetItemLedgerResponse {
+    int32 error_code = 1;
+    repeated ItemLedgerEntry entries = 2;
+    uint32 total = 3;
+}
+
+message AdminGrantItemRequest {
     uint64 steam_id = 1;
     uint32 item_id = 2;
     uint32 count = 3;
+    bool bound = 4;
+    string reason = 5;
+    string idempotency_key = 6;
+}
+
+message AdminGrantItemResponse {
+    int32 error_code = 1;
+    string instance_id = 2;
+    bool replayed = 3;
+}
+
+message AdminRemoveItemRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+    uint32 expected_version = 3;
     string reason = 4;
+    string idempotency_key = 5;
 }
 
-message RemoveItemResponse {
+message AdminRemoveItemResponse {
     int32 error_code = 1;
-    uint32 remaining_count = 2;
+    bool removed = 2;
+    bool replayed = 3;
 }
 
 message UseItemRequest {
     uint64 steam_id = 1;
-    uint32 item_id = 2;
+    string instance_id = 2;
     uint32 count = 3;
+    string idempotency_key = 4;
 }
 
 message UseItemResponse {

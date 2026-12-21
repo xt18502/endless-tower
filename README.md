@@ -78,7 +78,8 @@
 2. 安装 gRPC、Protobuf、spdlog、nlohmann_json、MySQL 客户端、redis++（含 hiredis）
 3. 安装MySQL 8.0+、Redis 6.0+
 4. 配置 `Server/Config/service_config.json` 文件；密码等敏感项通过环境变量注入：
-   `ENDLESS_TOWER_MYSQL_PASSWORD`、`ENDLESS_TOWER_REDIS_PASSWORD`、`ENDLESS_TOWER_TCPLUS_*`
+   `ENDLESS_TOWER_MYSQL_PASSWORD`、`ENDLESS_TOWER_REDIS_PASSWORD`、`ENDLESS_TOWER_TCPLUS_*`、
+   `ENDLESS_TOWER_INTERNAL_TOKEN`（8004 写接口的内部调用令牌）
 
 Linux 构建与启动：
 
@@ -87,10 +88,15 @@ Linux 构建与启动：
 cmake -S Server -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 2. 启动 8 个进程（8001-8008），PID 写入 Server/run，日志写入 Server/logs
+# 2. 运行 ItemService 契约/幂等/并发/故障注入测试（BUILD_TESTS=ON）
+cmake -S Server -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON
+cmake --build build -j"$(nproc)"
+cd build && ctest --output-on-failure
+
+# 3. 启动 8 个进程（8001-8008），PID 写入 Server/run，日志写入 Server/logs
 BUILD_DIR="$PWD/build" Server/Scripts/start_all.sh
 
-# 3. 停止（SIGTERM 优雅退出，超时 10 秒后 SIGKILL）
+# 4. 停止（SIGTERM 优雅退出，超时 10 秒后 SIGKILL）
 Server/Scripts/stop_all.sh
 ```
 
@@ -106,6 +112,19 @@ Server/Scripts/stop_all.sh
 | 8008 | AntiCheatService | AntiCheatService |
 
 配置文件路径可用 `ENDLESS_TOWER_CONFIG` 覆盖；MySQL/Redis 未就绪时服务仍会启动并打印告警。
+
+### ItemService（8004）契约要点
+
+- **冻结契约**：`Server/Common/proto/item.proto`，P0 共 11 个 RPC——`GetInventory`、`GetItemInfo`、
+  `GetItemInstance`、`GetLoadout`、`EquipItem`、`UnequipItem`、`GetLootSnapshot`、`CommitRunDrops`、
+  `RollbackRunDrops`、`GrantByMail`、`GetItemLedger`；运维接口 `AdminGrantItem`/`AdminRemoveItem`，
+  道具使用 `UseItem` 为 P1 后置（返回 UNIMPLEMENTED）。
+- **写接口调用方限制**：写接口必须携带 `x-endless-caller`（内部服务名）与 `x-endless-token`
+  （`ENDLESS_TOWER_INTERNAL_TOKEN`），客户端直连返回 `CALLER_NOT_ALLOWED`。
+- **掉落结算硬门槛**：`snapshot_sha` 必须与服务端按 `(steam_id, run_id, 排序后的 drops)` 重算一致；
+  同一 `drop_uid` 只入库一次；`idempotency_key` 重放返回首次结果（`replayed=true`）。
+- **持久化**：`IItemRepository` 抽象，MySQL 可用时用 MySQL 实现，否则降级内存实现（不持久）。
+  MySQL 表由独立迁移 `DataLayer/MySQL/migrations/001_item_service_v2.sql` 创建，**不改动 `schema.sql`**。
 
 ## 开发流程
 

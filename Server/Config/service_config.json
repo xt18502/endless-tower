@@ -60,6 +60,9 @@
   "logging": {
     "dir": "logs"
   },
+  "security": {
+    "internal_token": "${ENDLESS_TOWER_INTERNAL_TOKEN}"
+  },
   "database": {
     "mysql": {
       "host": "127.0.0.1",

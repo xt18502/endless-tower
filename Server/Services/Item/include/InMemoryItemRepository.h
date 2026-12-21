@@ -1,0 +1,74 @@
+#pragma once
+
+#include "IItemRepository.h"
+
+#include <mutex>
+#include <unordered_map>
+
+// 内存实现：无 MySQL 时降级运行，也是契约/幂等/并发/故障注入测试的默认实现。
+class InMemoryItemRepository final : public IItemRepository
+{
+public:
+    explicit InMemoryItemRepository(uint32_t capacity = ITEM_INVENTORY_CAPACITY);
+
+    const char* Name() const override { return "InMemory"; }
+
+    std::vector<ItemInstanceRecord> GetInventory(uint64_t steam_id) override;
+    std::optional<ItemInstanceRecord> GetInstance(uint64_t steam_id,
+                                                 const std::string& instance_id) override;
+    std::vector<ItemInstanceRecord> GetLoadout(uint64_t steam_id) override;
+    std::optional<RunSnapshotRecord> GetRunSnapshot(const std::string& run_id) override;
+    LedgerPage GetLedger(uint64_t steam_id, uint32_t offset, uint32_t limit) override;
+
+    CommitRunResult CommitRun(const CommitRunRequest& request) override;
+    RollbackRunResult RollbackRun(const RollbackRunRequest& request) override;
+    GrantResult GrantByMail(const GrantRequest& request) override;
+    GrantResult AdminGrant(const GrantRequest& request) override;
+    AdminRemoveResult AdminRemove(const AdminRemoveRequest& request) override;
+    EquipResult Equip(const EquipRequest& request) override;
+    EquipResult Unequip(const EquipRequest& request) override;
+
+    void InjectFault(FaultPoint point) override;
+
+private:
+    struct StoredOutcome
+    {
+        enum class Kind
+        {
+            None,
+            Commit,
+            Rollback,
+            Grant,
+            AdminRemove,
+        };
+
+        Kind kind = Kind::None;
+        CommitRunResult commit;
+        RollbackRunResult rollback;
+        GrantResult grant;
+        AdminRemoveResult remove;
+    };
+
+    ItemInstanceRecord BuildInstance(uint64_t steam_id, const std::string& drop_uid,
+                                     uint32_t item_id, uint32_t count, bool bound,
+                                     const std::string& source, const std::string& run_id,
+                                     uint64_t now);
+
+    void AppendLedgerLocked(const ItemInstanceRecord& instance, int32_t delta,
+                            const std::string& reason, const std::string& idempotency_key);
+
+    CommitRunResult CommitRunLocked(const CommitRunRequest& request);
+
+    GrantResult GrantLocked(const GrantRequest& request, const std::string& drop_prefix,
+                            const std::string& reason);
+
+    std::mutex mutex_;
+    std::unordered_map<uint64_t, std::unordered_map<std::string, ItemInstanceRecord>> inventory_;
+    std::unordered_map<std::string, std::string> drop_index_;
+    std::unordered_map<std::string, RunSnapshotRecord> snapshots_;
+    std::unordered_map<uint64_t, std::vector<ItemLedgerRecord>> ledgers_;
+    std::unordered_map<std::string, StoredOutcome> idempotency_;
+    uint64_t next_ledger_id_ = 1;
+    uint32_t capacity_;
+    FaultPoint fault_ = FaultPoint::None;
+};

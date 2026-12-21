@@ -12,7 +12,13 @@ std::map<int32_t, std::string> ErrorCode::error_messages_ = {
     {SERVICE_UNAVAILABLE, "Service unavailable"},
     {INVALID_REQUEST, "Invalid request"},
     {RESOURCE_NOT_FOUND, "Resource not found"},
-    {INSUFFICIENT_PERMISSIONS, "Insufficient permissions"}
+    {INSUFFICIENT_PERMISSIONS, "Insufficient permissions"},
+    {CALLER_NOT_ALLOWED, "Caller not allowed"},
+    {SNAPSHOT_MISMATCH, "Snapshot sha mismatch"},
+    {DUPLICATE_DROP, "Duplicate drop_uid"},
+    {VERSION_CONFLICT, "Version conflict"},
+    {ITEMS_INSUFFICIENT, "Items insufficient"},
+    {ALREADY_ROLLED_BACK, "Run already rolled back"}
 };
 
 std::string ErrorCode::GetErrorMessage(int32_t error_code)

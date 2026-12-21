@@ -22,6 +22,7 @@ public:
     void FreeResult();
     uint32_t GetInsertId();
     uint32_t GetAffectedRows();
+    uint32_t GetErrorNo() const;
 
     std::string EscapeString(const std::string& str);
 
@@ -40,6 +41,7 @@ public:
 
     std::unique_ptr<DBConnection> GetConnection();
     void ReturnConnection(std::unique_ptr<DBConnection> conn);
+    bool IsInitialized() const { return !connections_.empty(); }
 
 private:
     DatabasePool() = default;

@@ -37,6 +37,9 @@ public:
     const ServiceRuntimeConfig& Config() const { return config_; }
     uint16_t Port() const { return config_.port; }
 
+    // 内部服务调用令牌（security.internal_token，支持 ${ENV} 注入）
+    std::string InternalToken() const;
+
 private:
     bool LoadServiceConfig();
     void InitializeLogger();

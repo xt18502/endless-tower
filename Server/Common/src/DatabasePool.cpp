@@ -85,6 +85,12 @@ uint32_t DBConnection::GetAffectedRows()
     return static_cast<uint32_t>(mysql_affected_rows(conn_));
 }
 
+uint32_t DBConnection::GetErrorNo() const
+{
+    if (!conn_) return 0;
+    return mysql_errno(conn_);
+}
+
 std::string DBConnection::EscapeString(const std::string& str)
 {
     if (!conn_) return str;
