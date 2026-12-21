@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.5 |
+| 文档版本 | v1.6 |
 | 日期 | 2026-12-21 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
@@ -189,6 +189,7 @@ flowchart TB
     GW --> TC & IT & SE & ST & CG & SK & TR
     ND -->|"Join Ticket"| DS
     DS -->|"RunControl（mTLS）"| TC
+    DS -->|"SkillConfig / CombatRules（mTLS，只读）"| SK
     DS -->|"LootSnapshot（只读）"| IT
     DS -->|"遥测（异步）"| AC
     TC --> AL
@@ -239,6 +240,8 @@ flowchart TB
 | DS 注册/心跳/容量上报 | 8003 RunControlService | DS 每 5s 心跳，3 次丢失判 unhealthy |
 | 进场票据 | 8003 签发，DS 本地校验 | HMAC-SHA256，60s 有效，绑定 `run_id + steam_id + roster_hash` |
 | 战斗仿真/伤害/AI/掉落判定 | DS | 见 §3 |
+| 战斗运行时状态（体力/法力/冷却/共鸣/羁绊/组合技窗口） | DS | 见 §3.7；8002 只提供配置与结算公式 |
+| 技能/共鸣/组合技配置与结算 | 8002 SkillSystemService | 配置版本化、公式与赛后校验；DS 用签名配置快照执行 |
 | 层通关检查点 | DS → 8003 | 每层一次，含签名摘要 |
 | 运行结算 | 8003 编排，8004 入库，8005 上榜 | 见 §3.5 |
 | 断线重连 | 8003 签发新票据，DS 保留角色 | 见 §2.6 |
@@ -429,6 +432,11 @@ Steam 登录 → 8007 校验会话 → 8003 签发 JoinTicket
 | 项 | 权威方 | 客户端可做 | 客户端禁止 |
 | --- | --- | --- | --- |
 | 移动/朝向 | DS（CharacterMovement 校验） | 本地预测 + 回滚 | 超速、瞬移、穿墙 |
+| 近战命中/无敌帧 | DS（实时碰撞 + 服务端 i-frame） | 播放挥砍/受击表现 | 客户端判定命中、跳过 i-frame |
+| 远程/技能命中/闪避 | DS（命中/闪避数值判定） | 命中预表现、准星/预警 | 客户端上报命中、改命中率 |
+| 体力/法力/技能冷却 | DS | UI 预测显示、本地前摇 | 改消耗、改冷却、连发 |
+| 个人共鸣/全队羁绊 | DS | UI 数值预测显示 | 客户端加/扣共鸣、改羁绊 |
+| 组合技确认窗口/降级释放/全队冷却 | DS | 展示窗口、确认输入 | 客户端决定确认人数、改冷却 |
 | 技能释放/冷却/消耗 | DS（GAS 服务端激活） | 本地播放动画与冷却表现 | 改冷却、改消耗、连发 |
 | 伤害/暴击/抗性 | DS | 显示飘字 | 上报伤害、改属性 |
 | 怪物 AI/仇恨/阶段 | DS | 渲染与预警 | 改 AI、改怪物血量 |
@@ -446,14 +454,25 @@ Steam 登录 → 8007 校验会话 → 8003 签发 JoinTicket
 
 ### 3.3 客户端预测边界
 
-| 可预测 | 不可预测 |
+| 可预测 | 不可预测（必须等 DS） |
 | --- | --- |
 | 移动、跳跃、朝向、动画 | 伤害数值、暴击、死亡判定 |
-| 技能前摇/动画/本地冷却显示 | 技能是否命中、是否被闪避 |
-| UI 提示、预警圈 | 掉落内容、掉落归属 |
+| 近战挥砍动画、受击表现、本地命中特效 | 近战是否命中、i-frame 是否生效、最终伤害 |
+| 远程/技能前摇、弹道表现、冷却 UI | 命中/闪避结果、最终伤害、资源实际扣除 |
+| UI 提示、预警圈、组合技窗口倒计时 | 组合技确认人数、降级档位、全队冷却 |
 | 交互键按下 | 宝箱/门的最终开启结果 |
+| 掉落物显示与拾取交互 | 掉落内容、掉落归属、是否入库 |
 
-原则：**表现可以预测，结果必须等 DS**。预测错误时以 DS 快照回滚；不允许客户端“先扣血/先加物品”。
+原则：**表现可以预测，结果必须等 DS**。预测错误时以 DS 快照回滚；不允许客户端“先扣血/先加物品/先扣资源”。
+
+**具体边界**：
+
+- 近战：客户端预测挥砍与受击动画，但命中由 DS 用实时碰撞 + i-frame 判定；客户端不得跳过 i-frame。
+- 远程/技能：客户端预测施法前摇与弹道表现，命中/闪避/暴击由 DS 数值判定；客户端可用本地 RNG 只做特效抖动，不得用于结果。
+- 资源：体力/法力/冷却的 UI 可先变化，最终以 DS 的 `resource_snapshot` 校正；不一致超过阈值时回滚 UI。
+- 组合技：客户端可立即显示“已确认”按钮态，但确认人数、降级档位、是否释放、全队冷却一律等 DS 的 `ComboResolved`。
+
+> 混合判定、DS 战斗状态、组合技 2s 窗口、延迟补偿与回放校验的完整方案见 §3.7。
 
 ### 3.4 掉落流水线
 
@@ -534,6 +553,184 @@ sequenceDiagram
 - 周榜 Run 额外校验 `ranked_week`/`ranked_seed`/`layout_digest` 是否匹配该周 golden；不匹配直接 `QUARANTINED`，不上周榜，主榜按合法部分处理。
 
 ---
+
+### 3.7 战斗、技能与联机同步权威
+
+本节收口“近战实时碰撞 + 远程/技能数值判定”的混合模型，以及 DS 必须维护的战斗状态、组合技时序、延迟补偿与回放校验。
+
+#### 3.7.1 混合判定模型
+
+| 类型 | 判定方式 | 权威方 | 客户端职责 |
+| --- | --- | --- | --- |
+| 近战 | **实时碰撞 + 无敌帧（i-frame）**：DS 在服务端 tick 用攻击盒/受击盒判定；i-frame 由 DS 状态机维护 | DS | 挥砍/受击动画、本地命中特效；不得跳过 i-frame |
+| 远程 | **命中/闪避数值判定**：`hit = roll < f(accuracy, evasion, modifiers)`；不依赖客户端弹道碰撞 | DS | 弹道表现、准星/预警；不得上报命中 |
+| 技能 | **命中/闪避数值判定 + 效果结算**：单体/范围/持续效果均由 DS 结算 | DS | 前摇/施法表现、冷却 UI；不得上报伤害/命中 |
+| 位移/击退/控制 | DS 校验后的结果状态 | DS | 预测表现，按快照回滚 |
+
+**近战 i-frame 规则**：
+
+- i-frame 由 DS 在闪避/技能/受击硬直时写入 `InvulnerableWindow{start_tick, end_tick, reason}`；近战判定时先查窗口，再算碰撞。
+- 客户端可预测“无敌表现”，但不得本地判定免伤；DS 拒绝命中时客户端回滚受击表现。
+- i-frame 不叠加，取并集；同一帧内“先 i-frame 后命中”按服务器 tick 顺序裁决，客户端不得用本地时间插队。
+
+**远程/技能数值公式（服务端）**：
+
+```
+hit_chance = clamp(base_accuracy - target_evasion + distance_penalty + state_modifier, floor, cap)
+roll       = deterministic_roll(combat_seed, cast_seq, target_uid, effect_index) % 10000
+hit        = roll < hit_chance * 100
+```
+
+- `floor`/`cap`、距离惩罚、状态修正来自 `combat_rules_version`，由 8002 配置、DS 执行。
+- 暴击/抗性/元素克制另开独立 roll 流，避免“命中 roll 消耗导致暴击序列变化”。
+- 范围技能对每个目标单独 roll；目标顺序按 `target_uid` 排序，保证回放一致。
+
+#### 3.7.2 DS 必须维护的战斗状态
+
+| 状态 | 作用域 | 更新时机 | 复制/持久化 |
+| --- | --- | --- | --- |
+| 体力 `stamina` | 个人 | 冲刺/闪避/重击消耗；定时回复 | 仅 owner 复制；检查点不落库 |
+| 法力 `mana` | 个人 | 技能消耗；回复 | 仅 owner 复制；结算摘要 |
+| 技能冷却 `skill_cd[]` | 个人 | 技能激活/结束；CDR 快照 | owner 复制；重连快照 |
+| 个人共鸣值 `personal_resonance` | 个人 | 命中/受击/技能触发；上限/衰减 | owner 复制；8002 结算校验 |
+| 全队羁绊值 `team_bond` | 全队 | 协同击杀/组合技/救援；衰减 | 全队复制；检查点摘要 |
+| 组合技窗口 `combo_window` | 全队 | 发起/确认/超时/释放/取消 | 全队复制；事件日志 |
+| 组合技确认人数 `confirmed_count` | 全队 | 每次确认/掉线/超时 | 全队复制；不信任客户端计数 |
+| 组合技降级档位 `combo_tier` | 全队 | 释放时按确认人数计算 | 全队复制；结算记录 |
+| 全队冷却 `team_cd[]` | 全队 | 组合技释放时启动；不因掉线重置 | 全队复制；重连恢复 |
+
+**规则**：
+
+- 以上状态**只由 DS 写**；客户端只做 UI 预测。8002 只提供配置、公式和赛后结算校验，不参与逐帧状态。
+- 体力/法力/冷却在 DS 用单调时钟；客户端 UI 倒计时允许误差，收到 `resource_snapshot` 后校正。
+- 个人共鸣/全队羁绊的增减必须带 `source_event_id`，便于 8002/8008 复算；禁止无来源加值。
+- 重连时 DS 下发 `combat_state_snapshot`（体力/法力/CD/共鸣/羁绊/团队 CD/组合技窗口），客户端不得用本地缓存覆盖。
+
+#### 3.7.3 组合技：2 秒确认窗口、降级释放与掉线
+
+**配置字段（8002 下发，DS 执行）**：
+
+| 字段 | 含义 | 建议默认 |
+| --- | --- | --- |
+| `combo_id` | 组合技 ID | — |
+| `required_participants` | 满编释放所需人数 | 2/3/4 按技能配置 |
+| `min_participants` | 最低释放人数 | 2 |
+| `confirm_window_ms` | 确认窗口 | **2000ms** |
+| `confirm_ack_ms` | 单次确认服务端回执上限 | 250ms |
+| `tiers[]` | 按确认人数的效果档位 | 2/3/4 人三档 |
+| `team_cd_ms` | 全队冷却 | 按技能配置 |
+| `cost[]` | 发起者/确认者消耗 | 按技能配置 |
+
+**时序**：
+
+```mermaid
+sequenceDiagram
+    participant P as 发起者客户端
+    participant DS as Dedicated Server
+    participant M as 队友客户端
+    P->>DS: TryStartCombo(combo_id, cast_seq)
+    DS->>DS: 校验存活/距离/资源/CD/队伍状态
+    DS-->>P: ComboWindowOpened(window_id, deadline=now+2000ms)
+    DS-->>M: ComboWindowOpened(window_id, initiator, tiers)
+    M->>DS: ConfirmCombo(window_id)
+    DS->>DS: 去重、记录 confirmed_count、扣确认者资源
+    DS-->>M: ComboConfirmAck(window_id, confirmed_count)
+    alt 全员确认或窗口到期且 >= min
+        DS->>DS: 选择 <= confirmed_count 的最高档位，结算效果
+        DS->>DS: 启动 team_cd，写事件日志
+        DS-->>P: ComboResolved(window_id, tier, effects, team_cd)
+        DS-->>M: ComboResolved(window_id, tier, effects, team_cd)
+    else 确认人数 < min 或发起者掉线
+        DS->>DS: 取消，退回未消费资源
+        DS-->>P: ComboCancelled(window_id, reason)
+        DS-->>M: ComboCancelled(window_id, reason)
+    end
+```
+
+**超时与降级**：
+
+| 场景 | 处理 |
+| --- | --- |
+| 2s 窗口到期，确认人数 ≥ `min_participants` | **按已确认人数降级释放**：取 `tiers` 中不超过确认人数的最高档 |
+| 2s 窗口到期，确认人数 < `min_participants` | 取消，不释放；已扣资源退回 |
+| 全员提前确认 | 立即释放，不等到 2s |
+| 重复 `ConfirmCombo` | 幂等；同一 `steam_id` 只计 1 次 |
+| 确认后、释放前掉线 | 从 `confirmed_count` 移除并重算；仍 ≥ min 则按剩余人数降级释放，否则取消 |
+| 发起者掉线 | 立即取消窗口；不释放；已确认者资源退回 |
+| 释放后掉线 | 组合技效果与全队 CD 继续；重连恢复 `team_cd` 剩余时间，不重置 |
+| 窗口内被控/死亡 | 该成员确认无效；DS 广播 `ComboConfirmInvalid` |
+
+**全队冷却**：
+
+- 从 `ComboResolved` 时刻起算，绑定 `combo_id + roster_hash`；掉线、重连、团灭不重置。
+- 冷却期间再次发起返回 `COMBO_ON_COOLDOWN`；客户端只显示，不得本地清零。
+
+#### 3.7.4 延迟补偿、随机种子与回放校验
+
+**近战延迟补偿**：
+
+- DS 保存最近 1s 的受击者胶囊/位置历史（30Hz，约 30 帧）。
+- 收到攻击输入时，按攻击者 `client_tick` 回退目标碰撞体，**最大回退 200ms**；超过上限用服务器当前位置，不无限回溯。
+- i-frame 以服务器时间为准，不用客户端时间；回退只影响位置，不影响 i-frame 判定。
+- 攻击者与目标距离在回退后仍需满足武器范围 + 容差；超范围拒绝并记录 `MELEE_OUT_OF_RANGE`。
+
+**远程/技能 RNG**：
+
+```
+combat_seed = SplitMix64(FNV1a64(str(run_seed) + "#combat#" + floor_index + "#" + encounter_id))
+cast_seed   = SplitMix64(combat_seed XOR FNV1a64(cast_seq + "#" + source_uid))
+hit_roll    = deterministic_roll(cast_seed, target_uid, effect_index)
+```
+
+- `combat_seed`/`cast_seed` **只存在于 DS**；客户端不持有，不能预知命中。
+- 每个 `cast_seq` 一个独立流；目标按 `target_uid` 排序，保证同输入同结果。
+- 回放校验：DS 记录 `CombatEventLog`（输入、位置、i-frame、roll、结果、版本），计算 `combat_digest`；8008 抽样按同一 `run_seed + cast_seq` 重放，逐事件比对。
+- 回放不一致先判版本/浮点 allowlist，再判作弊；不能直接封禁。
+
+**必须等 DS 的结果**：命中/闪避、伤害/暴击、i-frame 是否生效、资源实际扣除、共鸣/羁绊变化、组合技确认人数/档位/全队 CD、掉落归属。
+**客户端可预测**：移动、动画、前摇、弹道表现、UI 冷却、组合技窗口倒计时、本地命中特效（非权威）。
+
+#### 3.7.5 8002 SkillSystemService 职责扩展
+
+| 能力 | 归属 | 说明 |
+| --- | --- | --- |
+| 技能定义/等级/标签/消耗/冷却/CDR 上限 | 8002 | 配置版本化；DS 只读签名快照 |
+| 共鸣定义/触发条件/加成/上限/衰减 | 8002 | 与技能标签同域；`player_resonance` 表归属 8002 |
+| 羁绊定义/队伍加成/衰减 | 8002 | 配置与公式；运行时值由 DS 维护 |
+| 组合技定义/人数档位/最低人数/窗口/全队 CD | 8002 | 配置；DS 执行 2s 窗口与降级 |
+| 战斗公式版本 `combat_rules_version` | 8002 | 命中/闪避/暴击/抗性公式；DS 按版本执行 |
+| 赛后战斗结算校验 | 8002 | 接收 8003 转交的 `combat_digest`/事件摘要，复算技能/共鸣/组合技贡献 |
+| Run 编排/DS 分配/结算顺序 | 8003 | 不计算战斗公式 |
+| 掉落判定/入库 | DS / 8004 | 8002 不写道具 |
+| 榜单 | 8005 | 8002 不写榜 |
+
+**边界**：8002 不参与实时 tick，不持有战斗状态；DS 在开局时拉取并缓存 `skill_config_version + resonance_config_version + combo_config_version + combat_rules_version`，Run 内冻结；8002 热更不能改变进行中的 Run。
+
+#### 3.7.6 proto 变更方案（只提方案，不改契约）
+
+| 契约 | 变更 | 关键字段 | 兼容 |
+| --- | --- | --- | --- |
+| `skill_system.proto` | 新增配置读取 | `GetSkillConfig(skill_ids, version)`、`GetResonanceConfig(version)`、`GetComboConfig(combo_ids, version)`、`GetCombatRules(version)` | 加法；旧共鸣 RPC 保留兼容窗口 |
+| `skill_system.proto` | 新增校验/结算 | `ValidateLoadout(steam_id, loadout, versions)`、`ResolveCombatSettlement(run_id, combat_digest, combo_summary)` | 加法 |
+| `session.proto` | RunConfig 增加版本 | `skill_config_version`、`resonance_config_version`、`combo_config_version`、`combat_rules_version` | 加法 |
+| `tower_climb.proto` | 检查点/结算增加战斗摘要 | `combat_digest`、`combo_summary`、`resource_snapshot`、`iframe_violations` | 加法；旧字段保留 |
+| `anti_cheat.proto` | 回放/审计输入 | `CombatReplay{run_id, floor_index, cast_seq, combat_digest, events[], versions}`、`combo_summary` | 加法；仅 DS/8003 上报 |
+| `item.proto` | 不需要新增战斗字段 | 掉落仍走 `CommitRunDrops` | 不变 |
+
+**字段级要求**：
+
+- `ComboSummary`：`combo_id`、`window_id`、`initiator_steam_id`、`confirmed_steam_ids[]`、`confirmed_count`、`tier`、`released_at`、`team_cd_end`、`cancel_reason`。
+- `ResourceSnapshot`：`stamina`、`mana`、`skill_cd_end_ms[]`、`personal_resonance`、`team_bond`、`team_cd_end_ms[]`。
+- `CombatReplay`：`run_seed` 不落客户端；`combat_seed` 只落 DS/8008 审计库；客户端只拿 `combat_digest` 的短摘要。
+
+#### 3.7.7 MP 门禁
+
+| 门禁 | 载体 | 验收内容 | 阻断 |
+| --- | --- | --- | --- |
+| **MP-10 战斗权威门禁** | DS 单测 + 集成测试 + CI | 近战只由 DS 碰撞/i-frame 判定；远程/技能只由 DS 数值判定；客户端无结果写入入口；回退 ≤200ms；i-frame 不用客户端时间 | 是 |
+| **MP-11 技能/组合技结算门禁** | DS + 8002 集成 + 回放测试 | 2s 窗口；按确认人数降级；<2 人取消；掉线重算；全队 CD 不重置；8002 配置版本冻结；资源只由 DS 扣 | 是 |
+
+MP-10/MP-11 与 MP-08/MP-09 同层登记；仓库现有门禁清单未定义这两个编号时，以本文验收项为准。
 
 ## 4. 赛季无限塔层（问题 3）
 
@@ -1002,16 +1199,16 @@ sequenceDiagram
 | 文件 | 变更 | 内容 | 兼容性 |
 | --- | --- | --- | --- |
 | `session.proto`（新增） | 新 service `PartyService` | 队伍 CRUD/准备/邀请/转移队长/解散 | 全新，无兼容问题 |
-| `session.proto`（新增） | 新 service `RunControlService` | DS 注册/心跳/RunConfig/检查点/提交结果；RunConfig 含 `run_seed`/`ranked_week`/`ranked_seed`/`module_pool_version`/`difficulty_normalization_table_version` | 仅 DS 使用，mTLS |
+| `session.proto`（新增） | 新 service `RunControlService` | DS 注册/心跳/RunConfig/检查点/提交结果；RunConfig 含 `run_seed`/`ranked_week`/`ranked_seed`/`module_pool_version`/`difficulty_normalization_table_version`/`skill_config_version`/`resonance_config_version`/`combo_config_version`/`combat_rules_version` | 仅 DS 使用，mTLS |
 | `tower_climb.proto` | 扩展 `TowerClimbService` | `ListTowers`、`GetTowerDetail`、`GetTowerProgressV2`、`GetFloorParams`、`StartRankedRun` | 加法 |
 | `tower_climb.proto` | 扩展 `GetTowerProgressRequest` | `tower_id`（默认空=旧主线） | 加法 |
 | `tower_climb.proto` | 扩展 `GenerateFloorRequest/Response` | 请求加 `tower_id/run_id/branch_id/party_size/difficulty_tier`；响应加 `content_version/difficulty_params/monster_pool`；**不返回 `run_seed/ranked_seed/floor_seed`** | 加法；旧字段保留，语义降级为“参数回执” |
-| `tower_climb.proto` | 扩展 `CompleteFloorRequest` | `run_id`、`party_size`、`tier`、`elapsed_ms`、`layout_digest`、`layout_difficulty_index`、顶层 `ranked_week`/`ranked_seed` | 加法；旧客户端仍可用 |
+| `tower_climb.proto` | 扩展 `CompleteFloorRequest` | `run_id`、`party_size`、`tier`、`elapsed_ms`、`layout_digest`、`layout_difficulty_index`、`combat_digest`、`combo_summary`、`resource_snapshot`、顶层 `ranked_week`/`ranked_seed` | 加法；旧客户端仍可用 |
 | `season.proto` | 扩展 | `GetSeasonTowers`、`RegisterSeasonTower`、`GetLeaderboardV2`（`season_id/mode/party_size/tier/board_type/week/page`）、`SubmitRunResult`（含 `run_seed`/`ranked_week`/`ranked_seed`/`layout_difficulty_index`） | 加法；`board_type` 区分主榜/周榜 |
 | `season.proto` | 扩展 `LeaderboardEntry` | `party_size`、`difficulty_tier`、`floor_reached`、`effective_floor`、`elapsed_ms`、`normalized_elapsed_ms`、`layout_difficulty_index`、`roster`、`run_id`、`ranked_week`、`content_version` | 加法；不含 `run_seed`/`ranked_seed`，种子只存服务端/审计 |
 | `item.proto`（新增） | 新 service `ItemService` | `GetInventory`、`GetLoadout`、`GetLootSnapshot`、`CommitRunDrops`、`RollbackRunDrops`、`GrantByMail` | 全新；8004 已确认改名 ItemService（D-V2-8004），端口不变 |
-| `skill_system.proto` | 扩展 8002 共鸣 RPC/字段 | `CheckResonance`、`GetResonanceList`、`GetResonanceBonus`（迁入；字段按旧契约兼容映射） | 加法；旧 `skill_resonance.proto` 调用方在窗口期内由网关/8002 兼容 |
-| `anti_cheat.proto` | 扩展 | `ReportRunSummary`、`CheckRunEligibility`、`ReportCombatMetrics` | 加法 |
+| `skill_system.proto` | 扩展 8002 技能/共鸣/组合技/战斗规则 | `GetSkillConfig`、`GetResonanceConfig`、`GetComboConfig`、`GetCombatRules`、`ValidateLoadout`、`ResolveCombatSettlement`；旧共鸣 RPC 保留兼容窗口 | 加法；8002 成为配置与赛后结算权威 |
+| `anti_cheat.proto` | 扩展 | `ReportRunSummary`、`CheckRunEligibility`、`ReportCombatMetrics`、`CombatReplay`（含 `combat_digest`/`combo_summary`/`events[]`） | 加法；仅 DS/8003 上报 |
 | `steam.proto` | 可选扩展 | `CreateLobbyTicket`/`GetFriends`（如果 8007 代建 Lobby） | 加法，可延后 |
 
 **关键 IDL 示意**（仅示意，不落盘）：
@@ -1036,6 +1233,18 @@ service RunControlService {
 ```
 
 ```protobuf
+// skill_system.proto（扩展，示意）
+service SkillSystemService {
+  rpc GetSkillConfig       (SkillConfigRequest)     returns (SkillConfigResponse);
+  rpc GetResonanceConfig   (ResonanceConfigRequest) returns (ResonanceConfigResponse);
+  rpc GetComboConfig       (ComboConfigRequest)     returns (ComboConfigResponse);
+  rpc GetCombatRules       (CombatRulesRequest)     returns (CombatRulesResponse);
+  rpc ValidateLoadout      (LoadoutValidateRequest) returns (LoadoutValidateResponse);
+  rpc ResolveCombatSettlement (CombatSettlementRequest) returns (CombatSettlementResponse);
+}
+```
+
+```protobuf
 // item.proto（新增，示意）
 service ItemService {
   rpc GetInventory     (GetInventoryRequest) returns (GetInventoryResponse);
@@ -1056,9 +1265,10 @@ service ItemService {
 | `season_tower` | `(season_id, tower_id)` | `mode`、`tier_mask`、`start_time`、`end_time`、`module_pool_version`、`difficulty_normalization_table_version` | 8005 | 赛季塔启用 |
 | `party` | `party_id` | `leader_steam_id`、`state`、`created_at`、`updated_at` | 8003 | 队伍 |
 | `party_member` | `(party_id, steam_id)` | `slot`、`state`、`joined_at` | 8003 | 队伍成员 |
-| `tower_run` | `run_id` | `party_id`、`tower_id`、`season_id`、`mode`、`party_size`、`tier`、`state`、`ds_id`、`run_seed`、`ranked_week`、`ranked_seed`、`layout_difficulty_index`、`effective_floor`、`normalized_elapsed_ms`、`content_version`、`mapgen_version`、`module_pool_version`、`difficulty_table_version`、`difficulty_normalization_table_version`、`loot_snapshot_sha`、`started_at`、`ended_at`、`result_sig`、`fail_reason` | 8003 | 运行主表 |
+| `tower_run` | `run_id` | `party_id`、`tower_id`、`season_id`、`mode`、`party_size`、`tier`、`state`、`ds_id`、`run_seed`、`ranked_week`、`ranked_seed`、`layout_difficulty_index`、`effective_floor`、`normalized_elapsed_ms`、`content_version`、`mapgen_version`、`module_pool_version`、`difficulty_table_version`、`difficulty_normalization_table_version`、`skill_config_version`、`resonance_config_version`、`combo_config_version`、`combat_rules_version`、`combat_digest`、`loot_snapshot_sha`、`started_at`、`ended_at`、`result_sig`、`fail_reason` | 8003 | 运行主表 |
 | `run_member` | `(run_id, steam_id)` | `slot`、`state`、`joined_at`、`left_at`、`disconnect_at`、`reconnect_count` | 8003 | 成员快照 |
-| `run_floor_checkpoint` | `(run_id, floor_index)` | `cleared_at`、`elapsed_ms`、`alive_bitmap`、`boss_killed`、`layout_digest`、`layout_difficulty_index`、`affix_count`、`layout_penalty`、`elite_ratio` | 8003 | 崩溃恢复/审计/归一复算 |
+| `run_floor_checkpoint` | `(run_id, floor_index)` | `cleared_at`、`elapsed_ms`、`alive_bitmap`、`boss_killed`、`layout_digest`、`layout_difficulty_index`、`affix_count`、`layout_penalty`、`elite_ratio`、`combat_digest`、`combo_summary`、`resource_snapshot` | 8003 | 崩溃恢复/审计/归一复算/战斗回放 |
+| `combat_event_log` | `(run_id, floor_index, cast_seq)` | `combat_digest`、`events_json`、`rng_commitment`、`created_at` | DS/8008 | 战斗回放与审计；只追加 |
 | `run_drop_event` | `(run_id, drop_uid)` | `floor_index`、`source_uid`、`item_id`、`owner_steam_id`、`picked_at` | 8003（采集）/ 8004（读取校验） | 掉落事件 |
 | `player_tower_progress_v2` | `(steam_id, tower_id)` | `current_floor`、`highest_floor`、`total_play_time`、`total_defeats`、`in_progress`、`last_save_time` | 8003 | 每塔独立进度 |
 | `season_floor_record` | `(season_id, mode, party_size, tier, owner_key)` | `best_floor`、`best_effective_floor`、`best_elapsed_ms`、`best_normalized_elapsed_ms`、`best_run_id`、`best_run_seed`、`layout_difficulty_index`、`difficulty_normalization_table_version`、`roster_json`、`achieved_at`、`eligibility` | 8005 | 赛季主榜最佳 |
@@ -1095,6 +1305,11 @@ CREATE TABLE tower_run (
   module_pool_version VARCHAR(32)  NOT NULL,
   difficulty_table_version VARCHAR(32) NOT NULL,
   difficulty_normalization_table_version VARCHAR(32) NOT NULL,
+  skill_config_version VARCHAR(32) NOT NULL,       -- 8002 技能配置版本（Run 内冻结）
+  resonance_config_version VARCHAR(32) NOT NULL,   -- 8002 共鸣/羁绊配置版本
+  combo_config_version VARCHAR(32) NOT NULL,       -- 8002 组合技配置版本
+  combat_rules_version VARCHAR(32) NOT NULL,       -- 战斗公式/判定规则版本
+  combat_digest    CHAR(64)        NOT NULL DEFAULT '',  -- 战斗回放摘要（结算与抽样校验）
   loot_snapshot_sha CHAR(64)       NOT NULL,
   started_at       BIGINT UNSIGNED NOT NULL DEFAULT 0,
   ended_at         BIGINT UNSIGNED NOT NULL DEFAULT 0,
@@ -1238,6 +1453,11 @@ CREATE TABLE tower_run (
 | R-16 | 归一化权重（D 方案）引发公平性争议 | 中 | 中 | 权重与钳制写进 `difficulty_normalization_table_version`；展示原始层数与有效层数；赛季前公示 |
 | R-17 | 周榜种子被提前泄露/针对性练习 | 中 | 中 | 周一统一发布；只下发 DS；周内同图允许练习但取最好成绩；异常开局审计 |
 | R-18 | 周切换边界写入旧榜/双写 | 中 | 高 | 周一 00:00 UTC 停写；30 分钟宽限；Redis 旧键只读；归档幂等；监控迟到写入 |
+| R-19 | 近战延迟补偿被滥用（伪造高延迟/位置回退）获取不公正命中或规避伤害 | 中 | 高 | 回退窗口硬上限 200ms；位置历史只由 DS 采样；服务端按 RTT 分档下限校验；异常延迟分布进 8008 观察名单；见 §3.7.4 |
+| R-20 | 组合技 2s 确认窗口内掉线/恶意取消导致确认人数反复重算、全队 CD 被空转 | 中 | 中 | 确认人数只减不增；发起者掉线立即取消且不进入结算；窗口超时按已确认人数降级或取消；全队 CD 仅在成功释放时进入；见 §3.7.3 |
+| R-21 | 确定性 RNG 或战斗规则版本不一致导致回放校验漂移、误判作弊 | 中 | 高 | `combat_rules_version` + 4 个配置版本随 Run 冻结；`combat_digest` 重放逐位比对；版本不匹配只告警不处罚；见 §3.7.4/§3.7.5 |
+| R-22 | 客户端预测与 DS 结果偏差过大（命中/闪避/扣费）造成体感回滚与投诉 | 中 | 中 | 客户端只预测表现不预测结果；偏差超阈值打点；关键资源（体力/法力/共鸣/羁绊）不做乐观扣除；见 §3.3/§3.7.4 |
+| R-23 | 8002 配置热更破坏进行中 Run 的技能结算或回放复算 | 中 | 高 | Run 内冻结 `skill/resonance/combo_config_version`；热更只对新 Run 生效；旧版本配置保留只读至赛季结束；见 §3.7.5 |
 
 ### 8.2 待拍板
 
@@ -1276,6 +1496,11 @@ CREATE TABLE tower_run (
 | V-12 | 故障演练 | DS 杀死、全员掉线、8004/8005 宕机、重复提交，均有确定结果且不资损 |
 | V-13 | per-run 可复现 | 同 `run_id + run_seed` 重连/重放逐位一致；换 `run_id` 布局变化；客户端无法获取种子或本地重生成 |
 | V-14 | 周榜 | 周一 00:00 UTC 切换；**每塔每周仅 1 个 `ranked_seed`**，同周 `layout_digest` 匹配 golden；旧周只读归档；**奖励档位按原始层数**；跨周成绩不混榜 |
+| V-15 | 近战判定 | 近战命中/格挡/无敌帧只由 DS 碰撞判定；客户端伪造命中或 i-frame 不生效；回退窗口 ≤ 200ms 且位置历史只来自 DS 采样 |
+| V-16 | 远程/技能数值判定 | 命中/闪避/暴击按 DS 持有的种子与公式结算；同 `run_id + floor_index + encounter_id` 重放结果逐位一致；客户端不持有 `combat_seed`/`cast_seed` |
+| V-17 | 组合技 | 2s 确认窗口按时序推进；确认人数 2/3/4 对应降级档位正确；确认者掉线重算、发起者掉线取消、窗口超时按规则处理；全队 CD 只在成功释放时进入且不因重试重置 |
+| V-18 | 战斗资源权威 | 体力/法力/技能 CD/个人共鸣/全队羁绊只由 DS 变更；客户端扣减/回复/重置请求全部被拒或忽略；重连后资源与 CD 由 DS 快照恢复 |
+| V-19 | 8002 配置冻结与复算 | Run 创建时冻结 `skill/resonance/combo_config_version` 与 `combat_rules_version`；热更不影响进行中 Run；用 `CombatReplay` 可复算出相同 `combat_digest` |
 
 ---
 
@@ -1337,3 +1562,4 @@ lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:4:{N|H|NM}
 | v1.3 | 2026-12-21 | 排名口径改为“归一化主榜 + 每周 ranked 巅峰榜”，取消 `seed_group` 分榜；主榜按赛季/塔/难度档/人数分榜，用 D 方案 `effective_floor` 排序（钳制 ±10%，不改实际层数/结算）；`run_seed`/`ranked_seed` 只用于复现/审计/周榜校验；更新数据模型、迁移 M8–M10、MP-09、R-16–R-18、V-14。不改 proto/schema | 架构 |
 | v1.4 | 2026-12-21 | **已确认 D-V2-8004**：8004 改名 ItemService、端口不变；技能共鸣并入 8002；关闭 A-02/A-03/C-16/R-01/Q-1；同步 `item.proto`、`skill_system.proto`、M3/M-V2 迁移与回滚。不改 proto/schema | 架构 |
 | v1.5 | 2026-12-21 | **已确认 D-15/D-16**：每塔每周 1 个 `ranked_seed`，公示种子公式但不公示布局惩罚权重；归一化只影响排序/展示，结算档位按原始层数；确认 8005 周榜轮换、排名、结算与归档口径。不改 proto/schema | 架构 |
+| v1.6 | 2026-12-21 | 补战斗权威与联机同步：混合判定（近战实时碰撞 + i-frame、远程/技能命中闪避数值）、DS 战斗状态与组合技 2s 窗口/降级/掉线/全队 CD、近战 200ms 延迟补偿与确定性 RNG/回放校验、8002 职责扩展与 proto 方案（只提方案）。新增 §3.7、MP-10/MP-11、R-19–R-23、V-15–V-19，同步 §6.2/§6.3。不改 proto/schema | 架构 |
