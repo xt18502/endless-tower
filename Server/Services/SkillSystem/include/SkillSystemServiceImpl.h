@@ -3,6 +3,7 @@
 #include "skill_system.grpc.pb.h"
 
 #include "ISkillVariantRepository.h"
+#include "VariantCatalog.h"
 #include "../../Common/include/IItemConsumer.h"
 
 #include <string>
@@ -13,7 +14,8 @@ class SkillSystemServiceImpl final : public ::SkillSystemService::SkillSystemSer
 public:
     SkillSystemServiceImpl();
     SkillSystemServiceImpl(std::shared_ptr<ISkillVariantRepository> variant_repository,
-                           std::shared_ptr<IItemConsumer> item_consumer);
+                           std::shared_ptr<IItemConsumer> item_consumer,
+                           std::shared_ptr<VariantCatalog> variant_catalog = nullptr);
     ~SkillSystemServiceImpl() override;
 
     grpc::Status GetPlayerSkills(
@@ -49,4 +51,5 @@ public:
 private:
     std::shared_ptr<ISkillVariantRepository> variant_repository_;
     std::shared_ptr<IItemConsumer> item_consumer_;
+    std::shared_ptr<VariantCatalog> variant_catalog_;
 };

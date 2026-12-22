@@ -51,6 +51,19 @@ cd build && ctest --output-on-failure
 邮件创建起算），响应返回 `mail_id` 与 `attachment_count`，`granted_instance_ids` 兼容保留但恒为空；
 道具在 `ClaimMail` 时才入包。`AdminGrantItem` 保持紧急直发并写审计流水。
 
+### 技能变体配置（8002 `UnlockVariant`）
+
+配置文件：`Config/skill_variants.json`（8002 启动时按 `Config/` → `../Config/` → `../../Config/` 查找，
+可用环境变量 `ENDLESS_TOWER_VARIANT_CONFIG` 指定其他路径）。
+
+| 字段 | 含义 |
+| --- | --- |
+| `variant_id` | 变体 ID，对应 `UnlockVariantRequest.variant_id` |
+| `season_id` | 所属赛季 ID；`null` 或省略表示**常驻变体**，非 0 表示**赛季变体** |
+
+判定顺序：配置中收录该 `variant_id` 时以配置为准（常驻扣 1 本技能秘典 2001，赛季扣 5 个赛季材料 2002）；
+配置文件缺失、解析失败或未收录该变体时，回退 `variant_id >= 1000` 的号段规则。
+
 单独校验 proto（不构建全部目标）：
 
 ```bash

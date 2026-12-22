@@ -11,9 +11,11 @@ SkillSystemServiceImpl::SkillSystemServiceImpl()
 
 SkillSystemServiceImpl::SkillSystemServiceImpl(
     std::shared_ptr<ISkillVariantRepository> variant_repository,
-    std::shared_ptr<IItemConsumer> item_consumer)
+    std::shared_ptr<IItemConsumer> item_consumer,
+    std::shared_ptr<VariantCatalog> variant_catalog)
     : variant_repository_(std::move(variant_repository)),
-      item_consumer_(std::move(item_consumer))
+      item_consumer_(std::move(item_consumer)),
+      variant_catalog_(std::move(variant_catalog))
 {
 }
 
@@ -169,8 +171,9 @@ grpc::Status SkillSystemServiceImpl::UnlockVariant(
         return grpc::Status::OK;
     }
 
-    // TODO(技能配置中心)：赛季变体判定当前按 variant_id >= 1000，后续改为读技能配置
-    const bool season = IsSeasonVariant(request->variant_id());
+    // 赛季变体判定：优先读变体配置，配置缺失或未收录时回退 variant_id >= 1000
+    const bool season = variant_catalog_ ? variant_catalog_->IsSeasonVariant(request->variant_id())
+                                         : IsSeasonVariant(request->variant_id());
     const ConsumeLine line = season
                                  ? ConsumeLine{VARIANT_SEASON_MATERIAL_ITEM_ID,
                                                VARIANT_SEASON_MATERIAL_COST}

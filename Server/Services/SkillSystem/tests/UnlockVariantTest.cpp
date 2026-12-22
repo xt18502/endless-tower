@@ -2,6 +2,7 @@
 
 #include "InMemorySkillVariantRepository.h"
 #include "SkillSystemServiceImpl.h"
+#include "VariantCatalog.h"
 #include "VariantTypes.h"
 #include "../../../Common/include/ErrorCode.h"
 #include "../../../Common/include/IItemConsumer.h"
@@ -47,6 +48,13 @@ protected:
         repository_ = std::make_shared<InMemorySkillVariantRepository>();
         consumer_ = std::make_shared<FakeItemConsumer>();
         service_ = std::make_unique<SkillSystemServiceImpl>(repository_, consumer_);
+    }
+
+    void UseCatalog(std::unordered_map<uint32_t, uint32_t> entries)
+    {
+        service_ = std::make_unique<SkillSystemServiceImpl>(
+            repository_, consumer_,
+            std::make_shared<VariantCatalog>(std::move(entries)));
     }
 
     ::SkillSystemService::UnlockVariantResponse Unlock(uint32_t variant_id, const std::string& key)
@@ -116,5 +124,47 @@ TEST_F(UnlockVariantTest, InvalidVariantIdIsRejected)
     const auto response = Unlock(0, "variant-6");
     EXPECT_EQ(response.error_code(), ErrorCode::INVALID_PARAMETER);
     EXPECT_EQ(consumer_->calls, 0);
+}
+
+TEST_F(UnlockVariantTest, ConfigMarksNormalVariantAsSeason)
+{
+    // 号段上属于常驻，但配置标明 season_id=7 → 按赛季变体扣 5 个赛季材料
+    UseCatalog({{5, 7}});
+    const auto response = Unlock(5, "variant-config-season");
+    ASSERT_EQ(response.error_code(), ErrorCode::SUCCESS);
+    ASSERT_EQ(consumer_->calls, 1);
+    ASSERT_EQ(consumer_->last_lines.size(), 1u);
+    EXPECT_EQ(consumer_->last_lines[0].item_id, VARIANT_SEASON_MATERIAL_ITEM_ID);
+    EXPECT_EQ(consumer_->last_lines[0].count, VARIANT_SEASON_MATERIAL_COST);
+}
+
+TEST_F(UnlockVariantTest, ConfigMarksSeasonVariantAsPermanent)
+{
+    // 号段上属于赛季，但配置标明 season_id 为空（常驻）→ 扣 1 本技能秘典
+    UseCatalog({{1001, 0}});
+    const auto response = Unlock(1001, "variant-config-permanent");
+    ASSERT_EQ(response.error_code(), ErrorCode::SUCCESS);
+    ASSERT_EQ(consumer_->calls, 1);
+    ASSERT_EQ(consumer_->last_lines.size(), 1u);
+    EXPECT_EQ(consumer_->last_lines[0].item_id, VARIANT_SKILL_TOME_ITEM_ID);
+    EXPECT_EQ(consumer_->last_lines[0].count, VARIANT_SKILL_TOME_COST);
+}
+
+TEST_F(UnlockVariantTest, MissingConfigFallsBackToVariantIdRange)
+{
+    // 配置文件不存在 → 空目录，全部按 variant_id >= 1000 兜底
+    const VariantCatalog fallback =
+        VariantCatalog::LoadFromFile("/nonexistent/skill_variants.json");
+    service_ = std::make_unique<SkillSystemServiceImpl>(
+        repository_, consumer_, std::make_shared<VariantCatalog>(fallback));
+
+    ASSERT_EQ(Unlock(5, "variant-fallback-permanent").error_code(), ErrorCode::SUCCESS);
+    ASSERT_EQ(consumer_->calls, 1);
+    EXPECT_EQ(consumer_->last_lines[0].item_id, VARIANT_SKILL_TOME_ITEM_ID);
+
+    ASSERT_EQ(Unlock(1001, "variant-fallback-season").error_code(), ErrorCode::SUCCESS);
+    ASSERT_EQ(consumer_->calls, 2);
+    EXPECT_EQ(consumer_->last_lines[0].item_id, VARIANT_SEASON_MATERIAL_ITEM_ID);
+    EXPECT_EQ(consumer_->last_lines[0].count, VARIANT_SEASON_MATERIAL_COST);
 }
 }
