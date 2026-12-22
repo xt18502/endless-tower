@@ -91,5 +91,14 @@
     "sdk_path": "../Client/Plugins/Steamworks SDK",
     "vac_enabled": true,
     "easy_anti_cheat_enabled": true
+  },
+  "anticheat": {
+    "admin": {
+      "enabled": false,
+      "ip_whitelist": ["127.0.0.1", "::1"],
+      "token_ttl_seconds": 3600,
+      "cooldown_max_seconds": 604800,
+      "idempotency_ttl_days": 90
+    }
   }
 }

@@ -64,6 +64,22 @@ cd build && ctest --output-on-failure
 判定顺序：配置中收录该 `variant_id` 时以配置为准（常驻扣 1 本技能秘典 2001，赛季扣 5 个赛季材料 2002）；
 配置文件缺失、解析失败或未收录该变体时，回退 `variant_id >= 1000` 的号段规则。
 
+### 8008 管理面配置
+
+`Config/service_config.json` 的 `anticheat.admin` 节点：
+
+| 字段 | 含义 |
+| --- | --- |
+| `enabled` | 管理面开关，默认 `false`；可用 `ENDLESS_TOWER_ADMIN_ENABLED=1` 临时打开 |
+| `ip_whitelist` | 允许的来源 IP/网段（如 `127.0.0.1`、`10.0.0.0/8`），为空则管理面不可用 |
+| `token_ttl_seconds` | 管理命令令牌有效期（预留） |
+| `cooldown_max_seconds` | 单次匹配冷却上限，默认 604800 |
+| `idempotency_ttl_days` | 管理面幂等记录保留天数，默认 90 |
+
+管理命令令牌只从环境变量 `ENDLESS_TOWER_ADMIN_TOKEN` 读取，不写配置文件；
+调用方必须在 gRPC metadata 带 `x-admin-token` 且来源 IP 命中白名单，否则分别返回
+`INSUFFICIENT_PERMISSIONS(-10)` / `ADMIN_AUTH_FAILED(-38)` / `ADMIN_IP_NOT_ALLOWED(-39)`。
+
 单独校验 proto（不构建全部目标）：
 
 ```bash
@@ -95,6 +111,9 @@ mysql -u root -p endless_tower < DataLayer/MySQL/migrations/005_matchmaking.sql
 
 # 006：举报工单增列（反馈时限/自动处罚/申诉）与同局去重唯一索引（8008，可重复执行）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/006_report_appeal.sql
+
+# 007：8008 管理面幂等表 admin_idempotency + 数字工单号 report_id（可重复执行）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/007_anticheat_admin.sql
 ```
 
 迁移脚本使用 `CREATE TABLE IF NOT EXISTS` 以及基于 `information_schema` 的
@@ -124,6 +143,7 @@ Server/Scripts/stop_all.sh
 | 8003 MatchmakingService | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound` | **已实现**（内存 + MySQL，60s 超时/10s 重试/30s 冷却、满员开、拉黑过滤） |
 | 8003 TowerClimbService | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | **已实现**（`player_blocklist`，双向拉黑不进同队） |
 | 8008 AntiCheatService | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | **已实现**（内存 + MySQL；四类受理、只收 DS 事件流/战斗日志、同局同人幂等、72h 反馈时限、7 天申诉窗口、确认挂机才给匹配冷却） |
+| 8008 AntiCheatAdminService | `UpdateReportTicketStatus`/`ApplyPunishment` | **已实现**（同进程同端口；x-admin-token + IP 白名单双条件鉴权、状态机 CAS、幂等表 admin_idempotency、WARNING/冷却/封号三类处罚与 7 天申诉期） |
 | 8001 CharacterGrowthService | `Breakthrough` | **已实现**（内存 + MySQL；节点 60/70/80/90/100/110（升到当前上限才能突破）、材料 2/3/2/3/2/3、必成；等级上限 60 + 10n、封顶 120；材料经 8004 `ConsumeItems` reason=BREAKTHROUGH 扣减） |
 | 8002 SkillSystemService | `UnlockVariant` | **已实现**（内存 + MySQL；普通变体 1 本技能秘典、赛季变体 5 个赛季材料，经 8004 `ConsumeItems` reason=VARIANT_UNLOCK 扣减） |
 | 8004 ItemService | `UseItem` | **已实现**（仅消耗品可用，复用 Consume 原子链路，流水 reason=`consume:use_item`） |

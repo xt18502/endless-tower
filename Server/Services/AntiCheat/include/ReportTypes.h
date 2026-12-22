@@ -17,6 +17,11 @@ inline constexpr uint32_t REPORT_STATUS_PENDING = 0;
 inline constexpr uint32_t REPORT_STATUS_REVIEWING = 1;
 inline constexpr uint32_t REPORT_STATUS_CONFIRMED = 2;
 inline constexpr uint32_t REPORT_STATUS_REJECTED = 3;
+// 管理面状态机扩展（与 proto ReportTicketStatus 1:1 映射，见 AdminTypes.h）
+inline constexpr uint32_t REPORT_STATUS_APPEALING = 4;
+inline constexpr uint32_t REPORT_STATUS_UPHELD = 5;
+inline constexpr uint32_t REPORT_STATUS_OVERTURNED = 6;
+inline constexpr uint32_t REPORT_STATUS_CLOSED = 7;
 
 inline constexpr uint32_t VIOLATION_CHEAT = 1;
 inline constexpr uint32_t VIOLATION_IDLE_GRIEF = 2;
@@ -29,6 +34,12 @@ inline constexpr uint32_t EVIDENCE_PLAYER_VIDEO = 3;  // 不接受
 
 inline constexpr uint64_t REPORT_RESPOND_WINDOW_SECONDS = 72ULL * 3600ULL;
 inline constexpr uint64_t APPEAL_WINDOW_SECONDS = 7ULL * 86400ULL;
+
+// 管理面数字工单号：时间戳(秒) * 1e6 + 进程内序号
+inline uint64_t MakeNumericReportId(uint64_t now, uint64_t sequence)
+{
+    return now * 1000000ULL + (sequence % 1000000ULL);
+}
 
 // 自动处罚类型（当前只有匹配冷却）
 inline constexpr uint32_t PUNISHMENT_NONE = 0;
@@ -46,6 +57,8 @@ struct ReportEvidenceInput
 struct ReportRecord
 {
     std::string ticket_id;
+    // 管理面使用的外部数字 ID（proto report_id）；与 ticket_id 一一对应
+    uint64_t report_id = 0;
     uint64_t reporter_id = 0;
     uint64_t suspect_id = 0;
     uint32_t violation_type = 0;
