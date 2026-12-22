@@ -46,13 +46,23 @@ void DBConnection::Close()
 bool DBConnection::Execute(const std::string& sql)
 {
     if (!conn_) return false;
-    return mysql_query(conn_, sql.c_str()) == 0;
+    if (mysql_query(conn_, sql.c_str()) != 0)
+    {
+        LOG_ERROR("MySQL execute failed: {} | sql={}", mysql_error(conn_), sql.substr(0, 256));
+        return false;
+    }
+    return true;
 }
 
 bool DBConnection::Query(const std::string& sql)
 {
     if (!conn_) return false;
-    return mysql_query(conn_, sql.c_str()) == 0;
+    if (mysql_query(conn_, sql.c_str()) != 0)
+    {
+        LOG_ERROR("MySQL query failed: {} | sql={}", mysql_error(conn_), sql.substr(0, 256));
+        return false;
+    }
+    return true;
 }
 
 MYSQL_RES* DBConnection::GetResult()
@@ -83,6 +93,12 @@ uint32_t DBConnection::GetAffectedRows()
 {
     if (!conn_) return 0;
     return static_cast<uint32_t>(mysql_affected_rows(conn_));
+}
+
+uint32_t DBConnection::GetErrorNo() const
+{
+    if (!conn_) return 0;
+    return mysql_errno(conn_);
 }
 
 std::string DBConnection::EscapeString(const std::string& str)

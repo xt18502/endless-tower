@@ -8,6 +8,9 @@ service CharacterGrowthService {
     rpc AllocateAttribute (AllocateAttributeRequest) returns (AllocateAttributeResponse);
     rpc ResetAttribute (ResetAttributeRequest) returns (ResetAttributeResponse);
     rpc GetSeasonInfo (GetSeasonInfoRequest) returns (GetSeasonInfoResponse);
+
+    // ---------- V2 增量：突破 ----------
+    rpc Breakthrough (BreakthroughRequest) returns (BreakthroughResponse);
 }
 
 message GetPlayerInfoRequest {
@@ -63,4 +66,21 @@ message GetSeasonInfoRequest {
 message GetSeasonInfoResponse {
     int32 error_code = 1;
     uint32 season_level = 2;
+}
+
+// ==================== V2 契约增量：突破 ====================
+
+message BreakthroughRequest {
+    uint64 steam_id = 1;
+    uint32 current_level = 2;
+    uint32 target_level = 3;
+    repeated uint32 material_item_ids = 4;
+    string idempotency_key = 5;
+}
+
+message BreakthroughResponse {
+    int32 error_code = 1;
+    uint32 new_level = 2;
+    uint32 breakthrough_count = 3;
+    bool replayed = 4;
 }

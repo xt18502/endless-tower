@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include "TowerGenerator.h"
 #include <cstdint>
 #include <unordered_map>

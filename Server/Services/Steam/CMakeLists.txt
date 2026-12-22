@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(SERVICE_SOURCES
     src/SteamServiceImpl.cpp
     src/SteamManager.cpp
+    src/main.cpp
 )
 
 set(SERVICE_HEADERS
@@ -25,11 +26,10 @@ target_include_directories(SteamService PRIVATE
     ${CMAKE_SOURCE_DIR}/Common/proto
 )
 
+# Proto：protoc 生成的 gRPC 代码静态库（Common/proto -> Common/CMakeLists.txt）
 target_link_libraries(SteamService PRIVATE
     Common
-    grpc++
-    grpc++_reflection
-    protobuf
+    Proto
 )
 
 target_compile_definitions(SteamService PRIVATE

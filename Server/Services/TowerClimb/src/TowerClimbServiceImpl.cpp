@@ -3,8 +3,10 @@
 #include "TowerProgressManager.h"
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/ErrorCode.h"
+#include "../../../Common/include/CommonDef.h"
 
-TowerClimbServiceImpl::TowerClimbServiceImpl()
+TowerClimbServiceImpl::TowerClimbServiceImpl(std::shared_ptr<IMatchmakingRepository> repository)
+    : repository_(std::move(repository))
 {
 }
 
@@ -14,8 +16,8 @@ TowerClimbServiceImpl::~TowerClimbServiceImpl()
 
 grpc::Status TowerClimbServiceImpl::GetTowerProgress(
     grpc::ServerContext* context,
-    const ::GetTowerProgressRequest* request,
-    ::GetTowerProgressResponse* response)
+    const ::TowerClimbService::GetTowerProgressRequest* request,
+    ::TowerClimbService::GetTowerProgressResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -40,8 +42,8 @@ grpc::Status TowerClimbServiceImpl::GetTowerProgress(
 
 grpc::Status TowerClimbServiceImpl::GenerateFloor(
     grpc::ServerContext* context,
-    const ::GenerateFloorRequest* request,
-    ::GenerateFloorResponse* response)
+    const ::TowerClimbService::GenerateFloorRequest* request,
+    ::TowerClimbService::GenerateFloorResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t floor_number = request->floor_number();
@@ -78,8 +80,8 @@ grpc::Status TowerClimbServiceImpl::GenerateFloor(
 
 grpc::Status TowerClimbServiceImpl::CompleteFloor(
     grpc::ServerContext* context,
-    const ::CompleteFloorRequest* request,
-    ::CompleteFloorResponse* response)
+    const ::TowerClimbService::CompleteFloorRequest* request,
+    ::TowerClimbService::CompleteFloorResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t floor_number = request->floor_number();
@@ -103,8 +105,8 @@ grpc::Status TowerClimbServiceImpl::CompleteFloor(
 
 grpc::Status TowerClimbServiceImpl::SaveProgress(
     grpc::ServerContext* context,
-    const ::SaveProgressRequest* request,
-    ::SaveProgressRequest* response)
+    const ::TowerClimbService::SaveProgressRequest* request,
+    ::TowerClimbService::SaveProgressResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t current_floor = request->current_floor();
@@ -131,8 +133,8 @@ grpc::Status TowerClimbServiceImpl::SaveProgress(
 
 grpc::Status TowerClimbServiceImpl::GetFloorReward(
     grpc::ServerContext* context,
-    const ::GetFloorRewardRequest* request,
-    ::GetFloorRewardResponse* response)
+    const ::TowerClimbService::GetFloorRewardRequest* request,
+    ::TowerClimbService::GetFloorRewardResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t floor_number = request->floor_number();
@@ -146,5 +148,85 @@ grpc::Status TowerClimbServiceImpl::GetFloorReward(
     response->set_gold_reward(50 * floor_number);
     response->set_item_drop_chance(floor_type == FloorType::Boss ? 100 : (floor_type == FloorType::Elite ? 50 : 20));
 
+    return grpc::Status::OK;
+}
+
+
+
+
+grpc::Status TowerClimbServiceImpl::BlockPlayer(
+    grpc::ServerContext* context,
+    const ::TowerClimbService::BlockPlayerRequest* request,
+    ::TowerClimbService::BlockPlayerResponse* response)
+{
+    (void)context;
+    if (request->steam_id() == 0 || request->target_steam_id() == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const BlockResult result =
+        repository_->Block(request->steam_id(), request->target_steam_id(), request->reason());
+    response->set_error_code(result.error_code);
+    if (result.error_code == 0)
+    {
+        auto* entry = response->mutable_entry();
+        entry->set_owner_steam_id(result.entry.owner_steam_id);
+        entry->set_blocked_steam_id(result.entry.blocked_steam_id);
+        entry->set_reason(result.entry.reason);
+        entry->set_created_at(result.entry.created_at);
+    }
+
+    LOG_INFO("BlockPlayer: steam_id={}, target={}, error={}", request->steam_id(),
+             request->target_steam_id(), result.error_code);
+    return grpc::Status::OK;
+}
+
+grpc::Status TowerClimbServiceImpl::UnblockPlayer(
+    grpc::ServerContext* context,
+    const ::TowerClimbService::UnblockPlayerRequest* request,
+    ::TowerClimbService::UnblockPlayerResponse* response)
+{
+    (void)context;
+    if (request->steam_id() == 0 || request->target_steam_id() == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const UnblockResult result =
+        repository_->Unblock(request->steam_id(), request->target_steam_id());
+    response->set_error_code(result.error_code);
+
+    LOG_INFO("UnblockPlayer: steam_id={}, target={}, removed={}, error={}", request->steam_id(),
+             request->target_steam_id(), result.removed, result.error_code);
+    return grpc::Status::OK;
+}
+
+grpc::Status TowerClimbServiceImpl::GetBlocklist(
+    grpc::ServerContext* context,
+    const ::TowerClimbService::GetBlocklistRequest* request,
+    ::TowerClimbService::GetBlocklistResponse* response)
+{
+    (void)context;
+    if (request->steam_id() == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const std::vector<BlockRecord> records = repository_->GetBlocklist(request->steam_id());
+    response->set_error_code(0);
+    for (const auto& record : records)
+    {
+        auto* entry = response->add_entries();
+        entry->set_owner_steam_id(record.owner_steam_id);
+        entry->set_blocked_steam_id(record.blocked_steam_id);
+        entry->set_reason(record.reason);
+        entry->set_created_at(record.created_at);
+    }
+
+    LOG_INFO("GetBlocklist: steam_id={}, entries={}", request->steam_id(), records.size());
     return grpc::Status::OK;
 }

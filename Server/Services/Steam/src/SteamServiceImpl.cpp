@@ -13,8 +13,8 @@ SteamServiceImpl::~SteamServiceImpl()
 
 grpc::Status SteamServiceImpl::ValidateSession(
     grpc::ServerContext* context,
-    const ::ValidateSessionRequest* request,
-    ::ValidateSessionResponse* response)
+    const ::SteamService::ValidateSessionRequest* request,
+    ::SteamService::ValidateSessionResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     const std::string& session_token = request->session_token();
@@ -37,8 +37,8 @@ grpc::Status SteamServiceImpl::ValidateSession(
 
 grpc::Status SteamServiceImpl::UnlockAchievement(
     grpc::ServerContext* context,
-    const ::UnlockAchievementRequest* request,
-    ::UnlockAchievementResponse* response)
+    const ::SteamService::UnlockAchievementRequest* request,
+    ::SteamService::UnlockAchievementResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     const std::string& achievement_id = request->achievement_id();
@@ -59,8 +59,8 @@ grpc::Status SteamServiceImpl::UnlockAchievement(
 
 grpc::Status SteamServiceImpl::UpdateLeaderboard(
     grpc::ServerContext* context,
-    const ::UpdateLeaderboardRequest* request,
-    ::UpdateLeaderboardResponse* response)
+    const ::SteamService::UpdateLeaderboardRequest* request,
+    ::SteamService::UpdateLeaderboardResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     const std::string& leaderboard_name = request->leaderboard_name();
@@ -83,8 +83,8 @@ grpc::Status SteamServiceImpl::UpdateLeaderboard(
 
 grpc::Status SteamServiceImpl::SyncCloudSave(
     grpc::ServerContext* context,
-    const ::SyncCloudSaveRequest* request,
-    ::SyncCloudSaveResponse* response)
+    const ::SteamService::SyncCloudSaveRequest* request,
+    ::SteamService::SyncCloudSaveResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     const std::string& save_data = request->save_data();

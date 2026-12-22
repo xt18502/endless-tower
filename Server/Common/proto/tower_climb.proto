@@ -8,6 +8,20 @@ service TowerClimbService {
     rpc CompleteFloor (CompleteFloorRequest) returns (CompleteFloorResponse);
     rpc SaveProgress (SaveProgressRequest) returns (SaveProgressResponse);
     rpc GetFloorReward (GetFloorRewardRequest) returns (GetFloorRewardResponse);
+
+    // ---------- V2 增量：拉黑 ----------
+    rpc BlockPlayer (BlockPlayerRequest) returns (BlockPlayerResponse);
+    rpc UnblockPlayer (UnblockPlayerRequest) returns (UnblockPlayerResponse);
+    rpc GetBlocklist (GetBlocklistRequest) returns (GetBlocklistResponse);
+}
+
+// 4 人匹配：与 Run 同进程同端口（8003）的不同 service，匹配不直连 DS。
+service MatchmakingService {
+    rpc CreateMatchTicket (CreateMatchTicketRequest) returns (CreateMatchTicketResponse);
+    rpc CancelMatchTicket (CancelMatchTicketRequest) returns (CancelMatchTicketResponse);
+    rpc GetMatchStatus (GetMatchStatusRequest) returns (GetMatchStatusResponse);
+    // 客户端对匹配结果应答；accepted=false 表示拒绝
+    rpc RespondMatchFound (RespondMatchFoundRequest) returns (RespondMatchFoundResponse);
 }
 
 message GetTowerProgressRequest {
@@ -38,6 +52,25 @@ message GenerateFloorResponse {
     uint32 recommended_power = 6;
     repeated uint32 monster_ids = 7;
     repeated uint32 item_ids = 8;
+    // V2 增量：掉落表（含 floor_cap 限制单层产出上限）
+    repeated LootEntry loot_table = 9;
+}
+
+// 掉落表条目。floor_cap 表示该条目在本层的产出上限，超出部分不发放。
+message LootEntry {
+    uint32 item_id = 1;
+    uint32 weight = 2;
+    uint32 min_count = 3;
+    uint32 max_count = 4;
+    uint32 floor_cap = 5;
+    // 品质档位（tier）：1=白 2=绿 3=蓝 4=紫 5=金 6=红
+    uint32 tier = 6;
+    // 整石掉落概率，单位万分比（bp）：10000 = 100%。0 表示该条目不产整石
+    uint32 whole_stone_rate_bp = 7;
+    // 是否允许产出整石；金/红档位固定为 false（金/红不出整石）
+    bool whole_stone_allowed = 8;
+    // 保底池标识，取值按蓝紫分池（例如 "BLUE_PITY" / "PURPLE_PITY"），空串表示不进保底池
+    string pity_pool = 9;
 }
 
 message CompleteFloorRequest {
@@ -73,4 +106,128 @@ message GetFloorRewardResponse {
     uint32 exp_reward = 3;
     uint32 gold_reward = 4;
     uint32 item_drop_chance = 5;
+}
+
+// ==================== V2 契约增量：4 人匹配 + 拉黑 ====================
+
+message MatchTicket {
+    string ticket_id = 1;
+    uint64 steam_id = 2;
+    uint32 tower_floor = 3;
+    uint32 party_size = 4;      // 1–4 自选目标人数，满员才开
+    uint32 power_score = 5;
+    repeated uint32 selected_tags = 6;
+    uint64 created_at = 7;
+    uint64 expires_at = 8;
+    uint32 status = 9;          // 0=排队中 1=已匹配 2=已取消 3=已过期
+    string tower_id = 10;
+    uint32 start_floor = 11;
+    uint32 mode = 12;           // 0=普通 1=赛季无限 2=自定义（由配置下发）
+    string party_id = 13;
+}
+
+message MatchFound {
+    string match_id = 1;
+    string ticket_id = 2;
+    uint32 tower_floor = 3;
+    repeated uint64 steam_ids = 4;
+    // 与 Run 同进程不同 service；匹配结果不直连 DS，由 Run 侧消费
+    string assigned_region = 5;
+    uint64 confirm_deadline = 6;
+    string result_sig = 7;
+}
+
+message MatchmakingRestriction {
+    uint64 steam_id = 1;
+    string restriction_id = 2;
+    uint32 reason_code = 3;     // 举报/掉线惩罚等
+    uint64 start_at = 4;
+    uint64 end_at = 5;
+    bool matchmaking_banned = 6;
+}
+
+message CreateMatchTicketRequest {
+    uint64 steam_id = 1;
+    uint32 tower_floor = 2;
+    uint32 party_size = 3;      // 1–4 自选目标人数，满员才开
+    uint32 power_score = 4;
+    repeated uint32 selected_tags = 5;
+    string tower_id = 6;
+    uint32 start_floor = 7;
+    uint32 mode = 8;            // 0=普通 1=赛季无限 2=自定义
+    string party_id = 9;        // 已有队伍时携带，空串表示单独排队
+}
+
+message CreateMatchTicketResponse {
+    int32 error_code = 1;
+    MatchTicket ticket = 2;
+    MatchmakingRestriction restriction = 3;
+}
+
+message CancelMatchTicketRequest {
+    uint64 steam_id = 1;
+    string ticket_id = 2;
+}
+
+message CancelMatchTicketResponse {
+    int32 error_code = 1;
+}
+
+message GetMatchStatusRequest {
+    uint64 steam_id = 1;
+    string ticket_id = 2;
+}
+
+message GetMatchStatusResponse {
+    int32 error_code = 1;
+    MatchTicket ticket = 2;
+    MatchFound match = 3;
+}
+
+message RespondMatchFoundRequest {
+    uint64 steam_id = 1;
+    string match_id = 2;
+    // accepted=false 表示拒绝本次匹配，服务端将其放回队列/释放名额
+    bool accepted = 3;
+}
+
+message RespondMatchFoundResponse {
+    int32 error_code = 1;
+    string run_id = 2;
+}
+
+message BlockEntry {
+    uint64 owner_steam_id = 1;
+    uint64 blocked_steam_id = 2;
+    string reason = 3;
+    uint64 created_at = 4;
+}
+
+message BlockPlayerRequest {
+    uint64 steam_id = 1;
+    uint64 target_steam_id = 2;
+    string reason = 3;
+}
+
+message BlockPlayerResponse {
+    int32 error_code = 1;
+    BlockEntry entry = 2;
+}
+
+message UnblockPlayerRequest {
+    uint64 steam_id = 1;
+    uint64 target_steam_id = 2;
+}
+
+message UnblockPlayerResponse {
+    int32 error_code = 1;
+}
+
+message GetBlocklistRequest {
+    uint64 steam_id = 1;
+}
+
+message GetBlocklistResponse {
+    int32 error_code = 1;
+    repeated BlockEntry entries = 2;
 }

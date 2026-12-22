@@ -2,6 +2,7 @@
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
 #include <algorithm>
+#include "../../../Common/include/CommonDef.h"
 
 ResonanceManager& ResonanceManager::Instance()
 {

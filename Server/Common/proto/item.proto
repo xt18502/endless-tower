@@ -1,0 +1,477 @@
+syntax = "proto3";
+
+// V2 冻结契约：8004 ItemService（道具/背包/掉落结算）。
+//
+// 约定：
+// - 读接口允许客户端/内部服务调用；写接口（EquipItem/UnequipItem/CommitRunDrops/
+//   RollbackRunDrops/GrantByMail/Admin*）只允许内部服务调用，直连客户端返回 CALLER_NOT_ALLOWED。
+// - 掉落结算以 run_id + snapshot_sha + drop_uid 为幂等与防重依据，重复提交返回首次结果。
+// - 所有写接口带 idempotency_key，重放返回 replayed=true 且不产生新的道具实例。
+package ItemService;
+
+service ItemService {
+    // ---------- P0 读接口 ----------
+    rpc GetInventory (GetInventoryRequest) returns (GetInventoryResponse);
+    rpc GetItemInfo (GetItemInfoRequest) returns (GetItemInfoResponse);
+    rpc GetItemInstance (GetItemInstanceRequest) returns (GetItemInstanceResponse);
+    rpc GetLoadout (GetLoadoutRequest) returns (GetLoadoutResponse);
+    rpc GetLootSnapshot (GetLootSnapshotRequest) returns (GetLootSnapshotResponse);
+    rpc GetItemLedger (GetItemLedgerRequest) returns (GetItemLedgerResponse);
+
+    // ---------- P0 写接口（仅内部服务） ----------
+    rpc EquipItem (EquipItemRequest) returns (EquipItemResponse);
+    rpc UnequipItem (UnequipItemRequest) returns (UnequipItemResponse);
+    rpc CommitRunDrops (CommitRunDropsRequest) returns (CommitRunDropsResponse);
+    rpc RollbackRunDrops (RollbackRunDropsRequest) returns (RollbackRunDropsResponse);
+    rpc GrantByMail (GrantByMailRequest) returns (GrantByMailResponse);
+
+    // ---------- 运维接口（仅内部服务，替代 V1 的 AddItem/RemoveItem） ----------
+    rpc AdminGrantItem (AdminGrantItemRequest) returns (AdminGrantItemResponse);
+    rpc AdminRemoveItem (AdminRemoveItemRequest) returns (AdminRemoveItemResponse);
+
+    // ---------- P0 第 17–21 个：消耗 / 邮件 / 塔门（V2 增量，业务待实现） ----------
+    rpc ConsumeItems (ConsumeItemsRequest) returns (ConsumeItemsResponse);
+    rpc GetMailbox (GetMailboxRequest) returns (GetMailboxResponse);
+    rpc ClaimMail (ClaimMailRequest) returns (ClaimMailResponse);
+    rpc RevokeMail (RevokeMailRequest) returns (RevokeMailResponse);
+    rpc GetTowerGateStatus (GetTowerGateStatusRequest) returns (GetTowerGateStatusResponse);
+    rpc UnlockTowerGate (UnlockTowerGateRequest) returns (UnlockTowerGateResponse);
+
+    // ---------- P1 后置：使用道具（本阶段返回 UNIMPLEMENTED） ----------
+    rpc UseItem (UseItemRequest) returns (UseItemResponse);
+}
+
+// 道具实例：同一 item_id 的每份掉落/补发都有独立 instance_id，装备与回滚以实例为粒度
+message ItemInstance {
+    string instance_id = 1;
+    uint32 item_id = 2;
+    // 真实数量：材料单实例上限 999，其余道具按自身堆叠上限
+    uint32 count = 3;
+    bool bound = 4;
+    // 装备槽位，-1 表示未装备（proto3 无符号，使用 4294967295 表达未装备时由服务端归一化）
+    int32 slot_index = 5;
+    uint32 version = 6;
+    uint64 acquired_at = 7;
+    string source = 8;
+    string run_id = 9;
+    string drop_uid = 10;
+}
+
+message GetInventoryRequest {
+    uint64 steam_id = 1;
+    uint32 offset = 2;
+    uint32 limit = 3;
+    // V2 增量：按道具大类与容器过滤，UNSPECIFIED 表示不过滤
+    ItemType category = 4;
+    ItemContainer container = 5;
+}
+
+message GetInventoryResponse {
+    int32 error_code = 1;
+    repeated ItemInstance items = 2;
+    uint32 used_slots = 3;
+    uint32 capacity = 4;
+    uint32 total = 5;
+    // V2 增量：堆叠视图（含 container/season_id/expires_at），items 保持原语义。
+    // 语义约定：
+    // 1) offset/limit 只作用于当前所选视图（items 或 stacks），不会同时裁剪两者；
+    // 2) total 与所选视图一致：按 category/container 过滤后该视图的总条数；
+    // 3) items 只放实例（可装备实体），不放堆叠聚合视图；
+    // 4) container=CONTAINER_MATERIAL 时，used_slots/capacity 指材料容器自身的容量。
+    repeated ItemStack stacks = 6;
+}
+
+message GetItemInfoRequest {
+    uint32 item_id = 1;
+}
+
+message GetItemInfoResponse {
+    int32 error_code = 1;
+    uint32 item_id = 2;
+    string name = 3;
+    uint32 rarity = 4;
+    uint32 item_type = 5;
+    uint32 max_stack = 6;
+    bool tradeable = 7;
+}
+
+message GetItemInstanceRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+}
+
+message GetItemInstanceResponse {
+    int32 error_code = 1;
+    ItemInstance item = 2;
+}
+
+message GetLoadoutRequest {
+    uint64 steam_id = 1;
+}
+
+message LoadoutSlot {
+    uint32 slot_index = 1;
+    string instance_id = 2;
+    uint32 item_id = 3;
+    uint32 version = 4;
+}
+
+message GetLoadoutResponse {
+    int32 error_code = 1;
+    repeated LoadoutSlot slots = 2;
+}
+
+// 装备/卸下使用 expected_version 做乐观锁，版本不匹配返回 VERSION_CONFLICT
+message EquipItemRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+    uint32 slot_index = 3;
+    uint32 expected_version = 4;
+    string idempotency_key = 5;
+}
+
+message EquipItemResponse {
+    int32 error_code = 1;
+    ItemInstance item = 2;
+}
+
+message UnequipItemRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+    uint32 expected_version = 3;
+    string idempotency_key = 4;
+}
+
+message UnequipItemResponse {
+    int32 error_code = 1;
+    ItemInstance item = 2;
+}
+
+// 单次掉落的唯一标识，run 内唯一，全服唯一，重复出现即拒绝整批提交
+message RunDrop {
+    string drop_uid = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+    bool bound = 4;
+}
+
+message GetLootSnapshotRequest {
+    uint64 steam_id = 1;
+    string run_id = 2;
+}
+
+message GetLootSnapshotResponse {
+    int32 error_code = 1;
+    string run_id = 2;
+    string snapshot_sha = 3;
+    string result_sig = 4;
+    bool committed = 5;
+    bool rolled_back = 6;
+    repeated RunDrop drops = 7;
+    uint64 committed_at = 8;
+}
+
+message CommitRunDropsRequest {
+    uint64 steam_id = 1;
+    string run_id = 2;
+    // 服务端按 (steam_id, run_id, 按 drop_uid 排序的 drops) 重算 SHA256，不一致直接拒绝
+    string snapshot_sha = 3;
+    string idempotency_key = 4;
+    repeated RunDrop drops = 5;
+    uint32 floor_number = 6;
+}
+
+message CommitRunDropsResponse {
+    int32 error_code = 1;
+    string run_id = 2;
+    string snapshot_sha = 3;
+    // 结算结果签名，供 TowerClimb/反作弊校验
+    string result_sig = 4;
+    repeated string granted_instance_ids = 5;
+    uint32 total_item_count = 6;
+    bool replayed = 7;
+}
+
+message RollbackRunDropsRequest {
+    uint64 steam_id = 1;
+    string run_id = 2;
+    string reason = 3;
+    string idempotency_key = 4;
+}
+
+message RollbackRunDropsResponse {
+    int32 error_code = 1;
+    string run_id = 2;
+    uint32 removed_instance_count = 3;
+    uint32 removed_item_count = 4;
+    bool replayed = 5;
+}
+
+message GrantItem {
+    uint32 item_id = 1;
+    uint32 count = 2;
+    bool bound = 3;
+}
+
+message GrantByMailRequest {
+    uint64 steam_id = 1;
+    string mail_id = 2;
+    string idempotency_key = 3;
+    repeated GrantItem items = 4;
+}
+
+message GrantByMailResponse {
+    int32 error_code = 1;
+    // 兼容保留：GrantByMail 改为建邮件后不再直接发放实例，该字段恒为空
+    repeated string granted_instance_ids = 2;
+    uint32 total_item_count = 3;
+    bool replayed = 4;
+    // 新建（或重放命中）的邮件 ID，领取需调用 ClaimMail
+    string mail_id = 5;
+    uint32 attachment_count = 6;
+}
+
+message GetItemLedgerRequest {
+    uint64 steam_id = 1;
+    uint32 offset = 2;
+    uint32 limit = 3;
+}
+
+message ItemLedgerEntry {
+    uint64 ledger_id = 1;
+    string instance_id = 2;
+    uint32 item_id = 3;
+    int32 delta = 4;
+    string reason = 5;
+    string run_id = 6;
+    string drop_uid = 7;
+    string idempotency_key = 8;
+    uint32 version = 9;
+    uint64 created_at = 10;
+}
+
+message GetItemLedgerResponse {
+    int32 error_code = 1;
+    repeated ItemLedgerEntry entries = 2;
+    uint32 total = 3;
+}
+
+message AdminGrantItemRequest {
+    uint64 steam_id = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+    bool bound = 4;
+    string reason = 5;
+    string idempotency_key = 6;
+}
+
+message AdminGrantItemResponse {
+    int32 error_code = 1;
+    string instance_id = 2;
+    bool replayed = 3;
+}
+
+message AdminRemoveItemRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+    uint32 expected_version = 3;
+    string reason = 4;
+    string idempotency_key = 5;
+}
+
+message AdminRemoveItemResponse {
+    int32 error_code = 1;
+    bool removed = 2;
+    bool replayed = 3;
+}
+
+message UseItemRequest {
+    uint64 steam_id = 1;
+    string instance_id = 2;
+    uint32 count = 3;
+    string idempotency_key = 4;
+}
+
+message UseItemResponse {
+    int32 error_code = 1;
+}
+
+// ==================== V2 契约增量（只增不改） ====================
+// 说明：以下枚举/消息为 V2 服务边界 v1.5 与 ItemService 契约核对清单 v1.3 的增量，
+// 既有 16 个 RPC 的 service 名、字段编号与语义保持不变。
+
+// 道具大类。新增 HEART_CORE / SKILL_TOME / SEASON_MATERIAL 三值。
+enum ItemType {
+    ITEM_TYPE_UNSPECIFIED = 0;
+    ITEM_TYPE_CONSUMABLE = 1;
+    ITEM_TYPE_EQUIPMENT = 2;
+    ITEM_TYPE_MATERIAL = 3;
+    ITEM_TYPE_CURRENCY = 4;
+    ITEM_TYPE_HEART_CORE = 5;       // 心核
+    ITEM_TYPE_SKILL_TOME = 6;       // 技能书
+    ITEM_TYPE_SEASON_MATERIAL = 7;  // 赛季材料
+}
+
+// 道具容器。材料走独立容器，不占用消耗品 20 格与仓库 100 格。
+enum ItemContainer {
+    CONTAINER_UNSPECIFIED = 0;
+    CONTAINER_CONSUMABLE = 1;  // 消耗品格位（20）
+    CONTAINER_WAREHOUSE = 2;   // 仓库格位（100）
+    CONTAINER_MATERIAL = 3;    // 材料独立容器，不计入上面两类格位
+}
+
+// 背包/仓库中的道具堆叠视图（与 ItemInstance 并存，ItemInstance 表示可装备实例）
+//
+// 材料堆叠语义（V2 定稿）：
+// - container=CONTAINER_MATERIAL 时按实例堆叠，单个实例最多 999 片，超出部分拆分为多个实例；
+// - count 为真实数量（实际片数），不是固定 1；库存接口原样返回真实数量；
+// - instance_id 标识“单个实例/单堆”，不标识该 item_id 的全部数量，禁止当作全量 ID 使用；
+// - 扣减按 instance_id + count 进行（ConsumeItems 同口径）：数量超过该实例实际片数时整单失败，
+//   不做跨实例合并扣减。
+message ItemStack {
+    string instance_id = 1;
+    uint32 item_id = 2;
+    ItemType item_type = 3;
+    uint32 count = 4;
+    bool bound = 5;
+    ItemContainer container = 6;
+    // 赛季绑定与过期：SEASON_MATERIAL_EXPIRED 与 MAIL_EXPIRED 相互独立，不折算
+    string season_id = 7;
+    uint64 expires_at = 8;
+    uint64 acquired_at = 9;
+}
+
+// 消耗道具的用途枚举（替换原自由字符串 reason，服务端按枚举校验）
+enum ConsumeReason {
+    CONSUME_REASON_UNSPECIFIED = 0;
+    CONSUME_REASON_BREAKTHROUGH = 1;    // 突破
+    CONSUME_REASON_VARIANT_UNLOCK = 2;  // 技能变体解锁
+    CONSUME_REASON_OTHER = 3;           // 其他（需运营配置白名单）
+}
+
+// 消耗道具（P0 第 17 个 RPC 的请求/响应，业务待实现）
+message ConsumeItemEntry {
+    // 按实例扣减；count 为该实例上的真实数量，超过即整单失败
+    string instance_id = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+}
+
+message ConsumeItemsRequest {
+    uint64 steam_id = 1;
+    repeated ConsumeItemEntry items = 2;
+    ConsumeReason reason = 3;
+    string idempotency_key = 4;
+    // 期望的背包版本，0 表示不校验；不匹配返回 VERSION_CONFLICT
+    uint32 inventory_version = 5;
+}
+
+message ConsumeItemsResponse {
+    int32 error_code = 1;
+    string result_sig = 2;
+    bool replayed = 3;
+    // 扣减后的背包版本，客户端下次请求带回
+    uint32 inventory_version = 4;
+}
+
+// ==================== V2 契约增量：邮件与塔门 ====================
+
+message MailAttachment {
+    string attachment_id = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+    bool bound = 4;
+    ItemContainer container = 5;
+    string season_id = 6;
+    // 附件自身过期时间（epoch 秒），与邮件 30 天过期独立
+    uint64 expires_at = 7;
+}
+
+message MailSummary {
+    string mail_id = 1;
+    string sender = 2;
+    string title = 3;
+    uint32 mail_type = 4;       // 0=系统 1=运营 2=补发
+    uint64 created_at = 5;
+    // 邮件 30 天过期时间（epoch 秒），与 SEASON_MATERIAL_EXPIRED 相互独立
+    uint64 expires_at = 6;
+    bool claimed = 7;
+    bool revoked = 8;
+    uint32 attachment_count = 9;
+}
+
+message GetMailboxRequest {
+    uint64 steam_id = 1;
+    uint32 offset = 2;
+    uint32 limit = 3;
+    bool include_expired = 4;
+}
+
+message GetMailboxResponse {
+    int32 error_code = 1;
+    repeated MailSummary mails = 2;
+    uint32 total = 3;
+}
+
+message ClaimMailRequest {
+    uint64 steam_id = 1;
+    // 指定 mail_id 领取单封；为空表示一键领取全部可领取邮件
+    string mail_id = 2;
+    string idempotency_key = 3;
+}
+
+message ClaimMailResponse {
+    int32 error_code = 1;
+    repeated string granted_instance_ids = 2;
+    uint32 total_item_count = 3;
+    bool replayed = 4;
+}
+
+message RevokeMailRequest {
+    uint64 steam_id = 1;
+    string mail_id = 2;
+    string reason = 3;
+    string idempotency_key = 4;
+}
+
+message RevokeMailResponse {
+    int32 error_code = 1;
+    bool revoked = 2;
+    bool replayed = 3;
+}
+
+// 塔门状态。塔门碎片唯一键 (steam_id, tower_id, gate_id)
+message TowerGateStatus {
+    string tower_id = 1;
+    uint32 gate_id = 2;
+    uint32 required_fragments = 3;
+    uint32 current_fragments = 4;
+    bool unlocked = 5;
+    uint64 unlocked_at = 6;
+}
+
+message GetTowerGateStatusRequest {
+    uint64 steam_id = 1;
+    string tower_id = 2;
+}
+
+message GetTowerGateStatusResponse {
+    int32 error_code = 1;
+    string tower_id = 2;
+    repeated TowerGateStatus gates = 3;
+}
+
+message UnlockTowerGateRequest {
+    uint64 steam_id = 1;
+    string tower_id = 2;
+    uint32 gate_id = 3;
+    string idempotency_key = 4;
+    // 客户端上报的已集碎片数，与服务器记录不一致返回 GATE_SHARD_MISMATCH
+    uint32 collected_fragments = 5;
+}
+
+message UnlockTowerGateResponse {
+    int32 error_code = 1;
+    TowerGateStatus gate = 2;
+    bool replayed = 3;
+}
