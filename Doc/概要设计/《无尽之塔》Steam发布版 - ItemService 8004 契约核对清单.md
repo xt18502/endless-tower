@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.5 |
+| 文档版本 | v1.6 |
 | 日期 | 2026-12-22 |
 | 状态 | 核对清单（已与实际 proto 完全对齐；不改代码） |
 | 基线 | 《V2 服务边界文档》v1.5（D-V2-8004 / D-V2-8006 / D-MM-01 / D-V2-8008-01）、联机增补 v1.10 §3.8/§5.2/§5.8/§6.2、`DataLayer/MySQL/schema.sql` |
@@ -14,7 +14,7 @@
 
 ## 1. 结论
 
-实际 proto 已补齐到 **20 个 RPC**：`ItemType` 5/6/7、`ItemStack` 9 字段、材料逐实例语义 A、`ConsumeReason`、`RespondMatchFound`、票据 4 字段、邮件/塔门 5 个 RPC、`LootEntry` 4 个 P-14 字段、003 迁移三张表均已落地，与本清单无契约冲突。
+实际 proto 已补齐到 **20 个 RPC**：`ItemType` 5/6/7、`ItemStack` 9 字段、材料最终语义（单实例堆叠 999）、`ConsumeReason`、`RespondMatchFound`、票据 4 字段、邮件/塔门 5 个 RPC、`LootEntry` 4 个 P-14 字段、003 迁移三张表均已落地，与本清单无契约冲突。
 
 **当前缺口不在契约，而在实现**：跨 5 个服务的 V2 新 RPC 共 **19 个已注册但返回 `UNIMPLEMENTED`**（18 个 P0 + 1 个 P1）。按计划轮次：
 
@@ -29,7 +29,7 @@
 服务端下一步：
 
 1. 按 R1–R4 依次实现 18 个 P0，全部替换 `UNIMPLEMENTED` 为结构化 `error_code`；
-2. `ItemStack` 材料页按 §9.3 的语义 A 实现：逐实例 `count=1`、前端合并、`ConsumeItems` 按 `instance_id` 扣；
+2. 材料页按最终口径实现：单实例堆叠 **999**、`count` 返真实数量、`ConsumeItems` 按 `instance_id + count` 扣；`item.proto` 的旧注释“逐实例 count=1”作废，需改注释但不改字段；
 3. `LootEntry` 按 §9.5 执行 P-14：`tier` 1–6、`whole_stone_rate_bp` 万分比、金/红 `whole_stone_allowed=false`、蓝紫 `pity_pool` 分池；
 4. 邮件按 §9.6：`MailSummary.expires_at` 为 30 天、附件 `MailAttachment.expires_at` 独立过期、领取全有或全无。
 
@@ -89,7 +89,7 @@
 
 | 消息 | 字段 | 约束 |
 | --- | --- | --- |
-| `ItemStack` | **实际 9 字段**：`instance_id=1`、`item_id=2`、`item_type=3`、`count=4`、`bound=5`、`container=6`、`season_id=7`、`expires_at=8`、`acquired_at=9` | 材料容器逐实例返回，`count` 恒为 1；`instance_id` 只代表单个实例，禁止当整堆 ID；`expires_at` 仅赛季材料非空 |
+| `ItemStack` | **实际 9 字段**：`instance_id=1`、`item_id=2`、`item_type=3`、`count=4`、`bound=5`、`container=6`、`season_id=7`、`expires_at=8`、`acquired_at=9` | **单实例可堆叠 999，`count` 为真实数量**；材料容器不再逐实例 `count=1`；`instance_id` 代表这一堆；`expires_at` 仅赛季材料非空 |
 | `ItemMeta` | `item_id`、`name_key`、`item_type`、`max_stack`、`tradable`、`bound_on_pickup`、`content_version` | 静态定义；材料 `max_stack=999`；游戏内道具 `tradable` 恒为 false |
 | `ItemFilter` | `item_type`、`bound`、`source`、`state` | 全部可选；空=不过滤 |
 | `PageRequest` | `offset`、`limit`、`cursor` | `limit` 上限建议 100；游标优先 |
@@ -123,7 +123,7 @@
 - `loot_scope`：`PERSONAL` 时 `drop_uid` 必须含 `steam_id`，`PickupEvent.owner_steam_id` 必须与之一致；`TEAM` 时全队一份，`owner_steam_id` 由 DS 分配。
 - `gate_id`：仅塔门碎片使用；`(steam_id, tower_id, gate_id)` 唯一；重复获得按配置折算为塔之石碎片并写 `GATE_SHARD_CONVERTED`。
 - `expires_at`：`MailSummary`/`item_mail` 为 `created_at + 30d`；`MailAttachment.expires_at` 独立过期，不随邮件折算；`ClaimMail` 校验服务端时间，过期返回 `MAIL_EXPIRED`。
-- **材料堆叠语义 A**：`CONTAINER_MATERIAL` 逐实例返回、`count=1`、前端按 `item_id` 合并；`ConsumeItems` 按 `instance_id` 扣，不做整堆扣减。
+- **材料堆叠语义（最终口径）**：单实例可堆叠 **999**；`GetInventory` 返回真实 `count`（不是 1）；`ConsumeItems` 按 `instance_id + count` 扣减，扣到 0 删实例。`item.proto` 中“逐实例 count=1”的旧注释作废，服务端需同步改注释（本轮不改 proto）。
 - **外观不在本契约**：`COSMETIC` 类物品不得出现于 `GetInventory`/`CommitRunDrops`；外观由 8006 `CosmeticService` 与 Steam Inventory 承载。
 
 ### 3.3 建议错误码
@@ -187,7 +187,7 @@
 - [x] `item.proto` 已补齐到 **20 个 RPC**，邮件/塔门 5 个 P0 与 003 三张表已注册；契约侧无待补字段。
 - [x] `AddItem`/`RemoveItem` 已由 `AdminGrantItem`/`AdminRemoveItem` 取代，需确认 operator 鉴权与内网限制。
 - [x] 匹配已拆 `MatchmakingService`、定名 `RespondMatchFound`、补齐票据 4 字段；`party_size` 已改 1–4 自选。
-- [x] P-14 已落 `LootEntry` 四字段；`ConsumeReason` 三值已落；材料语义 A 已写入 proto 注释。
+- [x] P-14 已落 `LootEntry` 四字段；`ConsumeReason` 三值已落；材料最终语义已定稿（单实例 999 / 真实 `count` / 按 `instance_id + count` 扣），proto 注释待改。
 - [ ] `GetInventory`：游标分页、`total`、`inventory_version`、过滤条件；按 §9.4 落实双视图语义。
 - [ ] `GetItemInfo`：只返回静态 `ItemMeta`；按 `content_version` 加载配置。
 - [ ] `GetItemInstance`：校验 `steam_id` 归属；不存在返回 `RESOURCE_NOT_FOUND`。
@@ -351,7 +351,7 @@
 | --- | --- | --- | --- |
 | 1 | `ItemType` 三个新值 | `5 HEART_CORE`、`6 SKILL_TOME`、`7 SEASON_MATERIAL`，旧 0–4 未变 | **完全对齐**，清单写死 5/6/7 |
 | 2 | `ItemStack` 字段 | 9 个字段，编号 1–9 | **完全对齐**，清单写死 9 字段；其余列入后续候选 |
-| 3 | 材料堆叠语义 | 逐实例 `count=1`、前端合并、`ConsumeItems` 按 `instance_id` 扣 | **语义 A 已写入 proto 注释，清单同步** |
+| 3 | 材料堆叠语义 | 字段已具备，但 proto 注释仍写“逐实例 count=1” | **语义已改定为单实例堆叠 999、count 真实、按 `instance_id + count` 扣**；需改 proto 注释，不改字段 |
 | 4 | 匹配 | `MatchmakingService` 独立、`RespondMatchFound`、票据 4 字段、`party_size` 1–4 | **完全对齐** |
 | 5 | 邮件/塔门 | 5 个 RPC + 003 三张表 | **完全对齐** |
 | 6 | P-14 掉落 | `LootEntry` 四字段已落地 | **完全对齐** |
@@ -378,22 +378,23 @@
 
 | 编号 | 字段 | 说明 |
 | --- | --- | --- |
-| 1 | `instance_id` | **单个实例 ID**，不代表整堆；禁止当整堆 ID |
+| 1 | `instance_id` | 代表**当前这一堆**；同 `item_id` 可有多堆（不同赛季/过期时间） |
 | 2 | `item_id` | 道具定义 id |
 | 3 | `item_type` | 由道具配置派生，不是 `item_instance` 表列 |
-| 4 | `count` | `container=MATERIAL` 时恒为 1；其他容器为堆叠数量 |
+| 4 | `count` | **真实堆叠数量**，材料容器最大 **999**；不再是恒为 1 |
 | 5 | `bound` | 全绑定物品恒为 true |
 | 6 | `container` | 消耗品/仓库/材料 |
 | 7 | `season_id` | 仅赛季材料非空 |
 | 8 | `expires_at` | 仅赛季材料非空；与邮件过期独立 |
 | 9 | `acquired_at` | 首次获得时间 |
 
-**材料堆叠语义 A（已拍板，写入清单）**：
+**材料堆叠语义（最终定稿）**：
 
-1. 材料容器 `CONTAINER_MATERIAL` 的材料**逐实例返回**，每个 `ItemStack.count` 恒为 1；
-2. 前端按 `item_id`（同 `season_id`/`expires_at` 分组）合并显示为“堆叠 999”；
-3. `ConsumeItems` **按 `instance_id` 逐实例扣减**，不做整堆扣减；
-4. 不允许把 `instance_id` 当作整堆 ID，也不允许把多条实例合并后只回传一个 `instance_id`。
+1. 单个材料实例可堆叠 **999**；`ItemStack.count` 返回真实数量，不再逐实例返回 `count=1`；
+2. 同一 `item_id` 若存在不同 `season_id`/`expires_at`，拆成不同堆（不同 `instance_id`），不得合并；
+3. `GetInventory` 返回真实 `count`，前端直接显示，不再二次合并；
+4. `ConsumeItems` 按 **`instance_id + count`** 扣减；`count` 不得超过该实例当前数量，扣到 0 删除实例；
+5. `item.proto` 现有注释“材料逐实例返回、count 恒为 1”**作废**，服务端需改注释；字段与编号不变，本轮不改 proto。
 
 **后续候选，本轮不做**：`quality`、`loot_scope`、`owner_steam_id`、`gate_id`、`source`、`run_id`、`drop_uid`、`state`、`created_at`、`updated_at`。这些字段不预留字段号；将来需要时从 10 起追加，且必须单独评审。
 
@@ -467,7 +468,7 @@
 | R1 | 8004 | `RevokeMail` | P0 | UNIMPLEMENTED | 仅未领取可撤回 |
 | R1 | 8004 | `GetTowerGateStatus` | P0 | UNIMPLEMENTED | 塔门状态 |
 | R1 | 8004 | `UnlockTowerGate` | P0 | UNIMPLEMENTED | 碎片校验 + 解锁 |
-| R2（M11 后半） | 8004 | `ConsumeItems` | P0 | UNIMPLEMENTED | 按 `instance_id` 原子扣减 |
+| R2（M11 后半） | 8004 | `ConsumeItems` | P0 | UNIMPLEMENTED | 按 `instance_id + count` 原子扣减 |
 | R2 | 8001 | `Breakthrough` | P0 | UNIMPLEMENTED | 突破必成；调 8004 |
 | R2 | 8002 | `UnlockVariant` | P0 | UNIMPLEMENTED | 变体解锁；调 8004 |
 | R3（M14） | 8003 | `CreateMatchTicket` | P0 | UNIMPLEMENTED | 塔前匹配入队 |
@@ -488,13 +489,13 @@
 
 | 项 | 实际 proto | 结论 |
 | --- | --- | --- |
-| 请求条目 | `instance_id`/`item_id`/`count` | 按实例扣，符合语义 A |
+| 请求条目 | `instance_id`/`item_id`/`count` | 按实例 + 数量扣减，符合最终语义 |
 | 上下文 | `reason` 为 `ConsumeReason` 枚举 | 三值固定，`OTHER` 需白名单 |
 | 响应 | `result_sig`/`replayed` | 内部调用够用；客户端不直连 |
 
 ### 9.8 状态与下一步
 
-**契约侧已全部完成**：`ItemType` 5/6/7、`ItemStack` 9 字段、材料语义 A、`MatchmakingService`/`RespondMatchFound`/票据 4 字段、邮件/塔门 5 RPC、003 三表、`LootEntry` 4 字段、`ConsumeReason` 三值，均无需再改 proto。
+**契约侧已全部完成**：`ItemType` 5/6/7、`ItemStack` 9 字段、材料最终语义、`MatchmakingService`/`RespondMatchFound`/票据 4 字段、邮件/塔门 5 RPC、003 三表、`LootEntry` 4 字段、`ConsumeReason` 三值，均无需再改字段；仅 `item.proto` 的材料注释需同步改。
 
 **实现侧剩余**：
 
@@ -518,6 +519,16 @@
 
 > 三张表均由 003 迁移创建，`CREATE TABLE IF NOT EXISTS`，不改 `schema.sql` 与既有表；邮件正文 `body` 只落服务端，客户端列表用 `MailSummary` 不返回正文。
 
+### 9.10 三项待确认项的结论
+
+| # | 待确认项 | 结论 | 落地方式 |
+| --- | --- | --- | --- |
+| 1 | 材料容器容量（实现当前按 200 堆） | **确认 200 堆**，配置化 `material_capacity=200`；单堆上限 999，总容量约 19.98 万件，足够心核/秘典/赛季材料 | 不新增字段；`GetInventory` 在 `container=MATERIAL` 时用 `used_slots/capacity` 返回材料容器占用/上限；80% 告警，满返回 `INVENTORY_FULL`；后续扩容只改配置 |
+| 2 | `GrantByMail` 是否改走邮件 | **是**：运营/赛季/补偿发奖一律先建邮件，不直接写 `item_instance`；领取由 `ClaimMail` 产生实例。Run 掉落仍走 `CommitRunDrops`；`AdminGrantItem` 只保留紧急直发并强制审计 | 邮件 30 天从**创建**时起算；附件独立过期。当前 proto 的 `GrantByMailResponse.granted_instance_ids` 与“只建邮件”冲突，建议增量：加 `mail_id=5`、`attachment_count=6`，旧字段保留但恒为空；本轮不改 proto |
+| 3 | `inventory_version` 初始值与 0 的含义 | **初始值 1**（不是 0）；**0 = 不校验/未提供**，只允许读接口与内部对账使用；任何写路径必须带 ≥1 的版本，0 不得作为绕过乐观锁的通行证 | 当前 proto 无 `inventory_version` 字段，写入用 per-instance `expected_version`；本结论作为服务内部约束与后续字段语义，不新增 proto 字段。若后续加字段，建议用 7，缺省 0 仅读 |
+
+> 以上三项均为结论，不涉及本轮代码/proto/schema 修改；第 2 项若采纳，需在合并前做一次 proto 增量（仅加 `mail_id`/`attachment_count`，不删旧字段）。
+
 ---
 
 ## 10. 参考
@@ -539,3 +550,4 @@
 | v1.3 | 2026-12-21 | 三处边界对齐：塔前匹配（8003）、举报/拉黑（8008+8003）、三类材料（8004）；P0 增至 17（`ConsumeItems`）；新增 §8 契约增量清单（无需变更/加字段/加 RPC/改表）与 C-1–C-7 冲突点；补 D-22–D-24、A-14–A-15。不改代码/proto/schema | 架构 |
 | v1.4 | 2026-12-22 | **与实际 proto 对齐**（`origin/trae/agent-73464e69d090190b`）：`ItemType` 5/6/7、`ItemContainer` 0–3、`ItemStack` 1–9 均不用改；`GetInventory` `stacks=6` 认可并补 4 条语义；匹配 RPC 以实际命名为准，建议 `ConfirmMatchFound`→`RespondMatchFound` 并补 `tower_id/start_floor/mode/party_id`；确认邮件/塔门 5 个 P0 未落地、P-14 档位字段未入 `LootEntry`；新增 §9 实际 proto 对照表；§8 子节编号修正为 8.1–8.5 | 架构 |
 | v1.5 | 2026-12-22 | **与实际 proto 完全对齐**（10:02 版本）：`ItemType` 固化 5/6/7；`ItemStack` 写死 9 字段，其余列后续候选本轮不做；材料语义 A（逐实例 `count=1`、前端合并、按 `instance_id` 扣）；`MatchmakingService`/`RespondMatchFound`/票据 4 字段/`party_size` 1–4；邮件 5 RPC + 003 三表（`item_mail`/`mail_attachment`/`tower_gate_unlock` 复合主键）；`LootEntry` 四字段语义；`ConsumeReason` 三值；新增 §9.7“19 个已注册 UNIMPLEMENTED RPC”状态表（18 P0 + 1 P1，R1–R5）。不改代码/proto | 架构 |
+| v1.6 | 2026-12-22 | **材料语义改定稿**：单实例堆叠 999、`GetInventory` 返回真实 `count`、`ConsumeItems` 按 `instance_id + count` 扣；v1.5 的“逐实例 count=1”作废，proto 字段不变、注释待改。新增 §9.10 三项结论：材料容器 200 堆（配置化）、`GrantByMail` 改为只建邮件（领取走 `ClaimMail`）、`inventory_version` 初始 1 且 0 仅表示读/不校验。不改代码/proto/schema | 架构 |
