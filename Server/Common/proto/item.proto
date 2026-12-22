@@ -45,6 +45,7 @@ service ItemService {
 message ItemInstance {
     string instance_id = 1;
     uint32 item_id = 2;
+    // 真实数量：材料单实例上限 999，其余道具按自身堆叠上限
     uint32 count = 3;
     bool bound = 4;
     // 装备槽位，-1 表示未装备（proto3 无符号，使用 4294967295 表达未装备时由服务端归一化）
@@ -317,11 +318,12 @@ enum ItemContainer {
 
 // 背包/仓库中的道具堆叠视图（与 ItemInstance 并存，ItemInstance 表示可装备实例）
 //
-// 材料堆叠语义（V2 已拍板 A，按本轮实现口径更新）：
-// - container=CONTAINER_MATERIAL 时按堆叠存储，单堆上限 999，超出拆分为多个实例；
-// - 前端可按 item_id 合并显示，但 instance_id 始终代表“单个实例/单堆”，
-//   不代表整件物品的全部数量，禁止把它当作全量 ID 使用；
-// - 扣减按 instance_id 逐实例进行（ConsumeItems 亦是如此），不做跨实例整堆扣减。
+// 材料堆叠语义（V2 定稿）：
+// - container=CONTAINER_MATERIAL 时按实例堆叠，单个实例最多 999 片，超出部分拆分为多个实例；
+// - count 为真实数量（实际片数），不是固定 1；库存接口原样返回真实数量；
+// - instance_id 标识“单个实例/单堆”，不标识该 item_id 的全部数量，禁止当作全量 ID 使用；
+// - 扣减按 instance_id + count 进行（ConsumeItems 同口径）：数量超过该实例实际片数时整单失败，
+//   不做跨实例合并扣减。
 message ItemStack {
     string instance_id = 1;
     uint32 item_id = 2;
@@ -345,6 +347,7 @@ enum ConsumeReason {
 
 // 消耗道具（P0 第 17 个 RPC 的请求/响应，业务待实现）
 message ConsumeItemEntry {
+    // 按实例扣减；count 为该实例上的真实数量，超过即整单失败
     string instance_id = 1;
     uint32 item_id = 2;
     uint32 count = 3;

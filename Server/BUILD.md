@@ -34,11 +34,18 @@ cd build && ctest --output-on-failure
 
 | 文件 | V2 增量 |
 | --- | --- |
-| `item.proto` | `ItemType` 增 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`；`ItemContainer`；`ItemStack`（`container`/`season_id`/`expires_at`，材料逐实例 `count=1` 语义）；`GetInventoryRequest.category/container`；`GetInventoryResponse.stacks`（4 条视图语义）；`ConsumeItems`（`reason` 为 `ConsumeReason` 枚举）；`GetMailbox`/`ClaimMail`/`RevokeMail`/`GetTowerGateStatus`/`UnlockTowerGate` |
+| `item.proto` | `ItemType` 增 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`；`ItemContainer`；`ItemStack`（`container`/`season_id`/`expires_at`，材料单实例上限 999、`count` 为真实片数）；`GetInventoryRequest.category/container`；`GetInventoryResponse.stacks`（4 条视图语义）；`ConsumeItems`（`reason` 为 `ConsumeReason` 枚举，按 `instance_id`+`count` 扣减）；`GetMailbox`/`ClaimMail`/`RevokeMail`/`GetTowerGateStatus`/`UnlockTowerGate` |
 | `tower_climb.proto` | `LootEntry`（`floor_cap`/`tier`/`whole_stone_rate_bp`/`whole_stone_allowed`/`pity_pool`）；新增 **`MatchmakingService`**（`CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound`，与 `TowerClimbService` 同进程同端口 8003）；拉黑 3 个 RPC 仍属 `TowerClimbService`；`MatchTicket`/`MatchFound`/`MatchmakingRestriction`/`BlockEntry` |
 | `anti_cheat.proto` | `SubmitReport`/`GetReportStatus`/`SubmitAppeal`；`ReportTicket`/`ReportEvidenceRef` |
 | `character_growth.proto` | `Breakthrough` |
 | `skill_system.proto` | `UnlockVariant` |
+
+材料堆叠语义（V2 定稿，与实现一致）：
+
+- `container=CONTAINER_MATERIAL` 时按实例堆叠，单实例最多 **999** 片，超出拆分为多个实例；
+- `count` 为**真实数量（实际片数）**，库存接口（`GetInventory` 的 `items`/`stacks`）原样返回；
+- `instance_id` 标识单个实例/单堆，不代表该 `item_id` 的全量；
+- `ConsumeItems` 按 `instance_id` + `count` 扣减，超过该实例实际片数则整单失败，不做跨实例合并扣减。
 
 单独校验 proto（不构建全部目标）：
 

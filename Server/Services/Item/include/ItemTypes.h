@@ -26,7 +26,7 @@ struct ItemInstanceRecord
     uint64_t expires_at = 0;
 };
 
-// 容器与容量（材料容器按堆叠数计格，堆叠上限 999）
+// 容器与容量（材料容器按实例堆叠数计格；单实例最多 999，count 为真实片数）
 inline constexpr uint32_t ITEM_CONTAINER_UNSPECIFIED = 0;
 inline constexpr uint32_t ITEM_CONTAINER_CONSUMABLE = 1;
 inline constexpr uint32_t ITEM_CONTAINER_WAREHOUSE = 2;
