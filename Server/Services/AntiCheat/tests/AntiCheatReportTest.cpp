@@ -8,6 +8,8 @@
 
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace
 {
@@ -74,6 +76,34 @@ TEST_F(AntiCheatReportTest, SubmitReportSameRunIsIdempotent)
     const auto second = Submit("idem-3");
     ASSERT_EQ(second.error_code(), ErrorCode::SUCCESS);
     EXPECT_EQ(second.ticket().ticket_id(), first.ticket().ticket_id());
+}
+
+TEST_F(AntiCheatReportTest, ConcurrentDuplicateSubmissionsConvergeToOneTicket)
+{
+    constexpr int kThreads = 8;
+    std::vector<std::string> ticket_ids(kThreads);
+    std::vector<int32_t> error_codes(kThreads, ErrorCode::FAILED);
+    std::vector<std::thread> threads;
+
+    for (int i = 0; i < kThreads; ++i)
+    {
+        threads.emplace_back([this, i, &ticket_ids, &error_codes]() {
+            const auto response = Submit("idem-concurrent-" + std::to_string(i));
+            error_codes[i] = response.error_code();
+            ticket_ids[i] = response.ticket().ticket_id();
+        });
+    }
+    for (auto& thread : threads)
+    {
+        thread.join();
+    }
+
+    ASSERT_FALSE(ticket_ids[0].empty());
+    for (int i = 0; i < kThreads; ++i)
+    {
+        EXPECT_EQ(error_codes[i], ErrorCode::SUCCESS) << "thread " << i;
+        EXPECT_EQ(ticket_ids[i], ticket_ids[0]) << "thread " << i;
+    }
 }
 
 TEST_F(AntiCheatReportTest, SubmitReportRejectsPlayerVideoEvidence)

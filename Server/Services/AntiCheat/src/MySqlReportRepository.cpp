@@ -212,8 +212,41 @@ SubmitReportResult MySqlReportRepository::SubmitReport(const SubmitReportInput& 
         std::to_string(ticket.respond_deadline) + ")";
     if (!conn->Execute(insert_ticket))
     {
+        const uint32_t error_no = conn->GetErrorNo();
         conn->Execute("ROLLBACK");
-        LOG_ERROR("SubmitReport insert failed: {}", conn->GetErrorNo());
+
+        // 并发提交撞上唯一键（uk_report_run / uk_report_idem）：收敛到已落库的工单，
+        // 不再把重复提交当失败返回。
+        if (error_no == 1062)
+        {
+            std::string existing_id;
+            if (!request.idempotency_key.empty())
+            {
+                existing_id = QueryTicketId(
+                    conn.get(), "idempotency_key = " + Escape(conn.get(), request.idempotency_key));
+            }
+            if (existing_id.empty())
+            {
+                existing_id =
+                    QueryTicketId(conn.get(), "reporter_id = " + std::to_string(request.reporter_id) +
+                                                  " AND suspect_id = " +
+                                                  std::to_string(request.suspect_id) +
+                                                  " AND run_id = " +
+                                                  Escape(conn.get(), request.run_id));
+            }
+            if (!existing_id.empty())
+            {
+                auto existing_ticket = LoadTicket(conn.get(), existing_id);
+                if (existing_ticket)
+                {
+                    result.ticket = *existing_ticket;
+                    result.replayed = true;
+                    return result;
+                }
+            }
+        }
+
+        LOG_ERROR("SubmitReport insert failed: {}", error_no);
         result.error_code = ErrorCode::DATABASE_ERROR;
         return result;
     }

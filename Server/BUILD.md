@@ -80,7 +80,7 @@ mysql -u root -p endless_tower < DataLayer/MySQL/migrations/004_inventory_versio
 # 005：匹配日志表 match_ticket / match_found（8003 匹配，可重复执行）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/005_matchmaking.sql
 
-# 006：举报工单增列（反馈时限/自动处罚/申诉）与同局去重索引（8008，可重复执行）
+# 006：举报工单增列（反馈时限/自动处罚/申诉）与同局去重唯一索引（8008，可重复执行）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/006_report_appeal.sql
 ```
 

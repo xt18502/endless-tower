@@ -75,11 +75,23 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
-SET @idx = 'idx_report_run';
+-- 同局去重：同一 run 内同一举报人对同一被举报人只允许一张工单。
+-- 用唯一索引作为并发兜底；服务层撞唯一键时会收敛到已有工单。
+-- 旧版 006 建过非唯一索引 idx_report_run，存在则先删除，统一收敛到 uk_report_run。
+SET @sql = IF(
+    (SELECT COUNT(*) FROM information_schema.STATISTICS
+     WHERE TABLE_SCHEMA = @dbname AND TABLE_NAME = @tbl AND INDEX_NAME = 'idx_report_run') > 0,
+    'ALTER TABLE report_ticket DROP INDEX idx_report_run',
+    'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx = 'uk_report_run';
 SET @sql = IF(
     (SELECT COUNT(*) FROM information_schema.STATISTICS
      WHERE TABLE_SCHEMA = @dbname AND TABLE_NAME = @tbl AND INDEX_NAME = @idx) = 0,
-    'ALTER TABLE report_ticket ADD INDEX idx_report_run (reporter_id, run_id, suspect_id)',
+    'ALTER TABLE report_ticket ADD UNIQUE INDEX uk_report_run (run_id, reporter_id, suspect_id)',
     'DO 0');
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
