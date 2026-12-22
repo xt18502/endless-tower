@@ -425,7 +425,83 @@ GrantResult InMemoryItemRepository::GrantLocked(const GrantRequest& request,
 GrantResult InMemoryItemRepository::GrantByMail(const GrantRequest& request)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return GrantLocked(request, "mail:" + request.reference_id, "mail_grant");
+    GrantResult result;
+
+    if (!request.idempotency_key.empty())
+    {
+        auto cached = idempotency_.find(request.idempotency_key);
+        if (cached != idempotency_.end())
+        {
+            if (cached->second.kind != StoredOutcome::Kind::Grant)
+            {
+                result.error_code = ErrorCode::INVALID_PARAMETER;
+                return result;
+            }
+            result = cached->second.grant;
+            result.replayed = true;
+            return result;
+        }
+    }
+
+    // 同一 mail_id 重复补发视为重放，不重复建邮件
+    auto existing = mails_.find(request.reference_id);
+    if (existing != mails_.end())
+    {
+        result.error_code = 0;
+        result.mail_id = existing->first;
+        result.attachment_count = static_cast<uint32_t>(existing->second.attachments.size());
+        for (const auto& attachment : existing->second.attachments)
+        {
+            result.total_item_count += attachment.count;
+        }
+        result.replayed = true;
+        if (!request.idempotency_key.empty())
+        {
+            StoredOutcome outcome;
+            outcome.kind = StoredOutcome::Kind::Grant;
+            outcome.grant = result;
+            idempotency_[request.idempotency_key] = outcome;
+        }
+        return result;
+    }
+
+    MailRecord mail;
+    mail.mail_id = request.reference_id;
+    mail.steam_id = request.steam_id;
+    mail.sender = request.source.empty() ? "system" : request.source;
+    mail.title = "补发邮件";
+    mail.mail_type = 2;  // 2=补发
+    mail.created_at = GetCurrentTimestamp();
+    // 30 天有效期从邮件创建起算
+    mail.expires_at = mail.created_at + ITEM_MAIL_EXPIRE_SECONDS;
+
+    uint64_t index = 0;
+    for (const auto& item : request.items)
+    {
+        MailAttachmentRecord attachment;
+        attachment.attachment_id = request.reference_id + "-att-" + std::to_string(index++);
+        attachment.item_id = item.item_id;
+        attachment.count = item.count;
+        attachment.bound = item.bound;
+        attachment.container =
+            item.container == 0 ? ITEM_CONTAINER_WAREHOUSE : item.container;
+        mail.attachments.push_back(attachment);
+        result.total_item_count += item.count;
+    }
+
+    const MailRecord stored = StoreMailLocked(mail);
+    result.error_code = 0;
+    result.mail_id = stored.mail_id;
+    result.attachment_count = static_cast<uint32_t>(stored.attachments.size());
+
+    if (!request.idempotency_key.empty())
+    {
+        StoredOutcome outcome;
+        outcome.kind = StoredOutcome::Kind::Grant;
+        outcome.grant = result;
+        idempotency_[request.idempotency_key] = outcome;
+    }
+    return result;
 }
 
 GrantResult InMemoryItemRepository::AdminGrant(const GrantRequest& request)
@@ -1101,6 +1177,11 @@ UnlockGateResult InMemoryItemRepository::UnlockTowerGate(const UnlockGateRequest
 void InMemoryItemRepository::CreateMail(const MailRecord& mail)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    StoreMailLocked(mail);
+}
+
+MailRecord InMemoryItemRepository::StoreMailLocked(const MailRecord& mail)
+{
     const uint64_t now = GetCurrentTimestamp();
 
     MailRecord record = mail;
@@ -1146,6 +1227,7 @@ void InMemoryItemRepository::CreateMail(const MailRecord& mail)
     }
 
     mails_[record.mail_id] = record;
+    return record;
 }
 
 GateRecord InMemoryItemRepository::AddGateFragments(uint64_t steam_id, const std::string& tower_id,

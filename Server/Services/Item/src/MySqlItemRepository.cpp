@@ -783,7 +783,212 @@ GrantResult MySqlItemRepository::GrantLocked(const GrantRequest& request,
 
 GrantResult MySqlItemRepository::GrantByMail(const GrantRequest& request)
 {
-    return GrantLocked(request, "mail:" + request.reference_id, "mail_grant");
+    GrantResult result;
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    if (!request.idempotency_key.empty())
+    {
+        std::string operation;
+        std::string payload;
+        if (ReadIdempotency(conn.get(), request.idempotency_key, operation, payload) &&
+            operation == "mail_grant")
+        {
+            Json json = Json::parse(payload, nullptr, false);
+            if (!json.is_discarded())
+            {
+                result.error_code = json.value("error_code", 0);
+                result.mail_id = json.value("mail_id", std::string());
+                result.attachment_count = json.value("attachment_count", 0u);
+                result.total_item_count = json.value("total_item_count", 0u);
+                result.replayed = true;
+                return result;
+            }
+        }
+    }
+
+    if (!conn->Execute("START TRANSACTION"))
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    // 同一 mail_id 重复补发视为重放
+    uint32_t existing = 0;
+    const std::string exists_sql = "SELECT COUNT(*) FROM item_mail WHERE mail_id = " +
+                                   Escape(conn.get(), request.reference_id);
+    if (conn->Query(exists_sql))
+    {
+        MYSQL_RES* exists_result = conn->GetResult();
+        if (exists_result != nullptr)
+        {
+            MYSQL_ROW row = mysql_fetch_row(exists_result);
+            existing = row != nullptr && row[0] != nullptr ? static_cast<uint32_t>(std::stoul(row[0])) : 0;
+            mysql_free_result(exists_result);
+        }
+    }
+
+    if (existing > 0)
+    {
+        uint32_t attachments = 0;
+        uint64_t total_count = 0;
+        const std::string count_sql =
+            "SELECT COUNT(*), COALESCE(SUM(count), 0) FROM mail_attachment WHERE mail_id = " +
+            Escape(conn.get(), request.reference_id);
+        if (conn->Query(count_sql))
+        {
+            MYSQL_RES* count_result = conn->GetResult();
+            if (count_result != nullptr)
+            {
+                MYSQL_ROW row = mysql_fetch_row(count_result);
+                attachments = row != nullptr && row[0] != nullptr ? static_cast<uint32_t>(std::stoul(row[0])) : 0;
+                total_count = row != nullptr && row[1] != nullptr ? std::stoull(row[1]) : 0;
+                mysql_free_result(count_result);
+            }
+        }
+
+        result.error_code = 0;
+        result.mail_id = request.reference_id;
+        result.attachment_count = attachments;
+        result.total_item_count = static_cast<uint32_t>(total_count);
+        result.replayed = true;
+
+        if (!request.idempotency_key.empty())
+        {
+            Json json = {
+                {"error_code", result.error_code},
+                {"mail_id", result.mail_id},
+                {"attachment_count", result.attachment_count},
+                {"total_item_count", result.total_item_count},
+            };
+            SaveIdempotency(conn.get(), request.idempotency_key, "mail_grant", json.dump());
+        }
+        conn->Execute("COMMIT");
+        return result;
+    }
+
+    const uint64_t now = GetCurrentTimestamp();
+    // 30 天有效期从邮件创建起算
+    const uint64_t expires_at = now + ITEM_MAIL_EXPIRE_SECONDS;
+
+    std::ostringstream insert_mail;
+    insert_mail << "INSERT INTO item_mail (mail_id, steam_id, sender, title, mail_type, claimed, revoked, "
+                   "created_at, expires_at) VALUES ("
+                << Escape(conn.get(), request.reference_id) << ", " << request.steam_id << ", "
+                << Escape(conn.get(), request.source.empty() ? "system" : request.source) << ", "
+                << Escape(conn.get(), "补发邮件") << ", 2, 0, 0, " << now << ", " << expires_at << ")";
+    if (!conn->Execute(insert_mail.str()))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    uint64_t index = 0;
+    for (const auto& item : request.items)
+    {
+        const std::string attachment_id =
+            request.reference_id + "-att-" + std::to_string(index++);
+        const uint32_t container =
+            item.container == 0 ? ITEM_CONTAINER_WAREHOUSE : item.container;
+        std::ostringstream insert_attachment;
+        insert_attachment
+            << "INSERT INTO mail_attachment (attachment_id, mail_id, item_id, count, bound, container, "
+               "season_id, expires_at, created_at) VALUES ("
+            << Escape(conn.get(), attachment_id) << ", " << Escape(conn.get(), request.reference_id)
+            << ", " << item.item_id << ", " << item.count << ", " << (item.bound ? 1 : 0) << ", "
+            << container << ", '', 0, " << now << ")";
+        if (!conn->Execute(insert_attachment.str()))
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::DATABASE_ERROR;
+            return result;
+        }
+        result.total_item_count += item.count;
+    }
+    result.attachment_count = static_cast<uint32_t>(request.items.size());
+
+    // 单账号 100 封上限：把最旧可领取邮件顺延为过期，新邮件保留
+    while (true)
+    {
+        const std::string count_sql =
+            "SELECT COUNT(*) FROM item_mail WHERE steam_id = " + std::to_string(request.steam_id) +
+            " AND claimed = 0 AND revoked = 0 AND expires_at > " + std::to_string(now);
+        uint32_t claimable = 0;
+        if (conn->Query(count_sql))
+        {
+            MYSQL_RES* count_result = conn->GetResult();
+            if (count_result != nullptr)
+            {
+                MYSQL_ROW row = mysql_fetch_row(count_result);
+                claimable = row != nullptr && row[0] != nullptr ? static_cast<uint32_t>(std::stoul(row[0])) : 0;
+                mysql_free_result(count_result);
+            }
+        }
+        if (claimable < ITEM_MAILBOX_CAPACITY)
+        {
+            break;
+        }
+
+        const std::string oldest_sql =
+            "SELECT mail_id FROM item_mail WHERE steam_id = " + std::to_string(request.steam_id) +
+            " AND claimed = 0 AND revoked = 0 AND expires_at > " + std::to_string(now) +
+            " ORDER BY created_at ASC LIMIT 1 FOR UPDATE";
+        std::string oldest;
+        if (conn->Query(oldest_sql))
+        {
+            MYSQL_RES* oldest_result = conn->GetResult();
+            if (oldest_result != nullptr)
+            {
+                MYSQL_ROW row = mysql_fetch_row(oldest_result);
+                if (row != nullptr && row[0] != nullptr)
+                {
+                    oldest = row[0];
+                }
+                mysql_free_result(oldest_result);
+            }
+        }
+        if (oldest.empty())
+        {
+            break;
+        }
+        if (!conn->Execute("UPDATE item_mail SET expires_at = " + std::to_string(now) +
+                           " WHERE mail_id = " + Escape(conn.get(), oldest)))
+        {
+            break;
+        }
+    }
+
+    result.error_code = 0;
+    result.mail_id = request.reference_id;
+
+    if (!request.idempotency_key.empty())
+    {
+        Json json = {
+            {"error_code", result.error_code},
+            {"mail_id", result.mail_id},
+            {"attachment_count", result.attachment_count},
+            {"total_item_count", result.total_item_count},
+        };
+        if (!SaveIdempotency(conn.get(), request.idempotency_key, "mail_grant", json.dump()))
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::DATABASE_ERROR;
+            return result;
+        }
+    }
+
+    if (!conn->Execute("COMMIT"))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    return result;
 }
 
 GrantResult MySqlItemRepository::AdminGrant(const GrantRequest& request)

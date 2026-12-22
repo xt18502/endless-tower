@@ -46,6 +46,8 @@ struct RunDropInput
     uint32_t item_id = 0;
     uint32_t count = 0;
     bool bound = false;
+    // 邮件附件专用：0=未指定（仓库），3=材料容器
+    uint32_t container = 0;
 };
 
 struct RunSnapshotRecord
@@ -136,6 +138,9 @@ struct GrantResult
     std::vector<std::string> granted_instance_ids;
     uint32_t total_item_count = 0;
     bool replayed = false;
+    // GrantByMail 走邮件：返回邮件 ID 与附件数，实例在 ClaimMail 时才落库
+    std::string mail_id;
+    uint32_t attachment_count = 0;
 };
 
 struct AdminRemoveRequest

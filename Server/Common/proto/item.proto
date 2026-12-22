@@ -222,9 +222,13 @@ message GrantByMailRequest {
 
 message GrantByMailResponse {
     int32 error_code = 1;
+    // 兼容保留：GrantByMail 改为建邮件后不再直接发放实例，该字段恒为空
     repeated string granted_instance_ids = 2;
     uint32 total_item_count = 3;
     bool replayed = 4;
+    // 新建（或重放命中）的邮件 ID，领取需调用 ClaimMail
+    string mail_id = 5;
+    uint32 attachment_count = 6;
 }
 
 message GetItemLedgerRequest {

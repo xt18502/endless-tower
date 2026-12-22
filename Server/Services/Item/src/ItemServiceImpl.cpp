@@ -447,6 +447,12 @@ grpc::Status ItemServiceImpl::GrantByMail(grpc::ServerContext* context,
         input.item_id = item.item_id();
         input.count = item.count();
         input.bound = item.bound();
+        // 材料类道具投递到独立材料容器，其余进仓库
+        ItemDefinition definition;
+        ItemCatalog::Find(item.item_id(), definition);
+        input.container = (definition.item_type == 3 || definition.item_type == 7)
+                              ? ITEM_CONTAINER_MATERIAL
+                              : ITEM_CONTAINER_WAREHOUSE;
         repo_request.items.push_back(input);
     }
 
@@ -454,14 +460,13 @@ grpc::Status ItemServiceImpl::GrantByMail(grpc::ServerContext* context,
     response->set_error_code(result.error_code);
     response->set_total_item_count(result.total_item_count);
     response->set_replayed(result.replayed);
-    for (const auto& instance_id : result.granted_instance_ids)
-    {
-        response->add_granted_instance_ids(instance_id);
-    }
+    // GrantByMail 改为建邮件：不再直接发放实例，granted_instance_ids 恒为空
+    response->set_mail_id(result.mail_id);
+    response->set_attachment_count(result.attachment_count);
 
-    LOG_INFO("GrantByMail: mail={}, steam_id={}, items={}, error={}, replayed={}",
-             request->mail_id(), request->steam_id(), result.total_item_count, result.error_code,
-             result.replayed);
+    LOG_INFO("GrantByMail: mail={}, steam_id={}, attachments={}, items={}, error={}, replayed={}",
+             request->mail_id(), request->steam_id(), result.attachment_count, result.total_item_count,
+             result.error_code, result.replayed);
     return grpc::Status::OK;
 }
 

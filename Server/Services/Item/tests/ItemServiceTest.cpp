@@ -550,7 +550,11 @@ TEST_F(ItemServiceTest, GrantByMailIsIdempotentPerMail)
     auto status = stub_->GrantByMail(&context, request, &response);
     ASSERT_TRUE(status.ok());
     ASSERT_EQ(response.error_code(), ErrorCode::SUCCESS);
-    ASSERT_EQ(InventorySize(), 1u);
+    EXPECT_EQ(response.mail_id(), std::string("mail-001"));
+    EXPECT_EQ(response.attachment_count(), 1u);
+    EXPECT_EQ(response.granted_instance_ids_size(), 0);
+    // 改为建邮件后不直接入包
+    EXPECT_EQ(InventorySize(), 0u);
 
     ::ItemService::GrantByMailRequest duplicate = request;
     duplicate.set_idempotency_key("mail-key-2");
@@ -558,8 +562,58 @@ TEST_F(ItemServiceTest, GrantByMailIsIdempotentPerMail)
     grpc::ClientContext duplicate_context;
     AsInternal(duplicate_context, "SeasonService");
     stub_->GrantByMail(&duplicate_context, duplicate, &duplicate_response);
-    EXPECT_EQ(duplicate_response.error_code(), ErrorCode::DUPLICATE_DROP);
-    EXPECT_EQ(InventorySize(), 1u);
+    EXPECT_EQ(duplicate_response.error_code(), ErrorCode::SUCCESS);
+    EXPECT_TRUE(duplicate_response.replayed());
+    EXPECT_EQ(duplicate_response.mail_id(), std::string("mail-001"));
+    EXPECT_EQ(InventorySize(), 0u);
+
+    ::ItemService::GetMailboxRequest mailbox_request;
+    mailbox_request.set_steam_id(kSteamId);
+    ::ItemService::GetMailboxResponse mailbox_response;
+    grpc::ClientContext mailbox_context;
+    stub_->GetMailbox(&mailbox_context, mailbox_request, &mailbox_response);
+    EXPECT_EQ(mailbox_response.total(), 1u);
+}
+
+TEST_F(ItemServiceTest, GrantByMailCreatesMailThenClaimGrantsItems)
+{
+    ::ItemService::GrantByMailRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_mail_id("mail-grant-2");
+    request.set_idempotency_key("mail-key-3");
+    auto* consumable = request.add_items();
+    consumable->set_item_id(1001);
+    consumable->set_count(2);
+    auto* material = request.add_items();
+    material->set_item_id(1003);
+    material->set_count(1200);
+
+    ::ItemService::GrantByMailResponse response;
+    grpc::ClientContext context;
+    AsInternal(context, "SeasonService");
+    stub_->GrantByMail(&context, request, &response);
+    ASSERT_EQ(response.error_code(), 0);
+    EXPECT_EQ(response.attachment_count(), 2u);
+    EXPECT_EQ(InventorySize(), 0u);
+
+    ::ItemService::ClaimMailRequest claim;
+    claim.set_steam_id(kSteamId);
+    claim.set_mail_id("mail-grant-2");
+    claim.set_idempotency_key("mail-key-4");
+    ::ItemService::ClaimMailResponse claim_response;
+    grpc::ClientContext claim_context;
+    AsInternal(claim_context);
+    stub_->ClaimMail(&claim_context, claim, &claim_response);
+    EXPECT_EQ(claim_response.error_code(), 0);
+    EXPECT_EQ(claim_response.total_item_count(), 1202u);
+
+    ::ItemService::GetInventoryRequest inventory_request;
+    inventory_request.set_steam_id(kSteamId);
+    ::ItemService::GetInventoryResponse inventory;
+    grpc::ClientContext inventory_context;
+    stub_->GetInventory(&inventory_context, inventory_request, &inventory);
+    // 1 个消耗品实例 + 材料 999/201 两堆 = 3
+    EXPECT_EQ(inventory.total(), 3);
 }
 
 // 故障注入：事务中途失败不得留下半成品

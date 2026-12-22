@@ -74,6 +74,9 @@ private:
     GrantResult GrantLocked(const GrantRequest& request, const std::string& drop_prefix,
                             const std::string& reason);
 
+    // 建邮件（含 100 封上限顺延），调用方需已持锁
+    MailRecord StoreMailLocked(const MailRecord& mail);
+
     std::mutex mutex_;
     std::unordered_map<uint64_t, std::unordered_map<std::string, ItemInstanceRecord>> inventory_;
     std::unordered_map<std::string, std::string> drop_index_;

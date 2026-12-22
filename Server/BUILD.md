@@ -47,6 +47,10 @@ cd build && ctest --output-on-failure
 - `instance_id` 标识单个实例/单堆，不代表该 `item_id` 的全量；
 - `ConsumeItems` 按 `instance_id` + `count` 扣减，超过该实例实际片数则整单失败，不做跨实例合并扣减。
 
+补发语义（V2 定稿）：`GrantByMail` 不再直接写 `item_instance`，改为创建邮件 + 附件（30 天有效期从
+邮件创建起算），响应返回 `mail_id` 与 `attachment_count`，`granted_instance_ids` 兼容保留但恒为空；
+道具在 `ClaimMail` 时才入包。`AdminGrantItem` 保持紧急直发并写审计流水。
+
 单独校验 proto（不构建全部目标）：
 
 ```bash
