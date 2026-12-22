@@ -14,6 +14,10 @@ THIRD_PARTY_INCLUDES_START
 #include "trading.grpc.pb.h"
 THIRD_PARTY_INCLUDES_END
 
+#include "Async/Async.h"
+#include "Async/TaskGraphInterfaces.h"
+#include "Misc/Guid.h"
+
 #include <memory>
 #include <string>
 
@@ -47,32 +51,34 @@ namespace
         return (Index >= 0 && Index < NumNetworkServices) ? Index : INDEX_NONE;
     }
 
+    // channel 与 stub 都用 shared_ptr：后台线程的 RPC 任务需要独立持有它们，
+    // 这样 NetworkManager 在调用飞行途中被销毁也不会悬垂。
     template <typename StubType>
-    std::unique_ptr<StubType> MakeStubFromChannel(const TUniquePtr<GRPCChannel>& Channel)
+    std::shared_ptr<StubType> MakeStubFromChannel(const std::shared_ptr<GRPCChannel>& Channel)
     {
         if (!Channel)
         {
             return nullptr;
         }
-        return std::make_unique<StubType>(Channel->GetChannel());
+        return std::make_shared<StubType>(Channel->GetChannel());
     }
 }
 
 // 所有 channel 与 stub 集中在这里，避免生成的 proto 头文件被公共头包含。
 struct UNetworkManager::FRpcClientState
 {
-    TUniquePtr<GRPCChannel> Channels[NumNetworkServices];
+    std::shared_ptr<GRPCChannel> Channels[NumNetworkServices];
 
-    std::unique_ptr<CharacterGrowthService::CharacterGrowthService::Stub> CharacterGrowthStub;
-    std::unique_ptr<SkillSystemService::SkillSystemService::Stub> SkillSystemStub;
-    std::unique_ptr<TowerClimbService::TowerClimbService::Stub> TowerClimbStub;
+    std::shared_ptr<CharacterGrowthService::CharacterGrowthService::Stub> CharacterGrowthStub;
+    std::shared_ptr<SkillSystemService::SkillSystemService::Stub> SkillSystemStub;
+    std::shared_ptr<TowerClimbService::TowerClimbService::Stub> TowerClimbStub;
     // MatchmakingService 与 TowerClimbService 同进程同端口（8003），共用一条 channel
-    std::unique_ptr<TowerClimbService::MatchmakingService::Stub> MatchmakingStub;
-    std::unique_ptr<ItemService::ItemService::Stub> ItemStub;
-    std::unique_ptr<SeasonService::SeasonService::Stub> SeasonStub;
-    std::unique_ptr<CosmeticService::CosmeticService::Stub> CosmeticStub;
-    std::unique_ptr<SteamService::SteamService::Stub> SteamStub;
-    std::unique_ptr<AntiCheatService::AntiCheatService::Stub> AntiCheatStub;
+    std::shared_ptr<TowerClimbService::MatchmakingService::Stub> MatchmakingStub;
+    std::shared_ptr<ItemService::ItemService::Stub> ItemStub;
+    std::shared_ptr<SeasonService::SeasonService::Stub> SeasonStub;
+    std::shared_ptr<CosmeticService::CosmeticService::Stub> CosmeticStub;
+    std::shared_ptr<SteamService::SteamService::Stub> SteamStub;
+    std::shared_ptr<AntiCheatService::AntiCheatService::Stub> AntiCheatStub;
 
     void Reset()
     {
@@ -87,9 +93,9 @@ struct UNetworkManager::FRpcClientState
         SteamStub.reset();
         AntiCheatStub.reset();
 
-        for (TUniquePtr<GRPCChannel>& Channel : Channels)
+        for (std::shared_ptr<GRPCChannel>& Channel : Channels)
         {
-            Channel.Reset();
+            Channel.reset();
         }
     }
 };
@@ -146,7 +152,7 @@ bool UNetworkManager::ConnectToServer(const FString& InServerHost)
         Config.ConnectTimeoutMs = 3000;
         Config.RequestTimeoutMs = 10000;
 
-        TUniquePtr<GRPCChannel> Channel = MakeUnique<GRPCChannel>();
+        std::shared_ptr<GRPCChannel> Channel = std::make_shared<GRPCChannel>();
         std::string Error;
         if (!Channel->Connect(Config, Error))
         {
@@ -155,7 +161,7 @@ bool UNetworkManager::ConnectToServer(const FString& InServerHost)
             continue;
         }
 
-        Rpc->Channels[Index] = MoveTemp(Channel);
+        Rpc->Channels[Index] = Channel;
         ++ConnectedChannelCount;
     }
 
@@ -469,4 +475,440 @@ void UNetworkManager::ReportPlayerAction(uint64 SteamID, const FString& ActionTy
     {
         Callback(MakePendingResult(TEXT("AntiCheatService.ReportPlayerAction")), false);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Item（8004）：真实 RPC + 生成的 pb 结构 → ItemTypes.h 客户端结构
+// ---------------------------------------------------------------------------
+
+namespace
+{
+    FString NewIdempotencyKey()
+    {
+        return FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphens);
+    }
+
+    FNetworkResult MakeItemError(int32 ErrorCode, const TCHAR* RpcName, const FString& Detail)
+    {
+        FNetworkResult Result;
+        Result.ErrorCode = ErrorCode;
+        Result.ErrorMessage = Detail.IsEmpty()
+            ? FString::Printf(TEXT("%s: %s"), RpcName, NetworkError::ToString(ErrorCode))
+            : FString::Printf(TEXT("%s: %s (%s)"), RpcName, NetworkError::ToString(ErrorCode), *Detail);
+        UE_LOG(LogTemp, Warning, TEXT("[Network] %s"), *Result.ErrorMessage);
+        return Result;
+    }
+
+    // gRPC 状态 → error_code：传输层失败归 NetworkError 区间；调用成功则原样透传服务端 error_code
+    FNetworkResult MapUnaryResult(const grpc::Status& Status, int32 ServerErrorCode, const TCHAR* RpcName)
+    {
+        if (!Status.ok())
+        {
+            int32 Code = NetworkError::GrpcFailure;
+            switch (Status.error_code())
+            {
+            case grpc::StatusCode::DEADLINE_EXCEEDED:
+                Code = NetworkError::DeadlineExceeded;
+                break;
+            case grpc::StatusCode::UNAVAILABLE:
+                Code = NetworkError::ChannelNotReady;
+                break;
+            default:
+                break;
+            }
+
+            const FString Detail = FString::Printf(TEXT("gRPC %d %s"),
+                static_cast<int32>(Status.error_code()), UTF8_TO_TCHAR(Status.error_message().c_str()));
+            return MakeItemError(Code, RpcName, Detail);
+        }
+
+        FNetworkResult Result;
+        Result.ErrorCode = ServerErrorCode;
+        if (ServerErrorCode != NetworkError::Success)
+        {
+            Result.ErrorMessage = FString::Printf(TEXT("%s: 服务端 error_code=%d"), RpcName, ServerErrorCode);
+            UE_LOG(LogTemp, Warning, TEXT("[Network] %s"), *Result.ErrorMessage);
+        }
+        return Result;
+    }
+
+    // 后台线程执行一次 unary 调用（阻塞式 stub 不能在 game thread 上跑），结果回 game thread 再回调
+    template <typename TPayload>
+    void DispatchUnaryRpc(const std::shared_ptr<GRPCChannel>& Channel,
+        TFunction<void(grpc::ClientContext&, FNetworkResult&, TPayload&)> Call,
+        TFunction<void(const FNetworkResult&, const TPayload&)> OnDone)
+    {
+        Async(EAsyncExecution::ThreadPool, [Channel, Call, OnDone]()
+        {
+            FNetworkResult Result;
+            TPayload Payload;
+            grpc::ClientContext Context;
+            Channel->PrepareRpcContext(Context);
+            Call(Context, Result, Payload);
+
+            AsyncTask(ENamedThreads::GameThread, [Result, Payload, OnDone]()
+            {
+                if (OnDone)
+                {
+                    OnDone(Result, Payload);
+                }
+            });
+        });
+    }
+
+    struct FInventoryFilter
+    {
+        ItemService::ItemType Category = ItemService::ITEM_TYPE_UNSPECIFIED;
+        ItemService::ItemContainer Container = ItemService::CONTAINER_UNSPECIFIED;
+    };
+
+    // 页签 → proto 过滤条件。材料页按容器过滤（心核/秘典/赛季材料共用独立材料页），
+    // 塔之石是唯一装备、不占格不入仓库，因此不按容器过滤。
+    FInventoryFilter MakeInventoryFilter(EInventoryTab Tab)
+    {
+        FInventoryFilter Filter;
+        switch (Tab)
+        {
+        case EInventoryTab::TowerStone:
+            Filter.Category = ItemService::ITEM_TYPE_EQUIPMENT;
+            break;
+        case EInventoryTab::Consumable:
+            Filter.Category = ItemService::ITEM_TYPE_CONSUMABLE;
+            Filter.Container = ItemService::CONTAINER_CONSUMABLE;
+            break;
+        case EInventoryTab::Material:
+            Filter.Container = ItemService::CONTAINER_MATERIAL;
+            break;
+        }
+        return Filter;
+    }
+
+    void WarnIfStackOverflow(uint32 ItemID, uint32 Count)
+    {
+        if (Count > MaxMaterialStackCount)
+        {
+            // 不做截断：截断等于伪造数据，只告警，真实值原样交给上层
+            UE_LOG(LogTemp, Warning, TEXT("[Network] 道具 %u 的 count=%u 超过单实例上限 %u，原样保留"), ItemID, Count, MaxMaterialStackCount);
+        }
+    }
+
+    void ConvertItemInstance(const ItemService::ItemInstance& In, FInventoryItem& Out)
+    {
+        Out.InstanceID = UTF8_TO_TCHAR(In.instance_id().c_str());
+        Out.ItemID = In.item_id();
+        Out.Count = In.count();
+        Out.bBound = In.bound();
+        Out.SlotIndex = In.slot_index();
+        Out.Version = In.version();
+        Out.AcquiredAt = static_cast<int64>(In.acquired_at());
+        Out.Source = UTF8_TO_TCHAR(In.source().c_str());
+        Out.RunID = UTF8_TO_TCHAR(In.run_id().c_str());
+        Out.DropUID = UTF8_TO_TCHAR(In.drop_uid().c_str());
+        WarnIfStackOverflow(Out.ItemID, Out.Count);
+    }
+
+    void ConvertItemStack(const ItemService::ItemStack& In, FInventoryStack& Out)
+    {
+        Out.InstanceID = UTF8_TO_TCHAR(In.instance_id().c_str());
+        Out.ItemID = In.item_id();
+        Out.ItemType = static_cast<int32>(In.item_type());
+        Out.Count = In.count();
+        Out.bBound = In.bound();
+        Out.Container = static_cast<int32>(In.container());
+        Out.SeasonID = UTF8_TO_TCHAR(In.season_id().c_str());
+        Out.ExpiresAt = static_cast<int64>(In.expires_at());
+        Out.AcquiredAt = static_cast<int64>(In.acquired_at());
+        WarnIfStackOverflow(Out.ItemID, Out.Count);
+    }
+
+    void ConvertInventoryResponse(const ItemService::GetInventoryResponse& In, FInventoryPage& Out)
+    {
+        Out.Items.Reserve(In.items_size());
+        for (int32 Index = 0; Index < In.items_size(); ++Index)
+        {
+            FInventoryItem Item;
+            ConvertItemInstance(In.items(Index), Item);
+            Out.Items.Add(MoveTemp(Item));
+        }
+
+        Out.Stacks.Reserve(In.stacks_size());
+        for (int32 Index = 0; Index < In.stacks_size(); ++Index)
+        {
+            FInventoryStack Stack;
+            ConvertItemStack(In.stacks(Index), Stack);
+            Out.Stacks.Add(MoveTemp(Stack));
+        }
+
+        Out.UsedSlots = In.used_slots();
+        Out.Capacity = In.capacity();
+        Out.Total = In.total();
+    }
+
+    void ConvertMailSummary(const ItemService::MailSummary& In, FMailSummary& Out)
+    {
+        Out.MailID = UTF8_TO_TCHAR(In.mail_id().c_str());
+        Out.Sender = UTF8_TO_TCHAR(In.sender().c_str());
+        Out.Title = UTF8_TO_TCHAR(In.title().c_str());
+        Out.MailType = In.mail_type();
+        Out.CreatedAt = static_cast<int64>(In.created_at());
+        Out.ExpiresAt = static_cast<int64>(In.expires_at());
+        Out.bClaimed = In.claimed();
+        Out.bRevoked = In.revoked();
+        Out.AttachmentCount = In.attachment_count();
+    }
+
+    void ConvertTowerGateStatus(const ItemService::TowerGateStatus& In, FTowerGateStatus& Out)
+    {
+        Out.TowerID = UTF8_TO_TCHAR(In.tower_id().c_str());
+        Out.GateID = In.gate_id();
+        Out.RequiredFragments = In.required_fragments();
+        Out.CurrentFragments = In.current_fragments();
+        Out.bUnlocked = In.unlocked();
+        Out.UnlockedAt = static_cast<int64>(In.unlocked_at());
+    }
+}
+
+void UNetworkManager::GetInventory(uint64 SteamID, EInventoryTab Tab, uint32 Offset, uint32 Limit,
+    TFunction<void(const FNetworkResult&, const FInventoryPage&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("ItemService.GetInventory");
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Item)] : nullptr;
+    std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        // 未连接就不发起调用，也不返回任何伪造条目
+        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FInventoryPage());
+        }
+        return;
+    }
+
+    const FInventoryFilter Filter = MakeInventoryFilter(Tab);
+
+    ItemService::GetInventoryRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_offset(Offset);
+    Request.set_limit(Limit);
+    Request.set_category(Filter.Category);
+    Request.set_container(Filter.Container);
+
+    DispatchUnaryRpc<FInventoryPage>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FInventoryPage& Page)
+        {
+            ItemService::GetInventoryResponse Response;
+            const grpc::Status Status = Stub->GetInventory(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Result.IsOk())
+            {
+                ConvertInventoryResponse(Response, Page);
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::GetMailbox(uint64 SteamID, uint32 Offset, uint32 Limit, bool bIncludeExpired,
+    TFunction<void(const FNetworkResult&, const FMailboxPage&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("ItemService.GetMailbox");
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Item)] : nullptr;
+    std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FMailboxPage());
+        }
+        return;
+    }
+
+    ItemService::GetMailboxRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_offset(Offset);
+    Request.set_limit(Limit);
+    Request.set_include_expired(bIncludeExpired);
+
+    DispatchUnaryRpc<FMailboxPage>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FMailboxPage& Page)
+        {
+            ItemService::GetMailboxResponse Response;
+            const grpc::Status Status = Stub->GetMailbox(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Result.IsOk())
+            {
+                Page.Mails.Reserve(Response.mails_size());
+                for (int32 Index = 0; Index < Response.mails_size(); ++Index)
+                {
+                    FMailSummary Mail;
+                    ConvertMailSummary(Response.mails(Index), Mail);
+                    Page.Mails.Add(MoveTemp(Mail));
+                }
+                Page.Total = Response.total();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::ClaimMail(uint64 SteamID, const FString& MailID, const FString& IdempotencyKey,
+    TFunction<void(const FNetworkResult&, const FMailClaimResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("ItemService.ClaimMail");
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Item)] : nullptr;
+    std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FMailClaimResult());
+        }
+        return;
+    }
+
+    ItemService::ClaimMailRequest Request;
+    Request.set_steam_id(SteamID);
+    // 空 mail_id 表示一键领取全部可领邮件
+    Request.set_mail_id(TCHAR_TO_UTF8(*MailID));
+    Request.set_idempotency_key(TCHAR_TO_UTF8(*(IdempotencyKey.IsEmpty() ? NewIdempotencyKey() : IdempotencyKey)));
+
+    DispatchUnaryRpc<FMailClaimResult>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FMailClaimResult& Claim)
+        {
+            ItemService::ClaimMailResponse Response;
+            const grpc::Status Status = Stub->ClaimMail(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Result.IsOk())
+            {
+                Claim.GrantedInstanceIDs.Reserve(Response.granted_instance_ids_size());
+                for (int32 Index = 0; Index < Response.granted_instance_ids_size(); ++Index)
+                {
+                    Claim.GrantedInstanceIDs.Add(UTF8_TO_TCHAR(Response.granted_instance_ids(Index).c_str()));
+                }
+                Claim.TotalItemCount = Response.total_item_count();
+                Claim.bReplayed = Response.replayed();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::GetTowerGateStatus(uint64 SteamID, const FString& TowerID,
+    TFunction<void(const FNetworkResult&, const TArray<FTowerGateStatus>&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("ItemService.GetTowerGateStatus");
+
+    if (TowerID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeItemError(NetworkError::InvalidEndpoint, RpcName, TEXT("TowerID 为空"));
+        if (Callback)
+        {
+            Callback(Result, TArray<FTowerGateStatus>());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Item)] : nullptr;
+    std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, TArray<FTowerGateStatus>());
+        }
+        return;
+    }
+
+    ItemService::GetTowerGateStatusRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_tower_id(TCHAR_TO_UTF8(*TowerID));
+
+    DispatchUnaryRpc<TArray<FTowerGateStatus>>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, TArray<FTowerGateStatus>& Gates)
+        {
+            ItemService::GetTowerGateStatusResponse Response;
+            const grpc::Status Status = Stub->GetTowerGateStatus(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Result.IsOk())
+            {
+                Gates.Reserve(Response.gates_size());
+                for (int32 Index = 0; Index < Response.gates_size(); ++Index)
+                {
+                    FTowerGateStatus Gate;
+                    ConvertTowerGateStatus(Response.gates(Index), Gate);
+                    Gates.Add(MoveTemp(Gate));
+                }
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::UnlockTowerGate(uint64 SteamID, const FString& TowerID, uint32 GateID, uint32 CollectedFragments,
+    const FString& IdempotencyKey, TFunction<void(const FNetworkResult&, const FTowerGateStatus&, bool)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("ItemService.UnlockTowerGate");
+
+    if (TowerID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeItemError(NetworkError::InvalidEndpoint, RpcName, TEXT("TowerID 为空"));
+        if (Callback)
+        {
+            Callback(Result, FTowerGateStatus(), false);
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Item)] : nullptr;
+    std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FTowerGateStatus(), false);
+        }
+        return;
+    }
+
+    ItemService::UnlockTowerGateRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_tower_id(TCHAR_TO_UTF8(*TowerID));
+    Request.set_gate_id(GateID);
+    Request.set_collected_fragments(CollectedFragments);
+    Request.set_idempotency_key(TCHAR_TO_UTF8(*(IdempotencyKey.IsEmpty() ? NewIdempotencyKey() : IdempotencyKey)));
+
+    // 回包是两个值（gate + replayed），包成小结构体走通用分发
+    struct FUnlockPayload
+    {
+        FTowerGateStatus Gate;
+        bool bReplayed = false;
+    };
+
+    DispatchUnaryRpc<FUnlockPayload>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FUnlockPayload& Payload)
+        {
+            ItemService::UnlockTowerGateResponse Response;
+            const grpc::Status Status = Stub->UnlockTowerGate(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                // 业务失败（如 GATE_ALREADY_UNLOCKED）时服务端仍会带回当前塔门状态，一并映射
+                if (Response.has_gate())
+                {
+                    ConvertTowerGateStatus(Response.gate(), Payload.Gate);
+                }
+                Payload.bReplayed = Response.replayed();
+            }
+        },
+        [Callback](const FNetworkResult& Result, const FUnlockPayload& Payload)
+        {
+            if (Callback)
+            {
+                Callback(Result, Payload.Gate, Payload.bReplayed);
+            }
+        });
 }

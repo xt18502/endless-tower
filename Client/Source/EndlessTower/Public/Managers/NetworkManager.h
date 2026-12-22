@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "UObject/NoExportTypes.h"
 #include "Network/NetworkTypes.h"
+#include "Network/ItemTypes.h"
 #include "NetworkManager.generated.h"
 
 // ---------------------------------------------------------------------------
@@ -116,6 +117,34 @@ public:
 
     // Anti-cheat（8008）
     void ReportPlayerAction(uint64 SteamID, const FString& ActionType, uint32 Value, TFunction<void(const FNetworkResult&, bool)> Callback);
+
+    // -----------------------------------------------------------------------
+    // Item（8004）：已接真实 RPC，生成的 pb 结构在 .cpp 里映射到 ItemTypes.h 的客户端结构。
+    // 回调都在 game thread 上触发；error_code 原样透传服务端响应，
+    // 传输层失败用 NetworkError 区间，二者不混用。本轮不铺界面。
+    // -----------------------------------------------------------------------
+
+    // 按页签拉取背包（塔之石 / 消耗品 / 材料），带 offset/limit 分页
+    void GetInventory(uint64 SteamID, EInventoryTab Tab, uint32 Offset, uint32 Limit,
+        TFunction<void(const FNetworkResult&, const FInventoryPage&)> Callback);
+
+    // 邮件列表；IncludeExpired=true 时包含已过期邮件
+    void GetMailbox(uint64 SteamID, uint32 Offset, uint32 Limit, bool bIncludeExpired,
+        TFunction<void(const FNetworkResult&, const FMailboxPage&)> Callback);
+
+    // 领取邮件：MailID 为空表示一键领取全部可领；IdempotencyKey 为空时自动生成
+    void ClaimMail(uint64 SteamID, const FString& MailID, const FString& IdempotencyKey,
+        TFunction<void(const FNetworkResult&, const FMailClaimResult&)> Callback);
+
+    // 塔门状态；TowerID 不能为空
+    void GetTowerGateStatus(uint64 SteamID, const FString& TowerID,
+        TFunction<void(const FNetworkResult&, const TArray<FTowerGateStatus>&)> Callback);
+
+    // 解锁塔门：CollectedFragments 为客户端上报的已集碎片数，
+    // 与服务端记录不一致时服务端返回 GATE_SHARD_MISMATCH（客户端原样透传）；
+    // IdempotencyKey 为空时自动生成，重放时 bReplayed=true 且不重复扣碎片。
+    void UnlockTowerGate(uint64 SteamID, const FString& TowerID, uint32 GateID, uint32 CollectedFragments,
+        const FString& IdempotencyKey, TFunction<void(const FNetworkResult&, const FTowerGateStatus&, bool)> Callback);
 
 private:
     // 全部 channel 与 stub，定义在 .cpp，避免生成的 proto 头文件泄漏到公共头。
