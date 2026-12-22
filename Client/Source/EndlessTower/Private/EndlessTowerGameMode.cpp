@@ -107,11 +107,11 @@ void AEndlessTowerGameMode::OnPlayerJoined(APlayerController* NewPlayer)
             GameInstance->SetPlayerSteamID(SteamID);
             GameInstance->SetIsLoggedIn(true);
 
-            // Connect to server
+            // Connect to server：只传主机，端口由 NetworkManager 按 8001–8008 映射
             UNetworkManager* NetworkManager = GameInstance->GetNetworkManager();
-            if (NetworkManager)
+            if (NetworkManager && !NetworkManager->ConnectToServer(TEXT("127.0.0.1")))
             {
-                NetworkManager->ConnectToServer("localhost:8000");
+                UE_LOG(LogTemp, Error, TEXT("Failed to create gRPC channels for tower services"));
             }
         }
     }

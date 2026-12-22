@@ -27,3 +27,6 @@ $RECYCLE.BIN/
 Server/build/
 Server/logs/
 Server/run/
+
+# 客户端 proto 代码生成产物（构建时由 protoc 从 Server/Common/proto 生成）
+Client/Source/EndlessTower/Private/Generated/
