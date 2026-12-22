@@ -1,0 +1,70 @@
+{
+  "schema": "mapgen/1.0",
+  "kind": "open_world",
+  "generated_at": "2026-12-21T13:00:00Z",
+  "generator": { "name": "mapgen", "version": "0.1.0" },
+  "theme": {
+    "id": "world_theme",
+    "version": 1,
+    "sha256": "0b7c5d2e91a4f638cb20e7d54a9f3618c2b0e94d7a1f3658b0c2d4e7a9f1b83",
+    "spec_path": "Themes/world_theme.v1.json"
+  },
+  "tower": null,
+  "floors": [],
+  "world": {
+    "region_id": "KT_0127",
+    "extent_m": { "min_x": 482000.0, "min_y": 4311000.0, "max_x": 486000.0, "max_y": 4315000.0 },
+    "heightmap": {
+      "asset": "Data/KT_0127/KT_0127_height_8129.png",
+      "resolution": 8129,
+      "z_scale": 100,
+      "bit_depth": 16
+    },
+    "terrain_materials": [
+      "MI_World_Rock", "MI_World_Grass", "MI_World_Snow",
+      "MI_World_Sand", "MI_World_Gravel", "MI_World_Dirt"
+    ],
+    "weightmaps": {
+      "terrain": "Data/KT_0127/KT_0127_weight_terrain_8129.png",
+      "water": "Data/KT_0127/KT_0127_weight_water_8129.png",
+      "rock": "Data/KT_0127/KT_0127_weight_rock_8129.png",
+      "snow": "Data/KT_0127/KT_0127_weight_snow_8129.png"
+    },
+    "tower_entrances": [
+      {
+        "id": "tw_001",
+        "tower_id": "T_FROST_01",
+        "theme_id": "frostbite",
+        "world": { "east": 482913.4, "north": 4312087.9 },
+        "yaw_deg": 214.0,
+        "radius_m": 11.0,
+        "height_m": 46.0,
+        "clearing_radius_m": 16.0,
+        "base_slope_deg": 8.4,
+        "symbol_uv": [0.412, 0.638],
+        "symbol_type": "tower_major"
+      },
+      {
+        "id": "tw_002",
+        "tower_id": "T_FROST_02",
+        "theme_id": "frostbite",
+        "world": { "east": 484702.1, "north": 4313492.6 },
+        "yaw_deg": 87.0,
+        "radius_m": 7.5,
+        "height_m": 31.0,
+        "clearing_radius_m": 12.0,
+        "base_slope_deg": 12.1,
+        "symbol_uv": [0.771, 0.294],
+        "symbol_type": "tower_minor"
+      }
+    ],
+    "roads": { "asset": "Data/KT_0127/roads.geojson" },
+    "water": { "asset": "Data/KT_0127/water.geojson" }
+  },
+  "meta": {
+    "z_scale": 100,
+    "grid_resolution_m": 0.5,
+    "asset_root": "Content/MapGen",
+    "coordinate_space": "world_enu"
+  }
+}

@@ -442,7 +442,7 @@ run_seed    = ranked_seed   # 周榜 Run 直接使用
 | 层 | 载体 | 数量 | 执行时机 | 是否进运行时 |
 | --- | --- | --- | --- | --- |
 | 几何 / 主题门禁 | `mapgen.core.Gate` 子类（连通性、覆盖、净宽、边界闭合、单层主题、跨层主题、接缝、层间对齐） | 8 类 | 生成后立即 | **仅连通性 + 覆盖** |
-| 内容规格门禁 | `tools/validate_content_spec.py` + `content_spec_gates.json` | CS-A01–A16 / B01–B37 / C01–C02 共 55 条 | P0 跑 A+B，P1 跑 C | 否 |
+| 内容规格门禁 | `tools/validate_content_spec.py` + `content_spec_gates.json` | CS-A01–A17 / B01–B37 / C01–C02 共 56 条（样例实跑 54 通过 / 2 SKIP） | P0 跑 A+B，P1 跑 C | 否 |
 | **MP-08 无限塔种子门禁** | CI + DS 启动自检 + golden 重放 | 模块库完整性/端口合法性；普通模式 `run_seed` 必含 `run_id`；周榜 `ranked_seed` 必含 `ranked_week`；同 Run/同周重放逐位一致；新 Run/新周必变；无限塔无按层预烘焙；DS 拼装预算；客户端无生成入口 | P0（库/种子/重放）+ DS 启动 | **是（拼装 + 门禁子集）** |
 | **MP-09 排名归一化门禁** | 8005 单测 + CI golden + 影子对比 | D 方案三项输入齐全；`delta` 钳制在 ±10%；`effective_floor` 只影响排序展示；原始层数/结算/掉落不变；权重表版本化；周榜 `ranked_seed`/`layout_digest` 匹配 | P0（公式/边界）+ 联机增补 M8 影子 | 否（8005 离线/影子） |
 
@@ -635,3 +635,4 @@ run_seed    = ranked_seed   # 周榜 Run 直接使用
 | v1.5 | 2026-12-21 | **已确认 D-15/D-16**：每塔每周 1 个 `ranked_seed`，公示种子公式但不公示布局惩罚权重；归一化只影响排序/展示，结算档位按原始层数；更新 §0.4、§2.5、§3.5、§4.7、A-8。未改 proto/schema | 架构 |
 | v1.6 | 2026-12-21 | §4.2 增加跨文档关联：战斗权威/技能结算门禁 MP-10/MP-11 定义在联机增补 §3.7.7，M-08 的 P0 集合在 DS 权威切片接入后纳入 CI。本文几何/种子/归一化门禁不变；未改 proto/schema | 架构 |
 | v1.7 | 2026-12-21 | §0.3 服务表同步 **D-V2-8006**：8006 由 TradingService 改为 CosmeticService（Steam 外观库存与市场），外观不进布局与掉落权重。未改 proto/schema | 架构 |
+| v1.8 | 2026-12-22 | 分支合并（integration/v2-merge）：并入 `doc/mapgen-integration` 的 §4.2 增量——内容规格门禁条数 55→56（增补 **CS-A17「层号自洽」**），并标注样例实跑 54 通过 / 2 SKIP；配套 `Doc/地图生成/tools/validate_content_spec.py`、`Doc/地图生成/Samples/content_spec_gates.json` 与样例随本次合并入库。其余章节沿用 v1.7。未改 proto/schema | 架构 |
