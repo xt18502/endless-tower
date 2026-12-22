@@ -16,6 +16,7 @@ THIRD_PARTY_INCLUDES_END
 
 #include "Async/Async.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "HAL/PlatformTime.h"
 #include "Misc/Guid.h"
 
 #include <memory>
@@ -347,6 +348,10 @@ const TCHAR* NetworkError::ToString(int32 ErrorCode)
         return TEXT("Unimplemented");
     case GrpcFailure:
         return TEXT("GrpcFailure");
+    case InvalidParameter:
+        return TEXT("InvalidParameter");
+    case CooldownActive:
+        return TEXT("CooldownActive");
     default:
         return TEXT("ServerErrorCode");
     }
@@ -488,7 +493,7 @@ namespace
         return FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphens);
     }
 
-    FNetworkResult MakeItemError(int32 ErrorCode, const TCHAR* RpcName, const FString& Detail)
+    FNetworkResult MakeRpcError(int32 ErrorCode, const TCHAR* RpcName, const FString& Detail)
     {
         FNetworkResult Result;
         Result.ErrorCode = ErrorCode;
@@ -519,7 +524,7 @@ namespace
 
             const FString Detail = FString::Printf(TEXT("gRPC %d %s"),
                 static_cast<int32>(Status.error_code()), UTF8_TO_TCHAR(Status.error_message().c_str()));
-            return MakeItemError(Code, RpcName, Detail);
+            return MakeRpcError(Code, RpcName, Detail);
         }
 
         FNetworkResult Result;
@@ -678,7 +683,7 @@ void UNetworkManager::GetInventory(uint64 SteamID, EInventoryTab Tab, uint32 Off
     if (!Channel || !Stub)
     {
         // 未连接就不发起调用，也不返回任何伪造条目
-        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
         if (Callback)
         {
             Callback(Result, FInventoryPage());
@@ -718,7 +723,7 @@ void UNetworkManager::GetMailbox(uint64 SteamID, uint32 Offset, uint32 Limit, bo
     std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
     if (!Channel || !Stub)
     {
-        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
         if (Callback)
         {
             Callback(Result, FMailboxPage());
@@ -762,7 +767,7 @@ void UNetworkManager::ClaimMail(uint64 SteamID, const FString& MailID, const FSt
     std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
     if (!Channel || !Stub)
     {
-        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
         if (Callback)
         {
             Callback(Result, FMailClaimResult());
@@ -803,7 +808,7 @@ void UNetworkManager::GetTowerGateStatus(uint64 SteamID, const FString& TowerID,
 
     if (TowerID.IsEmpty())
     {
-        const FNetworkResult Result = MakeItemError(NetworkError::InvalidEndpoint, RpcName, TEXT("TowerID 为空"));
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidEndpoint, RpcName, TEXT("TowerID 为空"));
         if (Callback)
         {
             Callback(Result, TArray<FTowerGateStatus>());
@@ -815,7 +820,7 @@ void UNetworkManager::GetTowerGateStatus(uint64 SteamID, const FString& TowerID,
     std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
     if (!Channel || !Stub)
     {
-        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
         if (Callback)
         {
             Callback(Result, TArray<FTowerGateStatus>());
@@ -854,7 +859,7 @@ void UNetworkManager::UnlockTowerGate(uint64 SteamID, const FString& TowerID, ui
 
     if (TowerID.IsEmpty())
     {
-        const FNetworkResult Result = MakeItemError(NetworkError::InvalidEndpoint, RpcName, TEXT("TowerID 为空"));
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidEndpoint, RpcName, TEXT("TowerID 为空"));
         if (Callback)
         {
             Callback(Result, FTowerGateStatus(), false);
@@ -866,7 +871,7 @@ void UNetworkManager::UnlockTowerGate(uint64 SteamID, const FString& TowerID, ui
     std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
     if (!Channel || !Stub)
     {
-        const FNetworkResult Result = MakeItemError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
         if (Callback)
         {
             Callback(Result, FTowerGateStatus(), false);
@@ -911,4 +916,448 @@ void UNetworkManager::UnlockTowerGate(uint64 SteamID, const FString& TowerID, ui
                 Callback(Result, Payload.Gate, Payload.bReplayed);
             }
         });
+}
+
+// ---------------------------------------------------------------------------
+// Matchmaking / 黑名单（8003）：真实 RPC + pb → MatchTypes.h 客户端结构
+// ---------------------------------------------------------------------------
+
+namespace
+{
+    void ConvertMatchTicket(const TowerClimbService::MatchTicket& In, FMatchTicket& Out)
+    {
+        Out.TicketID = UTF8_TO_TCHAR(In.ticket_id().c_str());
+        Out.SteamID = In.steam_id();
+        Out.TowerFloor = In.tower_floor();
+        Out.PartySize = In.party_size();
+        Out.PowerScore = In.power_score();
+        Out.SelectedTags.Reserve(In.selected_tags_size());
+        for (int32 Index = 0; Index < In.selected_tags_size(); ++Index)
+        {
+            Out.SelectedTags.Add(In.selected_tags(Index));
+        }
+        Out.CreatedAt = static_cast<int64>(In.created_at());
+        Out.ExpiresAt = static_cast<int64>(In.expires_at());
+        Out.Status = static_cast<EMatchTicketStatus>(In.status());
+        Out.TowerID = UTF8_TO_TCHAR(In.tower_id().c_str());
+        Out.StartFloor = In.start_floor();
+        Out.Mode = static_cast<EMatchMode>(In.mode());
+        Out.PartyID = UTF8_TO_TCHAR(In.party_id().c_str());
+    }
+
+    void ConvertMatchFound(const TowerClimbService::MatchFound& In, FMatchFound& Out)
+    {
+        Out.MatchID = UTF8_TO_TCHAR(In.match_id().c_str());
+        Out.TicketID = UTF8_TO_TCHAR(In.ticket_id().c_str());
+        Out.TowerFloor = In.tower_floor();
+        Out.SteamIDs.Reserve(In.steam_ids_size());
+        for (int32 Index = 0; Index < In.steam_ids_size(); ++Index)
+        {
+            Out.SteamIDs.Add(In.steam_ids(Index));
+        }
+        Out.AssignedRegion = UTF8_TO_TCHAR(In.assigned_region().c_str());
+        Out.ConfirmDeadline = static_cast<int64>(In.confirm_deadline());
+        Out.ResultSig = UTF8_TO_TCHAR(In.result_sig().c_str());
+    }
+
+    void ConvertRestriction(const TowerClimbService::MatchmakingRestriction& In, FMatchmakingRestriction& Out)
+    {
+        Out.SteamID = In.steam_id();
+        Out.RestrictionID = UTF8_TO_TCHAR(In.restriction_id().c_str());
+        Out.ReasonCode = In.reason_code();
+        Out.StartAt = static_cast<int64>(In.start_at());
+        Out.EndAt = static_cast<int64>(In.end_at());
+        Out.bMatchmakingBanned = In.matchmaking_banned();
+    }
+
+    void ConvertBlockEntry(const TowerClimbService::BlockEntry& In, FBlockEntry& Out)
+    {
+        Out.OwnerSteamID = In.owner_steam_id();
+        Out.BlockedSteamID = In.blocked_steam_id();
+        Out.Reason = UTF8_TO_TCHAR(In.reason().c_str());
+        Out.CreatedAt = static_cast<int64>(In.created_at());
+    }
+}
+
+void UNetworkManager::CreateMatchTicket(uint64 SteamID, const FMatchTicketRequest& Request,
+    TFunction<void(const FNetworkResult&, const FMatchTicketResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("MatchmakingService.CreateMatchTicket");
+
+    // ---- 客户端前置校验：非法或未到时间的请求不发出 ----
+    if (Request.PartySize < static_cast<uint32>(MatchMinPartySize) || Request.PartySize > static_cast<uint32>(MatchMaxPartySize))
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
+            FString::Printf(TEXT("party_size 必须在 %d–%d，当前 %u"), MatchMinPartySize, MatchMaxPartySize, Request.PartySize));
+        if (Callback)
+        {
+            Callback(Result, FMatchTicketResult());
+        }
+        return;
+    }
+
+    if (Request.Mode == EMatchMode::SeasonInfinite && Request.PartyID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("无限塔匹配必须带 party_id"));
+        if (Callback)
+        {
+            Callback(Result, FMatchTicketResult());
+        }
+        return;
+    }
+
+    const double Now = FPlatformTime::Seconds();
+    if (LastMatchCancelSeconds > 0.0)
+    {
+        const double Remaining = MatchCancelCooldownSeconds - (Now - LastMatchCancelSeconds);
+        if (Remaining > 0.0)
+        {
+            const FNetworkResult Result = MakeRpcError(NetworkError::CooldownActive, RpcName,
+                FString::Printf(TEXT("取消后冷却中，还需 %.0f 秒"), Remaining));
+            if (Callback)
+            {
+                Callback(Result, FMatchTicketResult());
+            }
+            return;
+        }
+    }
+
+    if (LastMatchCreateSeconds > 0.0)
+    {
+        const double Remaining = MatchRetryIntervalSeconds - (Now - LastMatchCreateSeconds);
+        if (Remaining > 0.0)
+        {
+            const FNetworkResult Result = MakeRpcError(NetworkError::CooldownActive, RpcName,
+                FString::Printf(TEXT("重试间隔未到，还需 %.0f 秒"), Remaining));
+            if (Callback)
+            {
+                Callback(Result, FMatchTicketResult());
+            }
+            return;
+        }
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::TowerClimb)] : nullptr;
+    std::shared_ptr<TowerClimbService::MatchmakingService::Stub> Stub = Rpc ? Rpc->MatchmakingStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("MatchmakingService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FMatchTicketResult());
+        }
+        return;
+    }
+
+    TowerClimbService::CreateMatchTicketRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_tower_floor(Request.TowerFloor);
+    GrpcRequest.set_party_size(Request.PartySize);
+    GrpcRequest.set_power_score(Request.PowerScore);
+    for (int32 Index = 0; Index < Request.SelectedTags.Num(); ++Index)
+    {
+        GrpcRequest.add_selected_tags(Request.SelectedTags[Index]);
+    }
+    GrpcRequest.set_tower_id(TCHAR_TO_UTF8(*Request.TowerID));
+    GrpcRequest.set_start_floor(Request.StartFloor);
+    GrpcRequest.set_mode(static_cast<uint32>(Request.Mode));
+    GrpcRequest.set_party_id(TCHAR_TO_UTF8(*Request.PartyID));
+
+    // 发起即计时，用于限制重试频率；服务端 MATCH_RETRY_TOO_SOON 仍原样透传
+    LastMatchCreateSeconds = Now;
+
+    DispatchUnaryRpc<FMatchTicketResult>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FMatchTicketResult& Out)
+        {
+            TowerClimbService::CreateMatchTicketResponse Response;
+            const grpc::Status Status = Stub->CreateMatchTicket(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                if (Response.has_ticket())
+                {
+                    ConvertMatchTicket(Response.ticket(), Out.Ticket);
+                    Out.bHasTicket = true;
+                }
+                if (Response.has_restriction())
+                {
+                    ConvertRestriction(Response.restriction(), Out.Restriction);
+                    Out.bHasRestriction = true;
+                }
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::CancelMatchTicket(uint64 SteamID, const FString& TicketID,
+    TFunction<void(const FNetworkResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("MatchmakingService.CancelMatchTicket");
+
+    if (TicketID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("ticket_id 为空"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::TowerClimb)] : nullptr;
+    std::shared_ptr<TowerClimbService::MatchmakingService::Stub> Stub = Rpc ? Rpc->MatchmakingStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("MatchmakingService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    TowerClimbService::CancelMatchTicketRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_ticket_id(TCHAR_TO_UTF8(*TicketID));
+
+    // 取消后 30 s 冷却从这里开始计时（保守：请求发出即计，避免反复进退队列）
+    LastMatchCancelSeconds = FPlatformTime::Seconds();
+
+    DispatchUnaryRpc<bool>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, bool&)
+        {
+            TowerClimbService::CancelMatchTicketResponse Response;
+            const grpc::Status Status = Stub->CancelMatchTicket(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+        },
+        [Callback](const FNetworkResult& Result, const bool&)
+        {
+            if (Callback)
+            {
+                Callback(Result);
+            }
+        });
+}
+
+void UNetworkManager::GetMatchStatus(uint64 SteamID, const FString& TicketID,
+    TFunction<void(const FNetworkResult&, const FMatchStatusResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("MatchmakingService.GetMatchStatus");
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::TowerClimb)] : nullptr;
+    std::shared_ptr<TowerClimbService::MatchmakingService::Stub> Stub = Rpc ? Rpc->MatchmakingStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("MatchmakingService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FMatchStatusResult());
+        }
+        return;
+    }
+
+    TowerClimbService::GetMatchStatusRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_ticket_id(TCHAR_TO_UTF8(*TicketID));
+
+    DispatchUnaryRpc<FMatchStatusResult>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FMatchStatusResult& Out)
+        {
+            TowerClimbService::GetMatchStatusResponse Response;
+            const grpc::Status Status = Stub->GetMatchStatus(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                if (Response.has_ticket())
+                {
+                    ConvertMatchTicket(Response.ticket(), Out.Ticket);
+                    Out.bHasTicket = true;
+                }
+                if (Response.has_match())
+                {
+                    ConvertMatchFound(Response.match(), Out.Match);
+                    Out.bHasMatch = true;
+                }
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::RespondMatchFound(uint64 SteamID, const FString& MatchID, bool bAccepted,
+    TFunction<void(const FNetworkResult&, const FMatchAcceptResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("MatchmakingService.RespondMatchFound");
+
+    if (MatchID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("match_id 为空"));
+        if (Callback)
+        {
+            Callback(Result, FMatchAcceptResult());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::TowerClimb)] : nullptr;
+    std::shared_ptr<TowerClimbService::MatchmakingService::Stub> Stub = Rpc ? Rpc->MatchmakingStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("MatchmakingService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FMatchAcceptResult());
+        }
+        return;
+    }
+
+    TowerClimbService::RespondMatchFoundRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_match_id(TCHAR_TO_UTF8(*MatchID));
+    GrpcRequest.set_accepted(bAccepted);
+
+    DispatchUnaryRpc<FMatchAcceptResult>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FMatchAcceptResult& Out)
+        {
+            TowerClimbService::RespondMatchFoundResponse Response;
+            const grpc::Status Status = Stub->RespondMatchFound(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                // accepted=false 时服务端不返回 run_id，这里保持为空，不编造
+                Out.RunID = UTF8_TO_TCHAR(Response.run_id().c_str());
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::BlockPlayer(uint64 SteamID, uint64 TargetSteamID, const FString& Reason,
+    TFunction<void(const FNetworkResult&, const FBlockEntry&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("TowerClimbService.BlockPlayer");
+
+    if (TargetSteamID == 0 || TargetSteamID == SteamID)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("target_steam_id 非法"));
+        if (Callback)
+        {
+            Callback(Result, FBlockEntry());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::TowerClimb)] : nullptr;
+    std::shared_ptr<TowerClimbService::TowerClimbService::Stub> Stub = Rpc ? Rpc->TowerClimbStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("TowerClimbService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FBlockEntry());
+        }
+        return;
+    }
+
+    TowerClimbService::BlockPlayerRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_target_steam_id(TargetSteamID);
+    GrpcRequest.set_reason(TCHAR_TO_UTF8(*Reason));
+
+    DispatchUnaryRpc<FBlockEntry>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FBlockEntry& Out)
+        {
+            TowerClimbService::BlockPlayerResponse Response;
+            const grpc::Status Status = Stub->BlockPlayer(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok() && Response.has_entry())
+            {
+                ConvertBlockEntry(Response.entry(), Out);
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::UnblockPlayer(uint64 SteamID, uint64 TargetSteamID,
+    TFunction<void(const FNetworkResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("TowerClimbService.UnblockPlayer");
+
+    if (TargetSteamID == 0)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("target_steam_id 为 0"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::TowerClimb)] : nullptr;
+    std::shared_ptr<TowerClimbService::TowerClimbService::Stub> Stub = Rpc ? Rpc->TowerClimbStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("TowerClimbService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    TowerClimbService::UnblockPlayerRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_target_steam_id(TargetSteamID);
+
+    DispatchUnaryRpc<bool>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, bool&)
+        {
+            TowerClimbService::UnblockPlayerResponse Response;
+            const grpc::Status Status = Stub->UnblockPlayer(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+        },
+        [Callback](const FNetworkResult& Result, const bool&)
+        {
+            if (Callback)
+            {
+                Callback(Result);
+            }
+        });
+}
+
+void UNetworkManager::GetBlocklist(uint64 SteamID, TFunction<void(const FNetworkResult&, const TArray<FBlockEntry>&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("TowerClimbService.GetBlocklist");
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::TowerClimb)] : nullptr;
+    std::shared_ptr<TowerClimbService::TowerClimbService::Stub> Stub = Rpc ? Rpc->TowerClimbStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("TowerClimbService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, TArray<FBlockEntry>());
+        }
+        return;
+    }
+
+    TowerClimbService::GetBlocklistRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+
+    DispatchUnaryRpc<TArray<FBlockEntry>>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, TArray<FBlockEntry>& Entries)
+        {
+            TowerClimbService::GetBlocklistResponse Response;
+            const grpc::Status Status = Stub->GetBlocklist(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Entries.Reserve(Response.entries_size());
+                for (int32 Index = 0; Index < Response.entries_size(); ++Index)
+                {
+                    FBlockEntry Entry;
+                    ConvertBlockEntry(Response.entries(Index), Entry);
+                    Entries.Add(MoveTemp(Entry));
+                }
+            }
+        },
+        Callback);
 }

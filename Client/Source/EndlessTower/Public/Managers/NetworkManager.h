@@ -4,6 +4,7 @@
 #include "UObject/NoExportTypes.h"
 #include "Network/NetworkTypes.h"
 #include "Network/ItemTypes.h"
+#include "Network/MatchTypes.h"
 #include "NetworkManager.generated.h"
 
 // ---------------------------------------------------------------------------
@@ -146,6 +147,29 @@ public:
     void UnlockTowerGate(uint64 SteamID, const FString& TowerID, uint32 GateID, uint32 CollectedFragments,
         const FString& IdempotencyKey, TFunction<void(const FNetworkResult&, const FTowerGateStatus&, bool)> Callback);
 
+    // -----------------------------------------------------------------------
+    // Matchmaking / 黑名单（8003）：真实 RPC，pb 结构映射到 MatchTypes.h。
+    // 客户端前置校验（不合法或未到时间的请求不发出，返回 NetworkError::InvalidParameter /
+    // CooldownActive）：party_size 1–4、无限塔必须带 party_id、取消后 30 s 冷却、重试间隔 10 s。
+    // 服务端返回的错误码（MATCH_COOLDOWN / MATCH_RETRY_TOO_SOON / MATCH_FRIENDS_ONLY 等）原样透传。
+    // -----------------------------------------------------------------------
+    void CreateMatchTicket(uint64 SteamID, const FMatchTicketRequest& Request,
+        TFunction<void(const FNetworkResult&, const FMatchTicketResult&)> Callback);
+    void CancelMatchTicket(uint64 SteamID, const FString& TicketID,
+        TFunction<void(const FNetworkResult&)> Callback);
+    void GetMatchStatus(uint64 SteamID, const FString& TicketID,
+        TFunction<void(const FNetworkResult&, const FMatchStatusResult&)> Callback);
+    void RespondMatchFound(uint64 SteamID, const FString& MatchID, bool bAccepted,
+        TFunction<void(const FNetworkResult&, const FMatchAcceptResult&)> Callback);
+
+    // 拉黑：BlockPlayer / UnblockPlayer / GetBlocklist（TowerClimbService，同 8003 通道）
+    void BlockPlayer(uint64 SteamID, uint64 TargetSteamID, const FString& Reason,
+        TFunction<void(const FNetworkResult&, const FBlockEntry&)> Callback);
+    void UnblockPlayer(uint64 SteamID, uint64 TargetSteamID,
+        TFunction<void(const FNetworkResult&)> Callback);
+    void GetBlocklist(uint64 SteamID,
+        TFunction<void(const FNetworkResult&, const TArray<FBlockEntry>&)> Callback);
+
 private:
     // 全部 channel 与 stub，定义在 .cpp，避免生成的 proto 头文件泄漏到公共头。
     // 这里刻意用裸指针而不是 TUniquePtr：TUniquePtr 的析构在任意使用该头的 TU 里都可能被实例化，
@@ -155,6 +179,11 @@ private:
 
     FString ServerHost = TEXT("127.0.0.1");
     bool bConnected = false;
+
+    // 匹配节流时间戳（FPlatformTime::Seconds，0 表示从未发生）：
+    // 取消冷却从“取消请求发出”开始计时，重试间隔从“建票请求发出”开始计时。
+    double LastMatchCreateSeconds = 0.0;
+    double LastMatchCancelSeconds = 0.0;
 
     void ResetRpcState();
     bool CreateStubs();
