@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.11 |
+| 文档版本 | v1.12 |
 | 日期 | 2026-12-22 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
@@ -1460,6 +1460,7 @@ sequenceDiagram
 | 8008 | `SubmitReport` | 统一受理；幂等键 `(reporter, target, run_id, category)`；每目标每日限 3 次 |
 | 8008 | `GetReportStatus` | 举报人查询处理状态（匿名化，不暴露被举报人处罚细节） |
 | 8008 | `SubmitAppeal` | 7 天内申诉一次 |
+| 8008 | `AntiCheatAdminService`（管理面）：`UpdateReportTicketStatus` / `ApplyPunishment` | **运营后台专用**：改举报工单状态、施加处罚（警告/匹配冷却/封禁）；`x-admin-token` + IP 白名单双条件；幂等键必填；8008 只写处罚事实，8003/8005/8007 只读。详见 V2 服务边界 §2.5 与《AntiCheatService 8008 契约核对清单》 |
 | 8003 | `BlockPlayer` / `UnblockPlayer` / `GetBlocklist` | 拉黑增删查；上限 200；双方不可同队匹配 |
 
 **边界与冲突**：
@@ -1979,3 +1980,4 @@ lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:4:{N|H|NM}
 | v1.9 | 2026-12-21 | 三处边界裁定：**①塔前匹配**归 8003 内 `MatchmakingModule`、Redis 权威、满员才开、DLC/无限塔不入队（§2.3.1、M14）；**②举报**归 8008 受理/证据/自动冷却，8003 执行拉黑与冷却（§5.8、M15）；**③三类材料** `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL` 独立材料页、突破扣减在 8004（§3.8.7、M13）。同步 §6.2/§6.3/§6.4、R-30–R-33、V-25–V-28、A-12–A-14。只提方案，不改 proto/schema | 架构 |
 | v1.10 | 2026-12-21 | 新增 **D-COMM-01 沟通口径**（§2.3.2、A-15）：不做世界频道、不做公会、语音不内置、私聊交给 Steam、沟通只到队伍通道 + 快捷标记与表情；据此改写《概要设计（完整版）》§3.8.1、§3.9.5 与《技能体系模块（优化）详细设计文档》§290/§295 的残留口径，并标注“已作废口径”。不改 proto/schema | 架构 |
 | v1.11 | 2026-12-22 | 三类材料正式编号定稿并回填 §3.8.7：**2001 技能秘典、2002 赛季材料、3001 突破材料（塔之心核）**；补 `item_id` 列，标明编号唯一出处与三者不互通。全 Doc 检索确认无其它“待定/占位编号”表述，故无第二处需改。不改 proto/schema | 架构 |
+| v1.12 | 2026-12-22 | §5.8 新增 RPC 方案表补一行 **8008 管理面 `AntiCheatAdminService`**（`UpdateReportTicketStatus`/`ApplyPunishment`，运营后台专用、token + IP 白名单、幂等必填），指向 V2 §2.5 与 8008 契约核对清单；不改其余口径、不改 proto/schema | 架构 |
