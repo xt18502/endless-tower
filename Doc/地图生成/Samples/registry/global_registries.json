@@ -1,0 +1,46 @@
+{
+  "schema": "mapgen.global_registries/1.0",
+  "note": "全局名册样例（Q-01 / Q-02）：tier、掉落池、奖励档位，以及供 CS-A16 / CS-B07 使用的用例索引与同区域塔索引",
+  "tier_registry": {
+    "frost_shambler": "t1",
+    "frost_hound": "t2",
+    "frost_guard": "t3",
+    "ice_wraith": "t3",
+    "rime_golem": "t4",
+    "hoarfrost_knight": "t5",
+    "glacier_tyrant": "t6"
+  },
+  "pool_registry": [
+    "frost_common",
+    "frost_elite",
+    "boss_frost"
+  ],
+  "reward_tier_registry": [
+    "common",
+    "uncommon",
+    "rare",
+    "epic"
+  ],
+  "case_index": {
+    "poi_present": "CNT-050",
+    "poi_count_range": "CNT-051",
+    "monster_count_range": "CNT-012",
+    "monster_pool_contains": "CNT-012",
+    "monster_pool_excludes": "CNT-012",
+    "area_range": "CNT-012",
+    "corridor_width_min": "CNT-012",
+    "loop_count_range": "CNT-012",
+    "reward_budget_range": "CNT-012",
+    "light_intensity_max": "CNT-012",
+    "fog_density_min": "CNT-012",
+    "contains_morpheme": "CNT-011",
+    "excludes_morpheme": "CNT-011",
+    "boss_present": "CNT-009"
+  },
+  "towers_by_region": {
+    "KT_0127": [
+      { "tower_id": "T_FROST_01", "difficulty_band": "early" },
+      { "tower_id": "T_FROST_02", "difficulty_band": "mid" }
+    ]
+  }
+}

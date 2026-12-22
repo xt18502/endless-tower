@@ -317,6 +317,30 @@ def CHECKS():
                 if a_.get("kind") not in idx: out.append(_iss("断言 %s 找不到对应用例" % a_.get("kind")))
         return out
     reg("CS-A16", a16)
+    def a17(s,t,r,g):
+        out=[]
+        seen=set()
+        for f in floors(s):
+            fi=f.get("floor_index"); bid=f.get("branch_id")
+            if isinstance(fi,bool) or not isinstance(fi,int) or fi<1:
+                out.append(_iss("floor_index 应为 >=1 的整数", "%s/%s" % (bid, fi)))
+                continue
+            if (fi,bid) in seen: out.append(_iss("层号 (%s, %s) 重复，会导致派生层种子相同" % (fi,bid), bid))
+            seen.add((fi,bid))
+        fc=s.get("floor_count")
+        if isinstance(fc,int) and not isinstance(fc,bool):
+            got=sorted(f.get("floor_index") for f in main_floors(s)
+                       if isinstance(f.get("floor_index"),int) and not isinstance(f.get("floor_index"),bool))
+            if got!=list(range(1,fc+1)):
+                out.append(_iss("主线层号应为 1~%d 的连续集合，实际 %s" % (fc, got), "main"))
+        pmap={b.get("branch_id"): b.get("parent_floor") for b in (s.get("branch_plan") or [])}
+        for f in floors(s):
+            bid=f.get("branch_id")
+            if bid=="main" or bid not in pmap: continue
+            if f.get("floor_index")!=pmap[bid]:
+                out.append(_iss("支线层 %s 的 floor_index 应等于父层 %s" % (bid, pmap[bid]), bid))
+        return out
+    reg("CS-A17", a17)
 
     def b01(s,t,r,g):
         n = s.get("display_name") or ""
