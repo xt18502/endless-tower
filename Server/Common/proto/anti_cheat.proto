@@ -9,6 +9,14 @@ service AntiCheatService {
     rpc GetViolationRecords (GetViolationRecordsRequest) returns (GetViolationRecordsResponse);
 }
 
+// 管理面：只允许运营后台调用。gRPC metadata 必须带 x-admin-token（token 校验）
+// 且来源 IP 命中白名单，二者缺一即拒（缺 token/错 token → ADMIN_AUTH_FAILED，
+// IP 不命中 → ADMIN_IP_NOT_ALLOWED）。客户端与服务间调用一律拒绝。
+service AntiCheatAdminService {
+    rpc UpdateReportTicketStatus (UpdateReportTicketStatusRequest) returns (UpdateReportTicketStatusResponse);
+    rpc ApplyPunishment (ApplyPunishmentRequest) returns (ApplyPunishmentResponse);
+}
+
 message ReportPlayerActionRequest {
     uint64 steam_id = 1;
     string action_type = 2;
@@ -58,4 +66,62 @@ message ViolationRecordInfo {
     uint32 severity = 3;
     string evidence = 4;
     bool confirmed = 5;
+}
+
+// 举报工单状态（管理面写、8008 只读对外查询）；UNSPECIFIED 仅用于 expected_status 表示“不校验”
+enum ReportTicketStatus {
+    REPORT_TICKET_STATUS_UNSPECIFIED = 0;
+    REPORT_TICKET_STATUS_PENDING = 1;
+    REPORT_TICKET_STATUS_IN_REVIEW = 2;
+    REPORT_TICKET_STATUS_RESOLVED = 3;
+    REPORT_TICKET_STATUS_REJECTED = 4;
+    REPORT_TICKET_STATUS_APPEALING = 5;
+    REPORT_TICKET_STATUS_UPHELD = 6;
+    REPORT_TICKET_STATUS_OVERTURNED = 7;
+    REPORT_TICKET_STATUS_CLOSED = 8;
+}
+
+// 处罚类型；处罚事实由 8008 写入，8003（匹配冷却/拉黑）与 8005（资格）只读
+enum PunishmentType {
+    PUNISHMENT_TYPE_UNSPECIFIED = 0;
+    PUNISHMENT_TYPE_WARNING = 1;
+    PUNISHMENT_TYPE_MATCHMAKING_COOLDOWN = 2;
+    PUNISHMENT_TYPE_ACCOUNT_BAN = 3;
+}
+
+message UpdateReportTicketStatusRequest {
+    uint64 report_id = 1;
+    ReportTicketStatus new_status = 2;
+    ReportTicketStatus expected_status = 3;  // CAS；UNSPECIFIED = 不校验
+    string operator_id = 4;
+    string reason = 5;
+    string idempotency_key = 6;
+}
+
+message UpdateReportTicketStatusResponse {
+    int32 error_code = 1;
+    uint64 report_id = 2;
+    ReportTicketStatus status = 3;
+    uint64 updated_at = 4;
+    bool replayed = 5;
+}
+
+message ApplyPunishmentRequest {
+    uint64 target_steam_id = 1;
+    PunishmentType punishment_type = 2;
+    string reason = 3;
+    uint64 source_report_id = 4;  // 关联工单；0 = 无来源（运营直接处置）
+    uint32 duration_seconds = 5;  // 0 = 永久，仅 ACCOUNT_BAN 允许；COOLDOWN 必填
+    string operator_id = 6;
+    string idempotency_key = 7;
+}
+
+message ApplyPunishmentResponse {
+    int32 error_code = 1;
+    uint64 punishment_id = 2;
+    uint64 target_steam_id = 3;
+    PunishmentType punishment_type = 4;
+    uint64 expires_at = 5;         // 0 = 永久
+    uint64 appeal_deadline = 6;    // 处罚生效后 7 天，与申诉窗口一致
+    bool replayed = 7;
 }
