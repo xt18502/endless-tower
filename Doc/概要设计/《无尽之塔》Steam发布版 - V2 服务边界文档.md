@@ -2,12 +2,12 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.5 |
-| 日期 | 2026-12-21 |
-| 状态 | 已确认（8004 / 8006 边界决策） |
+| 文档版本 | v1.6 |
+| 日期 | 2026-12-22 |
+| 状态 | 已确认（8004 / 8006 边界决策；8008 运营管理面已定契约） |
 | 文档类型 | 架构基线（服务边界 / 端口 / 契约归属 / 迁移顺序） |
 | 基线 | 8 个独立 gRPC 进程（8001–8008）、`Server/Common/proto` 8 份契约、`Server/Config/service_config.json`、`DataLayer/MySQL/schema.sql`、UE5.3 客户端 |
-| 约束 | 本文只定义设计边界，**不修改任何 proto/schema/config 源码**；实际改名与构建调整见 §5 迁移顺序 |
+| 约束 | 本文只定义设计边界，**不修改任何 proto/schema/config 源码**；唯一例外：8008 管理面契约已按 2026-12-22 决定落到 `anti_cheat.proto`（见 §2.5）；实际改名与构建调整见 §5 迁移顺序 |
 
 ---
 
@@ -111,6 +111,77 @@
 
 **边界**：8008 不写队列、不改 Party/Run；8003 不做举报判定、不自动封禁；拉黑不改 Steam 好友关系。详见联机增补 §5.8。
 
+### 2.5 运营后台管理面（D-ADMIN-8008-01）
+
+| 决策项 | 结论 | 状态 |
+| --- | --- | --- |
+| 管理面形态 | 同一 `anti_cheat.proto` 内新增**独立 service `AntiCheatAdminService`**，与 `AntiCheatService` 同进程同端口 8008，**不新增进程/端口**；鉴权策略与对外 service 分离 | 已定（2026-12-22） |
+| 管理面能力 | 只有 2 个 RPC：`UpdateReportTicketStatus`（改工单状态）、`ApplyPunishment`（施加处罚）。不开放玩家数据读取、道具/进度/榜单写入 | 已定 |
+| 调用方 | **只允许运营后台**（运营控制台/内部 BFF 的运营服务账号）。客户端、DS、8001–8007 业务进程、网关匿名流量**一律不可调用** | 已定 |
+| 鉴权方式 | gRPC metadata **`x-admin-token` + 来源 IP 白名单**，两者同时命中才放行；token **不放消息体**，避免进日志与轨迹 | 已定 |
+| 拒绝错误码 | token 缺失/错误/过期 → `ADMIN_AUTH_FAILED`；IP 未命中 → `ADMIN_IP_NOT_ALLOWED`；非管理面调用方 → `INSUFFICIENT_PERMISSIONS` | 已定（编号见 §2.5.4） |
+| 幂等 | 两个 RPC 都必须带 `idempotency_key`；同 key 同请求体 → 返回首次结果并置 `replayed=true`；同 key 不同请求体 → `IDEMPOTENCY_CONFLICT` | 已定 |
+| 并发控制 | `UpdateReportTicketStatus` 带 `expected_status` 做 CAS；`UNSPECIFIED` 表示不校验（仅运营批量修数用） | 已定 |
+| 审计 | 每次调用落 `operator_id`、来源 IP、请求摘要、结果与时间；只追加不覆盖，保留期与反作弊审计一致 | 已定 |
+| 越权边界 | 8008 管理面**只写举报工单与处罚事实**；拉黑 `player_blocklist` 仍归 8003，道具归 8004，榜单归 8005，Steam 举报仍由客户端唤起 | 已定 |
+
+#### 2.5.1 工单状态流转
+
+```
+PENDING ──► IN_REVIEW ──► RESOLVED ──► APPEALING ──► UPHELD
+   │            │            │                          │
+   │            ├──► REJECTED│                          └──► OVERTURNED
+   └────────────┴────────────┴──────────────► CLOSED（终态）
+```
+
+| 当前状态 | 允许迁移到 | 约束 |
+| --- | --- | --- |
+| `PENDING` | `IN_REVIEW`、`CLOSED` | 受理后进人工复核；重复/无效举报可直接关 |
+| `IN_REVIEW` | `RESOLVED`、`REJECTED`、`CLOSED` | 判成立 → `RESOLVED`，必须在同批给出处罚（`ApplyPunishment`）或写明不处罚理由；判不成立 → `REJECTED` |
+| `RESOLVED` | `APPEALING`、`CLOSED` | 处罚生效后 7 天内玩家可申诉（`SubmitAppeal`），进入 `APPEALING` |
+| `APPEALING` | `UPHELD`、`OVERTURNED`、`CLOSED` | `OVERTURNED` 必须联动撤销对应处罚，不允许只改工单不改处罚 |
+| `REJECTED`、`UPHELD`、`OVERTURNED` | `CLOSED` | 仅归档 |
+| `CLOSED` | — | 终态不可回退；需改判只能新建工单并引用原 `report_id` |
+
+**非法迁移**（含回退、跨级、终态再改）一律返回 `TICKET_STATE_CONFLICT`，不做“尽力而为”的部分更新。
+
+#### 2.5.2 处罚类型与生效面
+
+| `PunishmentType` | 8008 写入 | 生效方 | `duration_seconds` |
+| --- | --- | --- | --- |
+| `WARNING` | `violation_records`（`confirmed=1`）+ 站内通知 | 无强约束，仅留档 | 忽略（传 0） |
+| `MATCHMAKING_COOLDOWN` | `matchmaking_restriction`（MySQL 持久 + Redis TTL 镜像） | **8003 只读执行**（匹配/邀请/开局校验） | **必填且 > 0**；上限取运营配置，本文不写死 |
+| `ACCOUNT_BAN` | `player_anti_cheat_status`（`banned`/`ban_time`/`ban_reason`） | 8003（准备检查）、8005（写榜前资格）、8007（展示）只读 | `0` = 永久；`>0` = 限时 |
+
+- 处罚只由 8008 写事实，执行侧一律只读；**8008 不直接改匹配队列、不改 Run/Party、不删榜单条目**。
+- 同一玩家同类型处罚若已有生效中的记录，再次施加返回 `PUNISHMENT_CONFLICT`；要延长只能等前一条失效或由更高权限改判。
+- 申诉成立（`OVERTURNED`）时撤销处罚：`ACCOUNT_BAN` 置 `banned=0` 并保留原因快照；`MATCHMAKING_COOLDOWN` 立即失效并删 Redis 镜像。
+
+#### 2.5.3 幂等与重放
+
+| 场景 | 行为 |
+| --- | --- |
+| 同 `idempotency_key` + 同请求体 | 返回首次结果，`replayed=true`，不重复写工单/处罚/审计 |
+| 同 `idempotency_key` + 不同请求体 | `IDEMPOTENCY_CONFLICT`，不落任何写入 |
+| 运营重复点击/网络重试 | 由运营侧复用同一 key；服务端按 `(caller_service_account, idempotency_key)` 去重，不复用他人 key |
+| 工单已处于目标状态 | 幂等成功（`replayed=true`），不报 `TICKET_STATE_CONFLICT`，便于安全重试 |
+| 处罚写入成功但下游通知失败 | 处罚事实已落库即为成功；通知走 outbox 重试，不回滚处罚 |
+
+#### 2.5.4 错误码编号
+
+沿用 `Server/Common/include/CommonDef.h` 的负数区间（现有 `SUCCESS=0` 至 `INSUFFICIENT_PERMISSIONS=-10`），新增：
+
+| 错误码 | 值 | 语义 |
+| --- | --- | --- |
+| `ADMIN_AUTH_FAILED` | -11 | 管理面 token 缺失/错误/过期 |
+| `ADMIN_IP_NOT_ALLOWED` | -12 | 来源 IP 不在白名单 |
+| `TICKET_NOT_FOUND` | -13 | `report_id` 不存在 |
+| `TICKET_STATE_CONFLICT` | -14 | 非法状态迁移，或 `expected_status` 与库内不一致 |
+| `PUNISHMENT_CONFLICT` | -15 | 同类型处罚仍在生效 |
+| `IDEMPOTENCY_CONFLICT` | -16 | 同 key 不同请求体 |
+
+
+
 ---
 
 ## 3. V2 八进程边界（目标状态）
@@ -124,7 +195,7 @@
 | 8005 | SeasonService | 赛季、无限塔开关、主榜/周榜、归档、**赛季材料产出对账** | `season_*`、周榜表、`season_material_grant` | `season.proto` |
 | 8006 | **CosmeticService** | Steam 外观库存与市场：外观目录、Steam Inventory 发放/撤销、市场成交对账、退款同步；**不做玩家交易** | `cosmetic_catalog`、`cosmetic_inventory`、`cosmetic_grant`、`market_reconciliation`（新增方案） | `cosmetic.proto`（新增，替代 `trading.proto`） |
 | 8007 | SteamService | Steam 登录/好友/Lobby/排行榜同步；**不代提交举报** | `steam_leaderboards` | `steam.proto` |
-| 8008 | AntiCheatService | 赛后审计、资格判定、封禁、**举报受理/证据归档/自动冷却判定/申诉** | `violation_records`、`player_anti_cheat_status`、`report_ticket`、`report_evidence`、`matchmaking_restriction` | `anti_cheat.proto` |
+| 8008 | AntiCheatService | 赛后审计、资格判定、封禁、**举报受理/证据归档/自动冷却判定/申诉**；管理面：**改工单状态、施加处罚（仅运营后台）** | `violation_records`、`player_anti_cheat_status`、`report_ticket`、`report_evidence`、`matchmaking_restriction` | `anti_cheat.proto`（含 `AntiCheatAdminService` 管理面） |
 
 **边界原则**：
 
@@ -140,7 +211,7 @@
 
 ## 4. 受影响的契约与数据归属
 
-> 本节只给方案，**不修改契约文件**。
+> 本节只给方案，**不修改契约文件**。唯一例外：8008 管理面（`AntiCheatAdminService`）已按 2026-12-22 决定落到 `Server/Common/proto/anti_cheat.proto`，见 §2.5。
 
 | 契约/数据 | 影响 | 处置 |
 | --- | --- | --- |
@@ -155,6 +226,7 @@
 | `tower_climb.proto` | 结算编排需要 8004/8006 | 只加字段/RPC，不改既有语义；`CommitRunDrops` 在 `item.proto`，外观掉落转 8006 |
 | `season.proto` | 榜单/周榜 | 加法扩展；不涉及 8004/8006 |
 | `anti_cheat.proto` | 道具异常审计 | 复用现有字段；8008 不直连 8004/8006 写数据 |
+| `anti_cheat.proto` 管理面 | **已落契约**：`AntiCheatAdminService`（`UpdateReportTicketStatus`/`ApplyPunishment`）+ `ReportTicketStatus`/`PunishmentType` 两个枚举 + 6 个新错误码 | 同进程同端口 8008；token + IP 白名单；仅运营后台；幂等键必填；见 §2.5 |
 | 新增 `cosmetic.proto` | 8006 新契约 | 由联机增补 §5.7/§6.2 定义；外观目录/库存/发放/撤销/对账/退款 |
 | `trading.proto` | 8006 换语义后退役 | 冻结新增调用方；一个赛季兼容窗口后归档；不保留挂单/成交 RPC 别名 |
 | Steamworks Inventory/MicroTxn | 8006 独占接入 | 沙箱与生产隔离；DS、8003、8004、8007 均不得直连库存接口 |
@@ -186,6 +258,7 @@
 | M-V2-10 | 三类材料：`item_type` 加 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`；`item_instance` 加 `container`/`season_id`/`expires_at`；`ConsumeItems`；8001 突破、8002 变体、8005 赛季材料 | `item.proto`、8004/8001/8002/8005 | M-V2-06 | 材料页独立；堆叠 999；突破必成；秘典每层 ≤1；赛季材料 20/5 且到期 | 停材料发放；已发放保留 |
 | M-V2-11 | 塔前匹配：8003 `MatchmakingModule` + `MatchmakingService` + Redis 队列 + `player_blocklist`/`BlockPlayer` | `tower_climb.proto`、8003 | M-V2-10、M2/M3 | 满员才开；DLC/无限塔不入队；重启可恢复；不降人数 | 关闭匹配，回邀请制；队列只读 |
 | M-V2-12 | 举报与冷却：8008 `SubmitReport`/`GetReportStatus`/`SubmitAppeal` + `report_ticket`/`report_evidence`/`matchmaking_restriction`；8003 只读冷却 | `anti_cheat.proto`、8008、8003 | M-V2-11 | 三入口统一；证据取 DS 事件流；仅挂机/掉线自动冷却；7 天申诉 | 停自动冷却，保留人工受理 |
+| M-V2-13 | 8008 管理面：`AntiCheatAdminService` 的 token + IP 白名单拦截器、工单状态机、处罚写入（`violation_records`/`matchmaking_restriction`/`player_anti_cheat_status`）、幂等表与审计 | `anti_cheat.proto`（已落）、`Services/AntiCheat/**`、`Server/Config`、`report_ticket` 表 | M-V2-12、运营后台账号与白名单配置就绪 | 非白名单 IP/无 token 调用被拒；非法状态迁移被拒；同 key 重放返回 `replayed=true`；处罚写库后 8003 冷却立即生效 | 关管理面端口路由，回退为纯人工 SQL 处置；已写工单/处罚保留 |
 
 **顺序理由**：
 
@@ -204,6 +277,7 @@
 | 《概要设计增补：4 人联机爬塔与赛季无限塔层》 | A-02/A-03/A-09/A-10、C-16、M3、§3.8、§5.2、§5.7、§6.2 `item.proto`/`cosmetic.proto` | D-V2-8004、D-V2-8006、§2、§4、§5 |
 | 《概要设计增补：地图生成模块与工程质量体系接入》 | §1.4 服务边界、§1.6 掉落入库、C-16 | D-V2-8004、D-V2-8006、§2、§3 |
 | 《ItemService 8004 契约核对清单》 | §2 RPC 清单、§3 消息与绑定/唯一性、§5 下一步 | D-V2-8004、§2.1、§4、§5 |
+| 《AntiCheatService 8008 契约核对清单》 | 管理面 RPC/枚举/错误码、调用方限制、状态流转、幂等、验收 | D-ADMIN-8008-01、§2.5 |
 
 两份增补中的 8004/8006 身份描述以本文为准；若出现“待拍板/建议”措辞，视为已由 D-V2-8004、D-V2-8006 关闭。
 
@@ -229,6 +303,7 @@
 | V2-R14 | 匹配池放 8003 后随会话流量放大，或 Redis 队列重启丢失/重复出队 | Redis 权威 + Lua 原子摘取 + ticket 幂等 + cleaner；按拆分触发条件评估 8009；见联机增补 §2.3.1 |
 | V2-R15 | 8008 举报与 8003 拉黑/冷却职责渗透，出现越权封禁或绕过冷却 | 8008 只写 `matchmaking_restriction`，8003 只读执行；`player_blocklist` 归 8003；调用矩阵与代码评审；见 §2.4 |
 | V2-R16 | 三类材料过期/突破扣减跨服务不一致（8001 与 8004 双写） | 规则在 8001、扣减在 8004 `ConsumeItems`；幂等键 + 失败回滚；赛季材料过期审计；见联机增补 §3.8.7 |
+| V2-R17 | 8008 管理面被越权调用（token 泄露、白名单误加、网关透传 admin 头），导致任意封禁或改工单 | token 与 IP 双条件、独立 interceptor、token 不入消息体不进日志；白名单变更走双人审批；管理面与对外 service 分端口路由/分网段；调用方审计与告警；见 §2.5 |
 
 ---
 
@@ -242,3 +317,4 @@
 | v1.3 | 2026-12-21 | 对齐 **P-14**（道具与经济 14 项定稿）：蓝整石 3%、紫 1.2%，金/红只出碎片、无整石掉落路径；整石保底仅蓝/紫，金/红走碎片保底。更新 §2.1 8004 覆盖范围、新增 V2-R13。只提方案，不改 proto/schema | 架构 |
 | v1.4 | 2026-12-21 | 三处边界裁定：**D-MM-01** 匹配池归 8003 内 `MatchmakingModule`、Redis 权威；**D-V2-8008-01** 8008 受理举报/证据/冷却判定、8003 执行拉黑与冷却；**D-V2-8004** 扩展三类材料与独立材料页。新增 §2.3/§2.4、M-V2-10–12、V2-R14–R16；更新 §3/§4。只提方案，不改 proto/schema | 架构 |
 | v1.5 | 2026-12-21 | 新增 **D-COMM-01**：不做世界频道、不做公会、语音不内置、私聊交给 Steam，不新增聊天/公会/语音服务与 proto；§3 边界原则补一条。同步作废《概要设计（完整版）》§3.8.1/§3.9.5 与《技能体系模块（优化）详细设计文档》§290/§295 的旧口径 | 架构 |
+| v1.6 | 2026-12-22 | 新增 **D-ADMIN-8008-01**（§2.5）：8008 运营后台管理面 `AntiCheatAdminService`，只有 `UpdateReportTicketStatus`/`ApplyPunishment`；调用方限运营后台，鉴权为 `x-admin-token` + IP 白名单；写明工单状态流转、处罚生效面、幂等与 6 个新错误码（-11~-16）。契约已落 `anti_cheat.proto`；同步 §3/§4/§5（M-V2-13）/§6/§7（V2-R17） | 架构 |
