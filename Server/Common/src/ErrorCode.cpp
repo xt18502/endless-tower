@@ -39,7 +39,13 @@ std::map<int32_t, std::string> ErrorCode::error_messages_ = {
     {APPEAL_ALREADY_SUBMITTED, "Appeal already submitted"},
     {BREAKTHROUGH_LEVEL_MISMATCH, "Breakthrough level mismatch"},
     {BREAKTHROUGH_LIMIT_REACHED, "All breakthroughs completed"},
-    {ITEM_NOT_USABLE, "Item is not usable"}
+    {ITEM_NOT_USABLE, "Item is not usable"},
+    {ADMIN_AUTH_FAILED, "Admin authentication failed"},
+    {ADMIN_IP_NOT_ALLOWED, "Admin source IP is not allowed"},
+    {TICKET_NOT_FOUND, "Report ticket not found"},
+    {TICKET_STATE_CONFLICT, "Report ticket state conflict"},
+    {PUNISHMENT_CONFLICT, "Punishment is still active"},
+    {IDEMPOTENCY_CONFLICT, "Idempotency key reused with a different request"}
 };
 
 std::string ErrorCode::GetErrorMessage(int32_t error_code)

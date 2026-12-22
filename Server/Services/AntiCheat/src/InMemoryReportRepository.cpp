@@ -38,9 +38,11 @@ SubmitReportResult InMemoryReportRepository::SubmitReport(const SubmitReportInpu
     }
 
     const uint64_t now = static_cast<uint64_t>(GetCurrentTimestamp());
+    const uint64_t sequence = ++sequence_;
     ReportRecord ticket;
     ticket.ticket_id = "rp-" + std::to_string(request.reporter_id) + "-" + std::to_string(now) + "-" +
-                       std::to_string(++sequence_);
+                       std::to_string(sequence);
+    ticket.report_id = MakeNumericReportId(now, sequence);
     ticket.reporter_id = request.reporter_id;
     ticket.suspect_id = request.suspect_id;
     ticket.violation_type = request.violation_type;
@@ -80,6 +82,20 @@ std::optional<ReportRecord> InMemoryReportRepository::GetReport(const std::strin
     return it->second;
 }
 
+std::optional<ReportRecord> InMemoryReportRepository::GetReportByNumericId(uint64_t report_id)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& [id, ticket] : tickets_)
+    {
+        (void)id;
+        if (ticket.report_id == report_id)
+        {
+            return ticket;
+        }
+    }
+    return std::nullopt;
+}
+
 AppealResult InMemoryReportRepository::SubmitAppeal(const AppealInput& request)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -98,15 +114,15 @@ AppealResult InMemoryReportRepository::SubmitAppeal(const AppealInput& request)
         result.error_code = ErrorCode::INSUFFICIENT_PERMISSIONS;
         return result;
     }
+    if (!ticket.appeal_id.empty())
+    {
+        result.error_code = ErrorCode::APPEAL_ALREADY_SUBMITTED;
+        return result;
+    }
     if (ticket.status != REPORT_STATUS_CONFIRMED)
     {
         // 只有被处罚（已确认）的工单才可申诉
         result.error_code = ErrorCode::INVALID_REQUEST;
-        return result;
-    }
-    if (!ticket.appeal_id.empty())
-    {
-        result.error_code = ErrorCode::APPEAL_ALREADY_SUBMITTED;
         return result;
     }
 
@@ -122,6 +138,8 @@ AppealResult InMemoryReportRepository::SubmitAppeal(const AppealInput& request)
     ticket.appeal_status = REPORT_STATUS_PENDING;
     ticket.appealed_at = now;
     ticket.updated_at = now;
+    // 申诉受理后工单进入 APPEALING，等待管理面裁决
+    ticket.status = REPORT_STATUS_APPEALING;
 
     result.appeal_id = ticket.appeal_id;
     return result;
@@ -143,6 +161,31 @@ void InMemoryReportRepository::SetStatus(const std::string& ticket_id, uint32_t 
         it->second.punishment_type = PUNISHMENT_MATCHMAKING_COOLDOWN;
         it->second.punishment_until = it->second.updated_at + 3600;
     }
+}
+
+IReportRepository::StatusCasResult InMemoryReportRepository::CompareAndSetStatus(
+    const std::string& ticket_id, uint32_t expected_status, uint32_t new_status, uint64_t now)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    StatusCasResult result;
+    auto it = tickets_.find(ticket_id);
+    if (it == tickets_.end())
+    {
+        return result;
+    }
+    result.found = true;
+    result.status = it->second.status;
+    result.updated_at = it->second.updated_at;
+    if (expected_status != 0 && it->second.status != expected_status)
+    {
+        return result;
+    }
+    it->second.status = new_status;
+    it->second.updated_at = now;
+    result.matched = true;
+    result.status = new_status;
+    result.updated_at = now;
+    return result;
 }
 
 std::optional<ReportRecord> InMemoryReportRepository::FindDedupLocked(

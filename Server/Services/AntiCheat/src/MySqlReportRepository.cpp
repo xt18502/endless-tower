@@ -14,7 +14,7 @@ namespace
 constexpr const char* kTicketColumns =
     "ticket_id, reporter_id, suspect_id, violation_type, reason, run_id, status, created_at, "
     "updated_at, respond_deadline, punishment_type, punishment_until, appeal_id, appeal_reason, "
-    "appeal_status, appealed_at";
+    "appeal_status, appealed_at, report_id";
 
 std::string Escape(DBConnection* conn, const std::string& value)
 {
@@ -58,6 +58,7 @@ ReportRecord ReadTicket(MYSQL_ROW row)
     ticket.appeal_reason = row[13] ? row[13] : "";
     ticket.appeal_status = ToU32(row[14]);
     ticket.appealed_at = ToU64(row[15]);
+    ticket.report_id = ToU64(row[16]);
     return ticket;
 }
 
@@ -190,6 +191,7 @@ SubmitReportResult MySqlReportRepository::SubmitReport(const SubmitReportInput& 
     const uint64_t now = static_cast<uint64_t>(GetCurrentTimestamp());
     ReportRecord ticket;
     ticket.ticket_id = MakeTicketId(request.reporter_id, now);
+    ticket.report_id = MakeNumericReportId(now, g_sequence.load());
     ticket.reporter_id = request.reporter_id;
     ticket.suspect_id = request.suspect_id;
     ticket.violation_type = request.violation_type;
@@ -207,13 +209,14 @@ SubmitReportResult MySqlReportRepository::SubmitReport(const SubmitReportInput& 
 
     const std::string insert_ticket =
         "INSERT INTO report_ticket (ticket_id, reporter_id, suspect_id, violation_type, reason, "
-        "run_id, status, idempotency_key, created_at, updated_at, respond_deadline) VALUES (" +
+        "run_id, status, idempotency_key, created_at, updated_at, respond_deadline, report_id) "
+        "VALUES (" +
         Escape(conn.get(), ticket.ticket_id) + ", " + std::to_string(ticket.reporter_id) + ", " +
         std::to_string(ticket.suspect_id) + ", " + std::to_string(ticket.violation_type) + ", " +
         Escape(conn.get(), ticket.reason) + ", " + run_id_value + ", " +
         std::to_string(ticket.status) + ", " + Escape(conn.get(), request.idempotency_key) + ", " +
         std::to_string(ticket.created_at) + ", " + std::to_string(ticket.updated_at) + ", " +
-        std::to_string(ticket.respond_deadline) + ")";
+        std::to_string(ticket.respond_deadline) + ", " + std::to_string(ticket.report_id) + ")";
     if (!conn->Execute(insert_ticket))
     {
         const uint32_t error_no = conn->GetErrorNo();
@@ -301,6 +304,36 @@ std::optional<ReportRecord> MySqlReportRepository::GetReport(const std::string& 
     return LoadTicket(conn.get(), ticket_id);
 }
 
+std::optional<ReportRecord> MySqlReportRepository::GetReportByNumericId(uint64_t report_id)
+{
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return std::nullopt;
+    }
+    const std::string sql = std::string("SELECT ") + kTicketColumns +
+                            " FROM report_ticket WHERE report_id = " + std::to_string(report_id);
+    if (!conn->Query(sql))
+    {
+        return std::nullopt;
+    }
+    MYSQL_RES* result = conn->GetResult();
+    if (result == nullptr)
+    {
+        return std::nullopt;
+    }
+    MYSQL_ROW row = mysql_fetch_row(result);
+    if (row == nullptr)
+    {
+        mysql_free_result(result);
+        return std::nullopt;
+    }
+    ReportRecord ticket = ReadTicket(row);
+    mysql_free_result(result);
+    LoadEvidence(conn.get(), ticket);
+    return ticket;
+}
+
 AppealResult MySqlReportRepository::SubmitAppeal(const AppealInput& request)
 {
     AppealResult result;
@@ -353,17 +386,17 @@ AppealResult MySqlReportRepository::SubmitAppeal(const AppealInput& request)
         result.error_code = ErrorCode::INSUFFICIENT_PERMISSIONS;
         return result;
     }
+    if (!existing_appeal.empty())
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::APPEAL_ALREADY_SUBMITTED;
+        return result;
+    }
     if (status != REPORT_STATUS_CONFIRMED)
     {
         // 只有被处罚（已确认）的工单才可申诉
         conn->Execute("ROLLBACK");
         result.error_code = ErrorCode::INVALID_REQUEST;
-        return result;
-    }
-    if (!existing_appeal.empty())
-    {
-        conn->Execute("ROLLBACK");
-        result.error_code = ErrorCode::APPEAL_ALREADY_SUBMITTED;
         return result;
     }
 
@@ -380,8 +413,8 @@ AppealResult MySqlReportRepository::SubmitAppeal(const AppealInput& request)
         "UPDATE report_ticket SET appeal_id = " + Escape(conn.get(), appeal_id) +
         ", appeal_reason = " + Escape(conn.get(), request.reason) + ", appeal_status = " +
         std::to_string(REPORT_STATUS_PENDING) + ", appealed_at = " + std::to_string(now) +
-        ", updated_at = " + std::to_string(now) + " WHERE ticket_id = " +
-        Escape(conn.get(), request.ticket_id);
+        ", status = " + std::to_string(REPORT_STATUS_APPEALING) + ", updated_at = " +
+        std::to_string(now) + " WHERE ticket_id = " + Escape(conn.get(), request.ticket_id);
     if (!conn->Execute(update_sql) || !conn->Execute("COMMIT"))
     {
         conn->Execute("ROLLBACK");
@@ -417,4 +450,59 @@ void MySqlReportRepository::SetStatus(const std::string& ticket_id, uint32_t sta
     {
         LOG_ERROR("SetStatus failed: ticket={}, error={}", ticket_id, conn->GetErrorNo());
     }
+}
+
+IReportRepository::StatusCasResult MySqlReportRepository::CompareAndSetStatus(
+    const std::string& ticket_id, uint32_t expected_status, uint32_t new_status, uint64_t now)
+{
+    StatusCasResult result;
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return result;
+    }
+
+    const std::string select_sql = "SELECT status, updated_at FROM report_ticket WHERE ticket_id = " +
+                                   Escape(conn.get(), ticket_id);
+    if (!conn->Query(select_sql))
+    {
+        return result;
+    }
+    MYSQL_RES* select_result = conn->GetResult();
+    if (select_result == nullptr)
+    {
+        return result;
+    }
+    MYSQL_ROW row = mysql_fetch_row(select_result);
+    if (row == nullptr)
+    {
+        mysql_free_result(select_result);
+        return result;
+    }
+    result.found = true;
+    result.status = ToU32(row[0]);
+    result.updated_at = ToU64(row[1]);
+    mysql_free_result(select_result);
+
+    if (expected_status != 0 && result.status != expected_status)
+    {
+        return result;
+    }
+
+    std::string update_sql = "UPDATE report_ticket SET status = " + std::to_string(new_status) +
+                             ", updated_at = " + std::to_string(now) + " WHERE ticket_id = " +
+                             Escape(conn.get(), ticket_id);
+    if (expected_status != 0)
+    {
+        update_sql += " AND status = " + std::to_string(expected_status);
+    }
+    if (!conn->Execute(update_sql) || conn->GetAffectedRows() == 0)
+    {
+        return result;
+    }
+
+    result.matched = true;
+    result.status = new_status;
+    result.updated_at = now;
+    return result;
 }

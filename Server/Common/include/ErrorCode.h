@@ -53,6 +53,13 @@ public:
     static constexpr int32_t BREAKTHROUGH_LIMIT_REACHED = -36;
     // 8004 使用道具
     static constexpr int32_t ITEM_NOT_USABLE = -37;
+    // 8008 管理面
+    static constexpr int32_t ADMIN_AUTH_FAILED = -38;
+    static constexpr int32_t ADMIN_IP_NOT_ALLOWED = -39;
+    static constexpr int32_t TICKET_NOT_FOUND = -40;
+    static constexpr int32_t TICKET_STATE_CONFLICT = -41;
+    static constexpr int32_t PUNISHMENT_CONFLICT = -42;
+    static constexpr int32_t IDEMPOTENCY_CONFLICT = -43;
 
     static std::string GetErrorMessage(int32_t error_code);
     static int32_t FromGrpcStatus(grpc::StatusCode code);

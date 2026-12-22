@@ -4,6 +4,7 @@ find_package(GTest CONFIG REQUIRED)
 
 add_executable(AntiCheatServiceTests
     AntiCheatReportTest.cpp
+    AdminServiceTest.cpp
 )
 
 target_link_libraries(AntiCheatServiceTests PRIVATE

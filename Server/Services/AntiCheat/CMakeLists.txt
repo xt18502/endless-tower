@@ -7,6 +7,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 业务实现抽成静态库，供 8008 进程与单元测试共用
 set(ANTICHEAT_CORE_SOURCES
     src/AntiCheatServiceImpl.cpp
+    src/AntiCheatAdminServiceImpl.cpp
+    src/AdminAuthGuard.cpp
+    src/InMemoryAdminRepository.cpp
+    src/MySqlAdminRepository.cpp
+    src/AdminRepositoryFactory.cpp
     src/AntiCheatManager.cpp
     src/BehaviorAnalyzer.cpp
     src/InMemoryReportRepository.cpp
@@ -16,6 +21,13 @@ set(ANTICHEAT_CORE_SOURCES
 
 set(ANTICHEAT_CORE_HEADERS
     include/AntiCheatServiceImpl.h
+    include/AntiCheatAdminServiceImpl.h
+    include/AdminAuthGuard.h
+    include/AdminTypes.h
+    include/IAdminRepository.h
+    include/InMemoryAdminRepository.h
+    include/MySqlAdminRepository.h
+    include/AdminRepositoryFactory.h
     include/AntiCheatManager.h
     include/BehaviorAnalyzer.h
     include/ReportTypes.h
