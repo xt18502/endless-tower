@@ -169,17 +169,18 @@ PENDING ──► IN_REVIEW ──► RESOLVED ──► APPEALING ──► UPH
 
 #### 2.5.4 错误码编号
 
-沿用 `Server/Common/include/CommonDef.h` 的负数区间（现有 `SUCCESS=0` 至 `INSUFFICIENT_PERMISSIONS=-10`），新增：
+`Server/Common/include/CommonDef.h` 的负数区间已被现有实现用到 **-37**（`REPORT_EVIDENCE_INVALID=-32` … `ITEM_NOT_USABLE=-37`；`VERSION_CONFLICT=-14`、`ITEMS_INSUFFICIENT=-15` 已被占用）。管理面六个错误码从 **-38** 起顺序编号，不占用既有值、不插空复用：
 
 | 错误码 | 值 | 语义 |
 | --- | --- | --- |
-| `ADMIN_AUTH_FAILED` | -11 | 管理面 token 缺失/错误/过期 |
-| `ADMIN_IP_NOT_ALLOWED` | -12 | 来源 IP 不在白名单 |
-| `TICKET_NOT_FOUND` | -13 | `report_id` 不存在 |
-| `TICKET_STATE_CONFLICT` | -14 | 非法状态迁移，或 `expected_status` 与库内不一致 |
-| `PUNISHMENT_CONFLICT` | -15 | 同类型处罚仍在生效 |
-| `IDEMPOTENCY_CONFLICT` | -16 | 同 key 不同请求体 |
+| `ADMIN_AUTH_FAILED` | -38 | 管理面 token 缺失/错误/过期/权限范围不符 |
+| `ADMIN_IP_NOT_ALLOWED` | -39 | 来源 IP 不在白名单 |
+| `TICKET_NOT_FOUND` | -40 | `report_id` 不存在（或 `source_report_id` 不符） |
+| `TICKET_STATE_CONFLICT` | -41 | 非法状态迁移，或 `expected_status` 与库内不一致 |
+| `PUNISHMENT_CONFLICT` | -42 | 同类型处罚仍在生效 |
+| `IDEMPOTENCY_CONFLICT` | -43 | 同 key 不同请求体 |
 
+> 与现有码的关系：`VERSION_CONFLICT(-14)` 是通用乐观锁冲突，**管理面不复用**，工单 CAS 失败统一返回 `TICKET_STATE_CONFLICT(-41)`；`ITEMS_INSUFFICIENT(-15)` 属道具域，与管理面无关。
 
 
 ---
@@ -317,4 +318,4 @@ PENDING ──► IN_REVIEW ──► RESOLVED ──► APPEALING ──► UPH
 | v1.3 | 2026-12-21 | 对齐 **P-14**（道具与经济 14 项定稿）：蓝整石 3%、紫 1.2%，金/红只出碎片、无整石掉落路径；整石保底仅蓝/紫，金/红走碎片保底。更新 §2.1 8004 覆盖范围、新增 V2-R13。只提方案，不改 proto/schema | 架构 |
 | v1.4 | 2026-12-21 | 三处边界裁定：**D-MM-01** 匹配池归 8003 内 `MatchmakingModule`、Redis 权威；**D-V2-8008-01** 8008 受理举报/证据/冷却判定、8003 执行拉黑与冷却；**D-V2-8004** 扩展三类材料与独立材料页。新增 §2.3/§2.4、M-V2-10–12、V2-R14–R16；更新 §3/§4。只提方案，不改 proto/schema | 架构 |
 | v1.5 | 2026-12-21 | 新增 **D-COMM-01**：不做世界频道、不做公会、语音不内置、私聊交给 Steam，不新增聊天/公会/语音服务与 proto；§3 边界原则补一条。同步作废《概要设计（完整版）》§3.8.1/§3.9.5 与《技能体系模块（优化）详细设计文档》§290/§295 的旧口径 | 架构 |
-| v1.6 | 2026-12-22 | 新增 **D-ADMIN-8008-01**（§2.5）：8008 运营后台管理面 `AntiCheatAdminService`，只有 `UpdateReportTicketStatus`/`ApplyPunishment`；调用方限运营后台，鉴权为 `x-admin-token` + IP 白名单；写明工单状态流转、处罚生效面、幂等与 6 个新错误码（-11~-16）。契约已落 `anti_cheat.proto`；同步 §3/§4/§5（M-V2-13）/§6/§7（V2-R17） | 架构 |
+| v1.6 | 2026-12-22 | 新增 **D-ADMIN-8008-01**（§2.5）：8008 运营后台管理面 `AntiCheatAdminService`，只有 `UpdateReportTicketStatus`/`ApplyPunishment`；调用方限运营后台，鉴权为 `x-admin-token` + IP 白名单；写明工单状态流转、处罚生效面、幂等。**管理面六个错误码定在 -38~-43**（现有实现已用到 -37，-14/-15 已被 `VERSION_CONFLICT`/`ITEMS_INSUFFICIENT` 占用，故不插空复用）。契约已落 `anti_cheat.proto`；同步 §3/§4/§5（M-V2-13）/§6/§7（V2-R17） | 架构 |

@@ -20,7 +20,7 @@
 3. 调用方限制是**双条件**：gRPC metadata `x-admin-token`（运营服务账号 token）+ 来源 IP 白名单，两者同时命中才放行；token 不进消息体、不进日志。
 4. 工单状态机固定为 `PENDING → IN_REVIEW → RESOLVED/REJECTED → APPEALING → UPHELD/OVERTURNED → CLOSED`，非法迁移直接拒绝，不做部分更新；`OVERTURNED` 必须联动撤销处罚。
 5. 两个写 RPC **强制 `idempotency_key`**：同 key 同请求体返回首次结果并置 `replayed=true`，同 key 不同请求体返回 `IDEMPOTENCY_CONFLICT`。
-6. 新增 6 个错误码，接续 `CommonDef.h` 现有负数区间（-11 至 -16）；其余错误复用现有码，不新增同义码。
+6. 新增 6 个错误码，从 `-38` 起顺序编号（现有实现已用到 `-37`，`-14`/`-15` 已被占用）；其余错误复用现有码，不新增同义码。
 
 ---
 
@@ -205,22 +205,23 @@
 
 ## 7. 错误码
 
-现有基础码（`Server/Common/include/CommonDef.h`）：`SUCCESS=0`、`FAILED=-1`、`INVALID_PARAMETER=-2`、`DATABASE_ERROR=-3`、`REDIS_ERROR=-4`、`RPC_ERROR=-5`、`UNAUTHORIZED=-6`、`SERVICE_UNAVAILABLE=-7`、`INVALID_REQUEST=-8`、`RESOURCE_NOT_FOUND=-9`、`INSUFFICIENT_PERMISSIONS=-10`。
+现有基础码（`Server/Common/include/CommonDef.h`）中与本文相关的前 10 个：`SUCCESS=0`、`FAILED=-1`、`INVALID_PARAMETER=-2`、`DATABASE_ERROR=-3`、`REDIS_ERROR=-4`、`RPC_ERROR=-5`、`UNAUTHORIZED=-6`、`SERVICE_UNAVAILABLE=-7`、`INVALID_REQUEST=-8`、`RESOURCE_NOT_FOUND=-9`、`INSUFFICIENT_PERMISSIONS=-10`。
 
-管理面新增（接续负数区间）：
+**当前实现已用到 `-37`**（`REPORT_EVIDENCE_INVALID=-32` … `ITEM_NOT_USABLE=-37`），其中 `VERSION_CONFLICT=-14`、`ITEMS_INSUFFICIENT=-15` 已被占用。管理面**从 `-38` 起顺序编号**，不占用既有值、不插空复用：
 
 | 错误码 | 值 | 语义 | 典型触发 |
 | --- | --- | --- | --- |
-| `ADMIN_AUTH_FAILED` | -11 | token 缺失/错误/过期/权限范围不符 | 裸调、token 轮换期用旧 token |
-| `ADMIN_IP_NOT_ALLOWED` | -12 | 来源 IP 不在白名单 | 办公网外调用、代理透传异常 |
-| `TICKET_NOT_FOUND` | -13 | `report_id` 不存在（或 `source_report_id` 不符） | 脏数据、跨工单引用 |
-| `TICKET_STATE_CONFLICT` | -14 | 非法迁移或 CAS 失败 | 双人同改、跳过复核直接结案 |
-| `PUNISHMENT_CONFLICT` | -15 | 同类型处罚仍在生效 | 重复封禁、冷却叠加 |
-| `IDEMPOTENCY_CONFLICT` | -16 | 同 key 不同请求体 | 运营改参数后复用旧 key |
+| `ADMIN_AUTH_FAILED` | -38 | token 缺失/错误/过期/权限范围不符 | 裸调、token 轮换期用旧 token |
+| `ADMIN_IP_NOT_ALLOWED` | -39 | 来源 IP 不在白名单 | 办公网外调用、代理透传异常 |
+| `TICKET_NOT_FOUND` | -40 | `report_id` 不存在（或 `source_report_id` 不符） | 脏数据、跨工单引用 |
+| `TICKET_STATE_CONFLICT` | -41 | 非法迁移或 CAS 失败 | 双人同改、跳过复核直接结案 |
+| `PUNISHMENT_CONFLICT` | -42 | 同类型处罚仍在生效 | 重复封禁、冷却叠加 |
+| `IDEMPOTENCY_CONFLICT` | -43 | 同 key 不同请求体 | 运营改参数后复用旧 key |
 
 **口径**：
 
 - 非管理面调用方（客户端/DS/其他服务）→ 复用 `INSUFFICIENT_PERMISSIONS`（-10），**不新增** `CALLER_NOT_ALLOWED` 同义码。
+- **不复用通用码**：`VERSION_CONFLICT(-14)` 是通用乐观锁冲突，管理面工单 CAS 失败统一返回 `TICKET_STATE_CONFLICT(-41)`；`ITEMS_INSUFFICIENT(-15)` 属道具域，管理面不使用。
 - `UNIMPLEMENTED` 不得作为业务返回；未实现期间必须返回结构化错误码。
 - 鉴权失败不回显具体失败环节（token 过期 / IP 不符只体现在错误码，不回显白名单内容）。
 
@@ -280,7 +281,7 @@
 | 文档 | 引用点 |
 | --- | --- |
 | 《V2 服务边界文档》v1.6 | §2.4 举报边界、§2.5 运营后台管理面（D-ADMIN-8008-01）、§5 M-V2-13、§7 V2-R17 |
-| 《概要设计增补：4 人联机爬塔与赛季无限塔层》v1.11 | §5.8 举报/拉黑/冷却、§6.2 `anti_cheat.proto` 变更、§6.3 表、R-30–R-33 |
+| 《概要设计增补：4 人联机爬塔与赛季无限塔层》v1.12 | §5.8 举报/拉黑/冷却（含管理面 RPC 行）、§6.2 `anti_cheat.proto` 变更、§6.3 表、R-30–R-33 |
 | `Server/Common/proto/anti_cheat.proto` | 管理面 service、两个枚举、四个消息 |
 | `Server/Common/include/CommonDef.h` | 现有错误码区间（0 至 -10） |
 
@@ -290,4 +291,4 @@
 
 | 版本 | 日期 | 修订 | 作者 |
 | --- | --- | --- | --- |
-| v1.0 | 2026-12-22 | 初稿：8008 管理面契约定稿——`AntiCheatAdminService` 2 RPC（改工单状态、施加处罚）、`ReportTicketStatus`/`PunishmentType` 枚举、6 个新错误码（-11~-16）；写明调用方矩阵、token + IP 白名单、状态流转、幂等与审计、验收与不做项。契约已落 `anti_cheat.proto`；不改 schema 与其他 proto | 架构 |
+| v1.0 | 2026-12-22 | 初稿：8008 管理面契约定稿——`AntiCheatAdminService` 2 RPC（改工单状态、施加处罚）、`ReportTicketStatus`/`PunishmentType` 枚举、6 个新错误码（**-38~-43**：现有实现已用到 -37，-14/-15 被 `VERSION_CONFLICT`/`ITEMS_INSUFFICIENT` 占用，故不插空复用）；写明调用方矩阵、token + IP 白名单、状态流转、幂等与审计、验收与不做项。契约已落 `anti_cheat.proto`；不改 schema 与其他 proto | 架构 |
