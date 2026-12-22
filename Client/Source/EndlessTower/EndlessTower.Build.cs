@@ -34,7 +34,6 @@ public class EndlessTower : ModuleRules
         if (Target.Version >= new Version(5, 3))
         {
             PublicDependencyModuleNames.Add("Niagara");
-            PublicDependencyModuleNames.Add("Lumen");
         }
 
         // Steamworks integration
