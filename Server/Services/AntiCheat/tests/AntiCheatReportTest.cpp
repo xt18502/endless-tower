@@ -78,6 +78,25 @@ TEST_F(AntiCheatReportTest, SubmitReportSameRunIsIdempotent)
     EXPECT_EQ(second.ticket().ticket_id(), first.ticket().ticket_id());
 }
 
+TEST_F(AntiCheatReportTest, ReportsWithoutRunAreNotDeduplicated)
+{
+    // 空 run_id 视为非对局举报，不参与同局去重：两张不同工单
+    const auto first = Submit("idem-norun-1", VIOLATION_IDLE_GRIEF, EVIDENCE_BATTLE_LOG, "");
+    const auto second = Submit("idem-norun-2", VIOLATION_IDLE_GRIEF, EVIDENCE_BATTLE_LOG, "");
+    ASSERT_EQ(first.error_code(), ErrorCode::SUCCESS);
+    ASSERT_EQ(second.error_code(), ErrorCode::SUCCESS);
+    EXPECT_FALSE(first.ticket().ticket_id().empty());
+    EXPECT_NE(first.ticket().ticket_id(), second.ticket().ticket_id());
+
+    // 有 run_id 的仍然收敛为一张
+    const auto run_first = Submit("idem-run-1", VIOLATION_IDLE_GRIEF, EVIDENCE_BATTLE_LOG, "run-dedup");
+    const auto run_second = Submit("idem-run-2", VIOLATION_IDLE_GRIEF, EVIDENCE_BATTLE_LOG, "run-dedup");
+    ASSERT_EQ(run_first.error_code(), ErrorCode::SUCCESS);
+    ASSERT_EQ(run_second.error_code(), ErrorCode::SUCCESS);
+    EXPECT_EQ(first.ticket().run_id(), "");
+    EXPECT_EQ(run_first.ticket().ticket_id(), run_second.ticket().ticket_id());
+}
+
 TEST_F(AntiCheatReportTest, ConcurrentDuplicateSubmissionsConvergeToOneTicket)
 {
     constexpr int kThreads = 8;

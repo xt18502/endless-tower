@@ -75,6 +75,20 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+-- 空 run_id 统一存 NULL：唯一索引对 NULL 自动放行，非对局举报不参与同局去重。
+-- 002 建表时 run_id 为 NOT NULL，这里幂等调整为可空，并把历史空串归一为 NULL。
+SET @sql = IF(
+    (SELECT COUNT(*) FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = @dbname AND TABLE_NAME = @tbl AND COLUMN_NAME = 'run_id'
+       AND IS_NULLABLE = 'NO') > 0,
+    'ALTER TABLE report_ticket MODIFY COLUMN run_id VARCHAR(64) NULL DEFAULT NULL',
+    'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+UPDATE report_ticket SET run_id = NULL WHERE run_id = '';
+
 -- 同局去重：同一 run 内同一举报人对同一被举报人只允许一张工单。
 -- 用唯一索引作为并发兜底；服务层撞唯一键时会收敛到已有工单。
 -- 旧版 006 建过非唯一索引 idx_report_run，存在则先删除，统一收敛到 uk_report_run。

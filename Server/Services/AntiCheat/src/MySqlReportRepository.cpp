@@ -201,12 +201,16 @@ SubmitReportResult MySqlReportRepository::SubmitReport(const SubmitReportInput& 
     ticket.respond_deadline = now + REPORT_RESPOND_WINDOW_SECONDS;
     ticket.evidence = request.evidence;
 
+    // 空 run_id 统一写 NULL：唯一索引对 NULL 自动放行，非对局举报不参与同局去重。
+    const std::string run_id_value =
+        request.run_id.empty() ? std::string("NULL") : Escape(conn.get(), request.run_id);
+
     const std::string insert_ticket =
         "INSERT INTO report_ticket (ticket_id, reporter_id, suspect_id, violation_type, reason, "
         "run_id, status, idempotency_key, created_at, updated_at, respond_deadline) VALUES (" +
         Escape(conn.get(), ticket.ticket_id) + ", " + std::to_string(ticket.reporter_id) + ", " +
         std::to_string(ticket.suspect_id) + ", " + std::to_string(ticket.violation_type) + ", " +
-        Escape(conn.get(), ticket.reason) + ", " + Escape(conn.get(), ticket.run_id) + ", " +
+        Escape(conn.get(), ticket.reason) + ", " + run_id_value + ", " +
         std::to_string(ticket.status) + ", " + Escape(conn.get(), request.idempotency_key) + ", " +
         std::to_string(ticket.created_at) + ", " + std::to_string(ticket.updated_at) + ", " +
         std::to_string(ticket.respond_deadline) + ")";
@@ -227,12 +231,15 @@ SubmitReportResult MySqlReportRepository::SubmitReport(const SubmitReportInput& 
             }
             if (existing_id.empty())
             {
-                existing_id =
-                    QueryTicketId(conn.get(), "reporter_id = " + std::to_string(request.reporter_id) +
-                                                  " AND suspect_id = " +
-                                                  std::to_string(request.suspect_id) +
-                                                  " AND run_id = " +
-                                                  Escape(conn.get(), request.run_id));
+                // 空 run_id 落库为 NULL，回查时不能用 = 匹配
+                const std::string run_condition =
+                    request.run_id.empty()
+                        ? std::string(" AND run_id IS NULL")
+                        : " AND run_id = " + Escape(conn.get(), request.run_id);
+                existing_id = QueryTicketId(
+                    conn.get(), "reporter_id = " + std::to_string(request.reporter_id) +
+                                    " AND suspect_id = " + std::to_string(request.suspect_id) +
+                                    run_condition);
             }
             if (!existing_id.empty())
             {
