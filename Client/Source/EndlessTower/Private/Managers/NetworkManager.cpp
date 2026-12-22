@@ -1548,33 +1548,6 @@ void UNetworkManager::UnlockVariant(uint64 SteamID, const FVariantUnlockRequest&
         return;
     }
 
-    // 材料数量按变体类型校验（proto 里不带材料，客户端只做“料是否够”的前置门）
-    if (Request.bSeasonVariant)
-    {
-        if (Request.OwnedSeasonMaterialCount < VariantUnlockRule::SeasonMaterialCost)
-        {
-            const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
-                FString::Printf(TEXT("赛季变体需要赛季材料 %u 个，当前持有 %u 个"),
-                    VariantUnlockRule::SeasonMaterialCost, Request.OwnedSeasonMaterialCount));
-            if (Callback)
-            {
-                Callback(Result, FVariantUnlockResult());
-            }
-            return;
-        }
-    }
-    else if (Request.OwnedTomeCount < VariantUnlockRule::TomeCost)
-    {
-        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
-            FString::Printf(TEXT("常驻变体需要技能秘典 %u 本，当前持有 %u 本"),
-                VariantUnlockRule::TomeCost, Request.OwnedTomeCount));
-        if (Callback)
-        {
-            Callback(Result, FVariantUnlockResult());
-        }
-        return;
-    }
-
     std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::SkillSystem)] : nullptr;
     std::shared_ptr<SkillSystemService::SkillSystemService::Stub> Stub = Rpc ? Rpc->SkillSystemStub : nullptr;
     if (!Channel || !Stub)

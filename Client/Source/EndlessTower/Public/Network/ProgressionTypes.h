@@ -35,15 +35,6 @@ namespace BreakthroughRule
     }
 }
 
-// 变体解锁材料（Doc：每个常驻变体 1 本技能秘典；每个赛季变体 5 个赛季材料）
-namespace VariantUnlockRule
-{
-    inline constexpr uint32 SkillTomeItemID = 2001;
-    inline constexpr uint32 SeasonMaterialItemID = 2002;
-    inline constexpr uint32 TomeCost = 1;
-    inline constexpr uint32 SeasonMaterialCost = 5;
-}
-
 struct FBreakthroughResult
 {
     uint32 NewLevel = 0;
@@ -51,16 +42,12 @@ struct FBreakthroughResult
     bool bReplayed = false;
 };
 
-// 变体解锁请求。UnlockVariantRequest 里只有 skill_id/variant_id，
-// 材料数量是客户端侧的前置校验：调用方传入本地已知持有量，不足则不发请求。
+// 变体解锁请求：携带 skill_id / variant_id 即可。
+// 材料是否足够、如何扣减全部由服务端判定，客户端不做材料门，error_code 原样透传。
 struct FVariantUnlockRequest
 {
     uint32 SkillID = 0;
     uint32 VariantID = 0;
-    // true = 赛季变体（消耗赛季材料 2002 × 5）；false = 常驻变体（消耗技能秘典 2001 × 1）
-    bool bSeasonVariant = false;
-    uint32 OwnedTomeCount = 0;
-    uint32 OwnedSeasonMaterialCount = 0;
 };
 
 struct FVariantUnlockResult
