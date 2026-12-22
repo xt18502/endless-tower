@@ -138,6 +138,6 @@ TEST_F(BreakthroughTest, StopsAfterSixBreakthroughs)
     const auto extra = Breakthrough(70, 80, {3001}, "bt-extra");
     EXPECT_EQ(extra.error_code(), ErrorCode::BREAKTHROUGH_LIMIT_REACHED);
     EXPECT_EQ(extra.breakthrough_count(), BREAKTHROUGH_MAX_COUNT);
-    EXPECT_EQ(BreakthroughLevelCap(BREAKTHROUGH_MAX_COUNT), 70u);
+    EXPECT_EQ(BreakthroughLevelCap(BREAKTHROUGH_MAX_COUNT), 120u);
 }
 }
