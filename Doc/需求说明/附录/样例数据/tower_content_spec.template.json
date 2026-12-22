@@ -1,0 +1,76 @@
+{
+  "schema": "mapgen.content/1.0",
+  "tower_id": "T_<THEME>_<NN>",
+  "theme_id": "<theme_id>",
+  "theme_version": "<x.y>",
+  "tower_seed": 0,
+  "display_name": "<塔名>",
+  "epithet": "<副标题，可留空>",
+  "world_anchor": {
+    "region_id": "<KT_0000>",
+    "position": [
+      0,
+      0
+    ],
+    "yaw_deg": 0
+  },
+  "floor_count": 0,
+  "area_curve": {
+    "kind": "smoothstep",
+    "start_m2": 0,
+    "end_m2": 0
+  },
+  "branch_plan": [],
+  "difficulty_band": "<early|mid|late|endgame>",
+  "power_index": 1,
+  "monster_scale": 1,
+  "reward_scale": 1,
+  "pool_tags": [],
+  "narrative": {
+    "one_line": "<一句话定位>",
+    "taboos": []
+  },
+  "floors": [
+    {
+      "floor_index": 1,
+      "branch_id": "main",
+      "layer_type": "<normal|branch|shop|mechanism|boss|teleport>",
+      "layer_role": "<entry|transition|dense|pressure|reward|service|mechanism|secret|boss>",
+      "area_m2": 0,
+      "overrides": {},
+      "assertions": [
+        {
+          "kind": "<断言类型>",
+          "type": "<poi_type>",
+          "min": 1
+        }
+      ],
+      "monster_profile": {
+        "pool": [],
+        "density_base": 0,
+        "coverage_radius_m": 6,
+        "blocking": "<none|partial|full>",
+        "strength_tier": "<tier>",
+        "elite_ratio": 0,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "<none|minor|standard|major|boss|shop|treasure>",
+        "tier": "<tier>",
+        "budget": 0
+      },
+      "poi_profile": {
+        "bias": "<poi_type>",
+        "count": [
+          0,
+          0
+        ]
+      },
+      "narrative": {
+        "display_name": "<层名>",
+        "epigraph": "<铭文>",
+        "motif": "<母题>"
+      }
+    }
+  ]
+}
