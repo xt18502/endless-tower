@@ -537,7 +537,7 @@
       "code": "CS-C01",
       "name": "实际精英比例",
       "phase": "C",
-      "level": "warning",
+      "level": "blocking",
       "c_items": [
         "C-04"
       ],
@@ -547,7 +547,8 @@
       "judge": "产物中实际精英数 / 总怪数 与声明偏差 ≤ 15%",
       "case": "CNT-054",
       "counter_example": "注入 elite_ratio=0.2 但生成结果为 0",
-      "requires_artifact": true
+      "requires_artifact": true,
+      "note": "v1.6 起升为阻断：带 --artifact 时异常即 exit 2；未提供产物仍记 SKIP"
     },
     {
       "code": "CS-B14",
@@ -844,7 +845,7 @@
       "code": "CS-C02",
       "name": "禁忌未被违反",
       "phase": "C",
-      "level": "warning",
+      "level": "blocking",
       "c_items": [
         "C-09"
       ],
@@ -854,7 +855,8 @@
       "judge": "产物中不出现 taboo 声明的元素",
       "case": "CNT-055",
       "counter_example": "生成结果出现 \"活火\"",
-      "requires_artifact": true
+      "requires_artifact": true,
+      "note": "v1.6 起升为阻断：带 --artifact 时异常即 exit 2；未提供产物仍记 SKIP"
     },
     {
       "code": "CS-B33",
