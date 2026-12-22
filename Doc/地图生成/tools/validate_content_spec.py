@@ -30,7 +30,8 @@ SEQ_RE = re.compile(r"(第[一二三四五六七八九十\d]+[层阶层])|(下�
 NEG_RE = re.compile(r"(不要|别|禁止|不得|不该)")
 
 def load(path):
-    with io.open(path, encoding="utf-8") as f:
+    # utf-8-sig：带 BOM 的文件仍可解析，BOM 本身交给 CS-A01 判定，避免在入口处直接退出
+    with io.open(path, encoding="utf-8-sig") as f:
         return json.load(f)
 
 def dig(doc, jp):
@@ -98,6 +99,60 @@ def text_len(s):
             total += 0.5
     return total
 
+def indent_issues(text):
+    """CS-A01 缩进口径（2 空格）：
+    1) 行首不得含 Tab；
+    2) 顶层首个非空行顶格（缩进 0）；
+    3) 块的首行（上一行以 { 或 [ 结尾）与闭合行（以 } 或 ] 开头）缩进 = 2×嵌套深度；
+    4) 其余折行允许比 2×深度更深，但必须同奇偶（以 2 空格为步长）。"""
+    issues = []
+    depth = 0
+    prev_open = False
+    first = True
+    for lineno, line in enumerate(text.split("\n"), 1):
+        line = line.rstrip("\r")
+        stripped = line.lstrip(" \t")
+        if not stripped:
+            continue
+        lead = line[:len(line) - len(stripped)]
+        clo = 0
+        for ch in stripped:
+            if ch in "}]":
+                clo += 1
+            else:
+                break
+        expect = 2 * max(depth - clo, 0)
+        if "\t" in lead:
+            issues.append((lineno, "行首缩进含 Tab（要求 2 空格缩进，禁 Tab）"))
+        elif first and lead:
+            issues.append((lineno, "首个非空行缩进 %d 空格，应为 0（顶层键顶格）" % len(lead)))
+        elif clo > 0 or prev_open:
+            if len(lead) != expect:
+                issues.append((lineno, "行首缩进 %d 空格，应为 %d（2 空格缩进）" % (len(lead), expect)))
+        elif len(lead) < expect or (len(lead) - expect) % 2:
+            issues.append((lineno, "行首缩进 %d 空格，应 ≥%d 且以 2 空格为步长（2 空格缩进）" % (len(lead), expect)))
+        first = False
+        in_str = False
+        esc = False
+        for ch in stripped:
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch in "{[":
+                    depth += 1
+                elif ch in "}]":
+                    depth -= 1
+        tail = stripped.rstrip()
+        prev_open = tail.endswith("{") or tail.endswith("[")
+    return issues
+
 def main():
     ap = argparse.ArgumentParser(description="内容规格自动校验器")
     ap.add_argument("spec")
@@ -116,6 +171,8 @@ def main():
     except Exception as e:
         sys.stderr.write("参数或文件错误: %s\n" % e)
         return 1
+    if isinstance(spec, dict):
+        spec["_file"] = a.spec
     theme = load(a.theme) if a.theme else None
     regs = load(a.registries) if a.registries else {}
     pm = gates.get("path_map", {})
@@ -137,10 +194,15 @@ def main():
                             "level": g["level"], "status": "SKIP",
                             "reason": "所需字段未就绪: " + ", ".join(missing), "issues": []})
             continue
-        try:
-            issues = CHECKS.get(code, lambda *_: [])(spec, theme, regs, g)
-        except Exception as e:
-            issues = [{"message": "门禁实现异常: %s" % e, "subject": code, "detail": {}}]
+        fn = CHECKS.get(code)
+        if fn is None:
+            issues = [{"message": "缺少门禁实现：门禁定义含 %s，但校验器 CHECKS 未注册该码，按阻断处理" % code,
+                       "subject": code, "detail": {"gate": code}, "severity": "blocking"}]
+        else:
+            try:
+                issues = fn(spec, theme, regs, g)
+            except Exception as e:
+                issues = [{"message": "门禁实现异常: %s" % e, "subject": code, "detail": {}}]
         if not issues:
             status = "PASS"
         elif all(i.get("severity") == "skip" for i in issues):
@@ -213,6 +275,37 @@ def CHECKS():
     C = {}
     def reg(code, fn):
         C[code] = fn
+
+    def a01(s,t,r,g):
+        path = s.get("_file")
+        if not path:
+            return [{"message": "未注入 _file，无法校验原始文件格式（CS-A01）",
+                     "subject": "", "detail": {}, "severity": "blocking"}]
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+        except Exception as e:
+            return [_iss("文件不可读: %s" % e)]
+        out = []
+        if raw.startswith(b"\xef\xbb\xbf"):
+            out.append(_iss("文件以 UTF-8 BOM 开头（要求 UTF-8 无 BOM）"))
+            raw = raw[3:]
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as e:
+            return [_iss("文件不是合法 UTF-8: %s" % e)]
+        try:
+            json.loads(text)
+        except Exception as e:
+            out.append(_iss("JSON 不可解析: %s" % e))
+            return out
+        for lineno, msg in indent_issues(text):
+            if len(out) >= 20:
+                out.append(_iss("缩进问题过多，仅列前 20 条，完整清单请用独立格式化工具复查"))
+                break
+            out.append(_iss("第 %d 行%s" % (lineno, msg)))
+        return out
+    reg("CS-A01", a01)
 
     reg("CS-A02", lambda s,t,r,g: [] if s.get("schema")=="mapgen.content/1.0" else [_iss("schema 非 %s" % "mapgen.content/1.0", s.get("schema"))])
     def a03(s,t,r,g):
