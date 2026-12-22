@@ -111,7 +111,7 @@ Server/Scripts/stop_all.sh
 | 8003 MatchmakingService | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound` | **已实现**（内存 + MySQL，60s 超时/10s 重试/30s 冷却、满员开、拉黑过滤） |
 | 8003 TowerClimbService | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | **已实现**（`player_blocklist`，双向拉黑不进同队） |
 | 8008 AntiCheatService | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | **已实现**（内存 + MySQL；四类受理、只收 DS 事件流/战斗日志、同局同人幂等、72h 反馈时限、7 天申诉窗口、确认挂机才给匹配冷却） |
-| 8001 CharacterGrowthService | `Breakthrough` | **已实现**（内存 + MySQL；节点 10/20/30/40/50/60、材料 2/3/2/3/2/3、必成；等级上限 60 + 10n、封顶 120；材料经 8004 `ConsumeItems` reason=BREAKTHROUGH 扣减） |
+| 8001 CharacterGrowthService | `Breakthrough` | **已实现**（内存 + MySQL；节点 60/70/80/90/100/110（升到当前上限才能突破）、材料 2/3/2/3/2/3、必成；等级上限 60 + 10n、封顶 120；材料经 8004 `ConsumeItems` reason=BREAKTHROUGH 扣减） |
 | 8002 SkillSystemService | `UnlockVariant` | **已实现**（内存 + MySQL；普通变体 1 本技能秘典、赛季变体 5 个赛季材料，经 8004 `ConsumeItems` reason=VARIANT_UNLOCK 扣减） |
 | 8004 ItemService | `UseItem` | **已实现**（仅消耗品可用，复用 Consume 原子链路，流水 reason=`consume:use_item`） |
 

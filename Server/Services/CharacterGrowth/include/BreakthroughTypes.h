@@ -3,13 +3,14 @@
 #include <cstdint>
 #include <string>
 
-// 8001 突破：6 次，节点 10/20/30/40/50/60，材料消耗 2/3/2/3/2/3，必成。
+// 8001 突破：6 次，节点 60/70/80/90/100/110（升到当前上限才能突破），
+// 材料消耗 2/3/2/3/2/3，必成。
 // 等级上限规则（已定稿）：基础上限 60，第 n 次突破后上限 = 60 + 10n，封顶 120，6 次刚好用尽。
 inline constexpr uint32_t BREAKTHROUGH_MAX_COUNT = 6;
 inline constexpr uint32_t BREAKTHROUGH_BASE_LEVEL_CAP = 60;
 inline constexpr uint32_t BREAKTHROUGH_MAX_LEVEL_CAP = 120;
 inline constexpr uint32_t BREAKTHROUGH_LEVEL_STEP = 10;
-inline constexpr uint32_t BREAKTHROUGH_NODES[BREAKTHROUGH_MAX_COUNT] = {10, 20, 30, 40, 50, 60};
+inline constexpr uint32_t BREAKTHROUGH_NODES[BREAKTHROUGH_MAX_COUNT] = {60, 70, 80, 90, 100, 110};
 inline constexpr uint32_t BREAKTHROUGH_COSTS[BREAKTHROUGH_MAX_COUNT] = {2, 3, 2, 3, 2, 3};
 
 struct BreakthroughRecord

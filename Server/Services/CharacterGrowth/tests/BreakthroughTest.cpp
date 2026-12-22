@@ -75,9 +75,9 @@ protected:
 
 TEST_F(BreakthroughTest, FirstNodeConsumesTwoMaterialsAndRaisesLevel)
 {
-    const auto response = Breakthrough(10, 20, {3001, 3001}, "bt-1");
+    const auto response = Breakthrough(60, 70, {3001, 3001}, "bt-1");
     ASSERT_EQ(response.error_code(), ErrorCode::SUCCESS);
-    EXPECT_EQ(response.new_level(), 20);
+    EXPECT_EQ(response.new_level(), 70);
     EXPECT_EQ(response.breakthrough_count(), 1);
     EXPECT_FALSE(response.replayed());
 
@@ -88,19 +88,19 @@ TEST_F(BreakthroughTest, FirstNodeConsumesTwoMaterialsAndRaisesLevel)
 
     const auto record = repository_->Get(kSteam);
     EXPECT_EQ(record.count, 1);
-    EXPECT_EQ(record.base_level, 20);
+    EXPECT_EQ(record.base_level, 70);
 }
 
 TEST_F(BreakthroughTest, WrongNodeIsRejectedWithoutConsuming)
 {
-    const auto response = Breakthrough(15, 25, {3001, 3001}, "bt-2");
+    const auto response = Breakthrough(65, 75, {3001, 3001}, "bt-2");
     EXPECT_EQ(response.error_code(), ErrorCode::BREAKTHROUGH_LEVEL_MISMATCH);
     EXPECT_EQ(consumer_->calls, 0);
 }
 
 TEST_F(BreakthroughTest, MaterialCostMismatchIsRejected)
 {
-    const auto response = Breakthrough(10, 20, {3001}, "bt-3");
+    const auto response = Breakthrough(60, 70, {3001}, "bt-3");
     EXPECT_EQ(response.error_code(), ErrorCode::INVALID_PARAMETER);
     EXPECT_EQ(consumer_->calls, 0);
 }
@@ -108,15 +108,15 @@ TEST_F(BreakthroughTest, MaterialCostMismatchIsRejected)
 TEST_F(BreakthroughTest, ConsumeFailureDoesNotAdvanceProgress)
 {
     consumer_->next_error = ErrorCode::ITEMS_INSUFFICIENT;
-    const auto response = Breakthrough(10, 20, {3001, 3001}, "bt-4");
+    const auto response = Breakthrough(60, 70, {3001, 3001}, "bt-4");
     EXPECT_EQ(response.error_code(), ErrorCode::ITEMS_INSUFFICIENT);
     EXPECT_EQ(repository_->Get(kSteam).count, 0);
 }
 
 TEST_F(BreakthroughTest, ReplayWithSameKeyReturnsFirstResult)
 {
-    ASSERT_EQ(Breakthrough(10, 20, {3001, 3001}, "bt-5").error_code(), ErrorCode::SUCCESS);
-    const auto replay = Breakthrough(10, 20, {3001, 3001}, "bt-5");
+    ASSERT_EQ(Breakthrough(60, 70, {3001, 3001}, "bt-5").error_code(), ErrorCode::SUCCESS);
+    const auto replay = Breakthrough(60, 70, {3001, 3001}, "bt-5");
     EXPECT_EQ(replay.error_code(), ErrorCode::SUCCESS);
     EXPECT_TRUE(replay.replayed());
     EXPECT_EQ(replay.breakthrough_count(), 1);
@@ -125,7 +125,7 @@ TEST_F(BreakthroughTest, ReplayWithSameKeyReturnsFirstResult)
 
 TEST_F(BreakthroughTest, StopsAfterSixBreakthroughs)
 {
-    uint32_t level = 10;
+    uint32_t level = 60;
     for (int i = 0; i < BREAKTHROUGH_MAX_COUNT; ++i)
     {
         const uint32_t cost = BREAKTHROUGH_COSTS[i];
@@ -135,7 +135,7 @@ TEST_F(BreakthroughTest, StopsAfterSixBreakthroughs)
         level += 10;
     }
 
-    const auto extra = Breakthrough(70, 80, {3001}, "bt-extra");
+    const auto extra = Breakthrough(120, 130, {3001}, "bt-extra");
     EXPECT_EQ(extra.error_code(), ErrorCode::BREAKTHROUGH_LIMIT_REACHED);
     EXPECT_EQ(extra.breakthrough_count(), BREAKTHROUGH_MAX_COUNT);
     EXPECT_EQ(BreakthroughLevelCap(BREAKTHROUGH_MAX_COUNT), 120u);
