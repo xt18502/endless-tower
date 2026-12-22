@@ -27,6 +27,18 @@ public:
     EquipResult Equip(const EquipRequest& request) override;
     EquipResult Unequip(const EquipRequest& request) override;
 
+    ConsumeResult Consume(const ConsumeRequest& request) override;
+    MailboxPage GetMailbox(uint64_t steam_id, uint32_t offset, uint32_t limit,
+                           bool include_expired) override;
+    ClaimResult ClaimMail(uint64_t steam_id, const std::string& mail_id,
+                          const std::string& idempotency_key) override;
+    RevokeResult RevokeMail(const RevokeRequest& request) override;
+    std::vector<GateRecord> GetTowerGates(uint64_t steam_id, const std::string& tower_id) override;
+    UnlockGateResult UnlockTowerGate(const UnlockGateRequest& request) override;
+    void CreateMail(const MailRecord& mail) override;
+    GateRecord AddGateFragments(uint64_t steam_id, const std::string& tower_id,
+                                uint32_t gate_id, uint32_t fragments) override;
+
 private:
     GrantResult GrantLocked(const GrantRequest& request, const std::string& drop_prefix,
                             const std::string& reason);

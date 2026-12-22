@@ -608,3 +608,555 @@ void InMemoryItemRepository::InjectFault(FaultPoint point)
     std::lock_guard<std::mutex> lock(mutex_);
     fault_ = point;
 }
+
+namespace
+{
+const char* ConsumeReasonName(int32_t reason)
+{
+    switch (reason)
+    {
+        case CONSUME_REASON_BREAKTHROUGH:
+            return "consume:breakthrough";
+        case CONSUME_REASON_VARIANT_UNLOCK:
+            return "consume:variant_unlock";
+        case CONSUME_REASON_OTHER:
+            return "consume:other";
+        default:
+            return "consume:unspecified";
+    }
+}
+
+}
+
+ConsumeResult InMemoryItemRepository::Consume(const ConsumeRequest& request)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    ConsumeResult result;
+
+    if (!request.idempotency_key.empty())
+    {
+        auto cached = consume_idempotency_.find(request.idempotency_key);
+        if (cached != consume_idempotency_.end())
+        {
+            result = cached->second;
+            result.replayed = true;
+            return result;
+        }
+    }
+
+    const uint32_t current_version = inventory_versions_[request.steam_id];
+    result.inventory_version = current_version;
+    if (request.expected_inventory_version != 0 &&
+        request.expected_inventory_version != current_version)
+    {
+        result.error_code = ErrorCode::VERSION_CONFLICT;
+        return result;
+    }
+
+    auto inventory_it = inventory_.find(request.steam_id);
+    if (inventory_it == inventory_.end())
+    {
+        result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+        return result;
+    }
+    auto& inventory = inventory_it->second;
+
+    // 整体预校验：任一实例不存在/不属于该 item_id/数量不足，则整单失败且不落任何改动
+    std::unordered_map<std::string, uint32_t> requested;
+    for (const auto& entry : request.items)
+    {
+        if (entry.count == 0)
+        {
+            result.error_code = ErrorCode::INVALID_PARAMETER;
+            return result;
+        }
+        if (!requested.emplace(entry.instance_id, entry.count).second)
+        {
+            result.error_code = ErrorCode::INVALID_PARAMETER;
+            return result;
+        }
+
+        auto instance = inventory.find(entry.instance_id);
+        if (instance == inventory.end() || instance->second.item_id != entry.item_id)
+        {
+            result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+            return result;
+        }
+        if (instance->second.count < entry.count)
+        {
+            result.error_code = ErrorCode::ITEMS_INSUFFICIENT;
+            return result;
+        }
+    }
+
+    if (request.items.empty())
+    {
+        result.error_code = ErrorCode::INVALID_PARAMETER;
+        return result;
+    }
+
+    const uint32_t new_version = current_version + 1;
+    const std::string reason = ConsumeReasonName(request.reason);
+    for (const auto& entry : request.items)
+    {
+        auto instance = inventory.find(entry.instance_id);
+        instance->second.count -= entry.count;
+        instance->second.version += 1;
+        AppendLedgerLocked(instance->second, -static_cast<int32_t>(entry.count), reason,
+                           request.idempotency_key);
+        if (instance->second.count == 0)
+        {
+            inventory.erase(instance);
+        }
+    }
+
+    inventory_versions_[request.steam_id] = new_version;
+    result.error_code = 0;
+    result.inventory_version = new_version;
+    result.result_sig =
+        ItemSigner::ComputeConsumeSig(request.steam_id, request.reason, request.items, new_version);
+
+    if (!request.idempotency_key.empty())
+    {
+        consume_idempotency_[request.idempotency_key] = result;
+    }
+    return result;
+}
+
+MailboxPage InMemoryItemRepository::GetMailbox(uint64_t steam_id, uint32_t offset, uint32_t limit,
+                                               bool include_expired)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t now = GetCurrentTimestamp();
+
+    MailboxPage page;
+    std::vector<MailRecord> matched;
+    for (const auto& entry : mails_)
+    {
+        if (entry.second.steam_id != steam_id)
+        {
+            continue;
+        }
+        if (!include_expired && entry.second.expires_at <= now)
+        {
+            continue;
+        }
+        matched.push_back(entry.second);
+    }
+
+    std::sort(matched.begin(), matched.end(), [](const MailRecord& a, const MailRecord& b) {
+        if (a.created_at != b.created_at) return a.created_at > b.created_at;
+        return a.mail_id > b.mail_id;
+    });
+
+    page.total = static_cast<uint32_t>(matched.size());
+    const uint32_t effective_limit = limit == 0 ? 50 : limit;
+    for (uint32_t i = offset; i < matched.size() && i < offset + effective_limit; ++i)
+    {
+        page.mails.push_back(matched[i]);
+    }
+    return page;
+}
+
+ClaimResult InMemoryItemRepository::ClaimMail(uint64_t steam_id, const std::string& mail_id,
+                                              const std::string& idempotency_key)
+{
+    (void)idempotency_key;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t now = GetCurrentTimestamp();
+    ClaimResult result;
+
+    std::vector<std::string> targets;
+    if (mail_id.empty())
+    {
+        for (const auto& entry : mails_)
+        {
+            if (entry.second.steam_id == steam_id && !entry.second.claimed &&
+                !entry.second.revoked && entry.second.expires_at > now)
+            {
+                targets.push_back(entry.first);
+            }
+        }
+        std::sort(targets.begin(), targets.end(), [this](const std::string& a, const std::string& b) {
+            return mails_.at(a).created_at < mails_.at(b).created_at;
+        });
+    }
+    else
+    {
+        auto mail = mails_.find(mail_id);
+        if (mail == mails_.end() || mail->second.steam_id != steam_id)
+        {
+            result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+            return result;
+        }
+        targets.push_back(mail_id);
+    }
+
+    if (targets.empty())
+    {
+        result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+        return result;
+    }
+
+    // 逐封状态校验，任一不满足整单不领
+    for (const auto& id : targets)
+    {
+        const MailRecord& mail = mails_[id];
+        if (mail.revoked)
+        {
+            result.error_code = ErrorCode::MAIL_REVOKED;
+            return result;
+        }
+        if (mail.claimed)
+        {
+            result.error_code = ErrorCode::MAIL_ALREADY_CLAIMED;
+            return result;
+        }
+        if (!mail_id.empty() && mail.expires_at <= now)
+        {
+            result.error_code = ErrorCode::MAIL_EXPIRED;
+            return result;
+        }
+    }
+
+    // 容量预检
+    uint32_t consumable_slots = 0;
+    uint32_t warehouse_slots = 0;
+    uint32_t material_stacks = 0;
+    std::unordered_map<uint32_t, uint32_t> material_free;
+    auto inventory_it = inventory_.find(steam_id);
+    if (inventory_it != inventory_.end())
+    {
+        for (const auto& entry : inventory_it->second)
+        {
+            if (entry.second.container == ITEM_CONTAINER_MATERIAL)
+            {
+                ++material_stacks;
+                material_free[entry.second.item_id] +=
+                    entry.second.count >= ITEM_MATERIAL_STACK_LIMIT
+                        ? 0
+                        : ITEM_MATERIAL_STACK_LIMIT - entry.second.count;
+            }
+            else if (entry.second.container == ITEM_CONTAINER_CONSUMABLE)
+            {
+                ++consumable_slots;
+            }
+            else
+            {
+                ++warehouse_slots;
+            }
+        }
+    }
+
+    for (const auto& id : targets)
+    {
+        for (const auto& attachment : mails_[id].attachments)
+        {
+            if (attachment.container == ITEM_CONTAINER_MATERIAL)
+            {
+                uint32_t remaining = attachment.count;
+                auto free_it = material_free.find(attachment.item_id);
+                if (free_it != material_free.end() && free_it->second > 0)
+                {
+                    const uint32_t merged = std::min(free_it->second, remaining);
+                    free_it->second -= merged;
+                    remaining -= merged;
+                }
+                while (remaining > 0)
+                {
+                    const uint32_t stack = std::min(remaining, ITEM_MATERIAL_STACK_LIMIT);
+                    remaining -= stack;
+                    ++material_stacks;
+                    material_free[attachment.item_id] += ITEM_MATERIAL_STACK_LIMIT - stack;
+                }
+            }
+            else if (attachment.container == ITEM_CONTAINER_CONSUMABLE)
+            {
+                ++consumable_slots;
+            }
+            else
+            {
+                ++warehouse_slots;
+            }
+        }
+    }
+
+    if (consumable_slots > ITEM_CONSUMABLE_CAPACITY || warehouse_slots > ITEM_WAREHOUSE_CAPACITY ||
+        material_stacks > ITEM_MATERIAL_CAPACITY)
+    {
+        result.error_code = ErrorCode::INVENTORY_CAPACITY_EXCEEDED;
+        return result;
+    }
+
+    auto& inventory = inventory_[steam_id];
+    uint64_t sequence = 0;
+    for (const auto& id : targets)
+    {
+        MailRecord& mail = mails_[id];
+        for (const auto& attachment : mail.attachments)
+        {
+            if (attachment.container == ITEM_CONTAINER_MATERIAL)
+            {
+                uint32_t remaining = attachment.count;
+                // 先进已有材料堆，再按 999 拆新堆
+                std::vector<std::string> merged_ids;
+                for (auto& entry : inventory)
+                {
+                    if (remaining == 0)
+                    {
+                        break;
+                    }
+                    ItemInstanceRecord& stack = entry.second;
+                    if (stack.container != ITEM_CONTAINER_MATERIAL ||
+                        stack.item_id != attachment.item_id ||
+                        stack.count >= ITEM_MATERIAL_STACK_LIMIT)
+                    {
+                        continue;
+                    }
+                    const uint32_t space = ITEM_MATERIAL_STACK_LIMIT - stack.count;
+                    const uint32_t added = std::min(space, remaining);
+                    stack.count += added;
+                    stack.version += 1;
+                    remaining -= added;
+                    AppendLedgerLocked(stack, static_cast<int32_t>(added), "mail_claim",
+                                       attachment.attachment_id);
+                    result.granted_instance_ids.push_back(stack.instance_id);
+                    result.total_item_count += added;
+                }
+
+                while (remaining > 0)
+                {
+                    const uint32_t stack = std::min(remaining, ITEM_MATERIAL_STACK_LIMIT);
+                    const std::string drop_uid =
+                        "mail:" + id + ":" + attachment.attachment_id + ":" + std::to_string(sequence++);
+                    ItemInstanceRecord record = BuildInstance(
+                        steam_id, drop_uid, attachment.item_id, stack, attachment.bound, "mail", "",
+                        GetCurrentTimestamp());
+                    record.container = ITEM_CONTAINER_MATERIAL;
+                    record.season_id = attachment.season_id;
+                    record.expires_at = attachment.expires_at;
+                    inventory[record.instance_id] = record;
+                    AppendLedgerLocked(record, static_cast<int32_t>(stack), "mail_claim",
+                                       attachment.attachment_id);
+                    result.granted_instance_ids.push_back(record.instance_id);
+                    result.total_item_count += stack;
+                    remaining -= stack;
+                }
+            }
+            else
+            {
+                const std::string drop_uid =
+                    "mail:" + id + ":" + attachment.attachment_id + ":" + std::to_string(sequence++);
+                ItemInstanceRecord record = BuildInstance(steam_id, drop_uid, attachment.item_id,
+                                                          attachment.count, attachment.bound, "mail", "",
+                                                          GetCurrentTimestamp());
+                record.container = attachment.container;
+                record.season_id = attachment.season_id;
+                record.expires_at = attachment.expires_at;
+                inventory[record.instance_id] = record;
+                AppendLedgerLocked(record, static_cast<int32_t>(attachment.count), "mail_claim",
+                                   attachment.attachment_id);
+                result.granted_instance_ids.push_back(record.instance_id);
+                result.total_item_count += attachment.count;
+            }
+        }
+        mail.claimed = true;
+        inventory_versions_[steam_id] += 1;
+    }
+
+    result.error_code = 0;
+    return result;
+}
+
+RevokeResult InMemoryItemRepository::RevokeMail(const RevokeRequest& request)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    RevokeResult result;
+
+    if (!request.idempotency_key.empty())
+    {
+        auto cached = revoke_idempotency_.find(request.idempotency_key);
+        if (cached != revoke_idempotency_.end())
+        {
+            result = cached->second;
+            result.replayed = true;
+            return result;
+        }
+    }
+
+    auto mail = mails_.find(request.mail_id);
+    if (mail == mails_.end() || mail->second.steam_id != request.steam_id)
+    {
+        result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+        return result;
+    }
+    if (mail->second.claimed)
+    {
+        result.error_code = ErrorCode::MAIL_ALREADY_CLAIMED;
+        return result;
+    }
+    if (mail->second.revoked)
+    {
+        result.error_code = ErrorCode::MAIL_REVOKED;
+        return result;
+    }
+
+    mail->second.revoked = true;
+    ItemInstanceRecord audit;
+    audit.steam_id = request.steam_id;
+    audit.instance_id = "mail:" + request.mail_id;
+    audit.version = inventory_versions_[request.steam_id];
+    AppendLedgerLocked(audit, 0, "mail_revoke", request.idempotency_key);
+
+    result.error_code = 0;
+    result.revoked = true;
+    if (!request.idempotency_key.empty())
+    {
+        revoke_idempotency_[request.idempotency_key] = result;
+    }
+    return result;
+}
+
+std::vector<GateRecord> InMemoryItemRepository::GetTowerGates(uint64_t steam_id,
+                                                             const std::string& tower_id)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<GateRecord> gates;
+    for (const auto& entry : gates_)
+    {
+        if (entry.second.tower_id == tower_id &&
+            entry.first.rfind(std::to_string(steam_id) + "|", 0) == 0)
+        {
+            gates.push_back(entry.second);
+        }
+    }
+    std::sort(gates.begin(), gates.end(), [](const GateRecord& a, const GateRecord& b) {
+        return a.gate_id < b.gate_id;
+    });
+    return gates;
+}
+
+UnlockGateResult InMemoryItemRepository::UnlockTowerGate(const UnlockGateRequest& request)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    UnlockGateResult result;
+
+    if (!request.idempotency_key.empty())
+    {
+        auto cached = unlock_idempotency_.find(request.idempotency_key);
+        if (cached != unlock_idempotency_.end())
+        {
+            result = cached->second;
+            result.replayed = true;
+            return result;
+        }
+    }
+
+    const std::string key = GateKey(request.steam_id, request.tower_id, request.gate_id);
+    auto gate = gates_.find(key);
+    if (gate == gates_.end())
+    {
+        result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+        return result;
+    }
+    if (gate->second.unlocked)
+    {
+        result.error_code = ErrorCode::GATE_ALREADY_UNLOCKED;
+        result.gate = gate->second;
+        return result;
+    }
+    if (request.collected_fragments != gate->second.current_fragments)
+    {
+        result.error_code = ErrorCode::GATE_SHARD_MISMATCH;
+        result.gate = gate->second;
+        return result;
+    }
+    if (gate->second.current_fragments < TOWER_GATE_REQUIRED_FRAGMENTS)
+    {
+        result.error_code = ErrorCode::GATE_SHARD_INSUFFICIENT;
+        result.gate = gate->second;
+        return result;
+    }
+
+    gate->second.current_fragments -= TOWER_GATE_REQUIRED_FRAGMENTS;
+    gate->second.unlocked = true;
+    gate->second.unlocked_at = GetCurrentTimestamp();
+
+    ItemInstanceRecord audit;
+    audit.steam_id = request.steam_id;
+    audit.instance_id = "gate:" + request.tower_id + ":" + std::to_string(request.gate_id);
+    audit.version = inventory_versions_[request.steam_id];
+    AppendLedgerLocked(audit, -static_cast<int32_t>(TOWER_GATE_REQUIRED_FRAGMENTS),
+                       "gate_unlock", request.idempotency_key);
+
+    result.error_code = 0;
+    result.gate = gate->second;
+    if (!request.idempotency_key.empty())
+    {
+        unlock_idempotency_[request.idempotency_key] = result;
+    }
+    return result;
+}
+
+void InMemoryItemRepository::CreateMail(const MailRecord& mail)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const uint64_t now = GetCurrentTimestamp();
+
+    MailRecord record = mail;
+    if (record.created_at == 0)
+    {
+        record.created_at = now;
+    }
+    if (record.expires_at == 0)
+    {
+        record.expires_at = record.created_at + ITEM_MAIL_EXPIRE_SECONDS;
+    }
+
+    // 单账号上限 100 封：超出时把最旧的可领取邮件顺延（置为已过期），不静默丢弃新邮件
+    uint32_t claimable = 0;
+    for (const auto& entry : mails_)
+    {
+        if (entry.second.steam_id == record.steam_id && !entry.second.claimed &&
+            !entry.second.revoked && entry.second.expires_at > now)
+        {
+            ++claimable;
+        }
+    }
+    while (claimable >= ITEM_MAILBOX_CAPACITY)
+    {
+        std::string oldest;
+        uint64_t oldest_at = UINT64_MAX;
+        for (const auto& entry : mails_)
+        {
+            if (entry.second.steam_id == record.steam_id && !entry.second.claimed &&
+                !entry.second.revoked && entry.second.expires_at > now &&
+                entry.second.created_at < oldest_at)
+            {
+                oldest = entry.first;
+                oldest_at = entry.second.created_at;
+            }
+        }
+        if (oldest.empty())
+        {
+            break;
+        }
+        mails_[oldest].expires_at = now;
+        --claimable;
+    }
+
+    mails_[record.mail_id] = record;
+}
+
+GateRecord InMemoryItemRepository::AddGateFragments(uint64_t steam_id, const std::string& tower_id,
+                                                   uint32_t gate_id, uint32_t fragments)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::string key = GateKey(steam_id, tower_id, gate_id);
+    GateRecord& gate = gates_[key];
+    gate.tower_id = tower_id;
+    gate.gate_id = gate_id;
+    gate.required_fragments = TOWER_GATE_REQUIRED_FRAGMENTS;
+    gate.current_fragments += fragments;
+    return gate;
+}

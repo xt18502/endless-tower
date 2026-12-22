@@ -317,10 +317,11 @@ enum ItemContainer {
 
 // 背包/仓库中的道具堆叠视图（与 ItemInstance 并存，ItemInstance 表示可装备实例）
 //
-// 材料堆叠语义（V2 已拍板 A）：
-// - container=CONTAINER_MATERIAL 时逐实例返回，每个实例 count 恒为 1，由前端按 item_id 合并显示；
-// - instance_id 始终代表“单个实例”，不代表整堆，禁止把它当作整堆 ID 使用；
-// - 扣减按 instance_id 逐实例进行（ConsumeItems 亦是如此），不做整堆扣减。
+// 材料堆叠语义（V2 已拍板 A，按本轮实现口径更新）：
+// - container=CONTAINER_MATERIAL 时按堆叠存储，单堆上限 999，超出拆分为多个实例；
+// - 前端可按 item_id 合并显示，但 instance_id 始终代表“单个实例/单堆”，
+//   不代表整件物品的全部数量，禁止把它当作全量 ID 使用；
+// - 扣减按 instance_id 逐实例进行（ConsumeItems 亦是如此），不做跨实例整堆扣减。
 message ItemStack {
     string instance_id = 1;
     uint32 item_id = 2;
@@ -354,12 +355,16 @@ message ConsumeItemsRequest {
     repeated ConsumeItemEntry items = 2;
     ConsumeReason reason = 3;
     string idempotency_key = 4;
+    // 期望的背包版本，0 表示不校验；不匹配返回 VERSION_CONFLICT
+    uint32 inventory_version = 5;
 }
 
 message ConsumeItemsResponse {
     int32 error_code = 1;
     string result_sig = 2;
     bool replayed = 3;
+    // 扣减后的背包版本，客户端下次请求带回
+    uint32 inventory_version = 4;
 }
 
 // ==================== V2 契约增量：邮件与塔门 ====================
@@ -403,6 +408,7 @@ message GetMailboxResponse {
 
 message ClaimMailRequest {
     uint64 steam_id = 1;
+    // 指定 mail_id 领取单封；为空表示一键领取全部可领取邮件
     string mail_id = 2;
     string idempotency_key = 3;
 }
@@ -453,6 +459,8 @@ message UnlockTowerGateRequest {
     string tower_id = 2;
     uint32 gate_id = 3;
     string idempotency_key = 4;
+    // 客户端上报的已集碎片数，与服务器记录不一致返回 GATE_SHARD_MISMATCH
+    uint32 collected_fragments = 5;
 }
 
 message UnlockTowerGateResponse {

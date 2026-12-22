@@ -11,13 +11,16 @@
 #include <algorithm>
 #include <memory>
 #include <sstream>
+#include <tuple>
+#include <unordered_map>
 
 namespace
 {
 using Json = nlohmann::json;
 
 constexpr const char* kInstanceColumns =
-    "instance_id, steam_id, item_id, count, bound, slot_index, version, acquired_at, source, run_id, drop_uid";
+    "instance_id, steam_id, item_id, count, bound, slot_index, version, acquired_at, source, run_id, "
+    "drop_uid, container, season_id, expires_at";
 
 std::string Escape(DBConnection* conn, const std::string& value)
 {
@@ -38,6 +41,9 @@ ItemInstanceRecord ReadInstance(MYSQL_ROW row)
     record.source = row[8] ? row[8] : "";
     record.run_id = row[9] ? row[9] : "";
     record.drop_uid = row[10] ? row[10] : "";
+    record.container = row[11] ? static_cast<uint32_t>(std::stoul(row[11])) : 0;
+    record.season_id = row[12] ? row[12] : "";
+    record.expires_at = row[13] ? std::stoull(row[13]) : 0;
     return record;
 }
 
@@ -144,7 +150,8 @@ bool InsertInstance(DBConnection* conn, const ItemInstanceRecord& record)
         << Escape(conn, record.instance_id) << ", " << record.steam_id << ", " << record.item_id << ", "
         << record.count << ", " << (record.bound ? 1 : 0) << ", " << record.slot_index << ", "
         << record.version << ", " << record.acquired_at << ", " << Escape(conn, record.source) << ", "
-        << Escape(conn, record.run_id) << ", " << Escape(conn, record.drop_uid) << ")";
+        << Escape(conn, record.run_id) << ", " << Escape(conn, record.drop_uid) << ", "
+        << record.container << ", " << Escape(conn, record.season_id) << ", " << record.expires_at << ")";
     return conn->Execute(sql.str());
 }
 
@@ -982,4 +989,1171 @@ EquipResult MySqlItemRepository::Equip(const EquipRequest& request)
 EquipResult MySqlItemRepository::Unequip(const EquipRequest& request)
 {
     return UpdateSlot(request, -1);
+}
+
+namespace
+{
+const char* MySqlConsumeReasonName(int32_t reason)
+{
+    switch (reason)
+    {
+        case CONSUME_REASON_BREAKTHROUGH:
+            return "consume:breakthrough";
+        case CONSUME_REASON_VARIANT_UNLOCK:
+            return "consume:variant_unlock";
+        case CONSUME_REASON_OTHER:
+            return "consume:other";
+        default:
+            return "consume:unspecified";
+    }
+}
+
+std::string ConsumeToJson(const ConsumeResult& result)
+{
+    Json json = {
+        {"error_code", result.error_code},
+        {"result_sig", result.result_sig},
+        {"inventory_version", result.inventory_version},
+    };
+    return json.dump();
+}
+
+ConsumeResult ConsumeFromJson(const std::string& payload)
+{
+    ConsumeResult result;
+    Json json = Json::parse(payload, nullptr, false);
+    if (json.is_discarded())
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    result.error_code = json.value("error_code", 0);
+    result.result_sig = json.value("result_sig", std::string());
+    result.inventory_version = json.value("inventory_version", 0u);
+    return result;
+}
+
+std::string RevokeToJson(const RevokeResult& result)
+{
+    Json json = {{"error_code", result.error_code}, {"revoked", result.revoked}};
+    return json.dump();
+}
+
+std::string UnlockToJson(const UnlockGateResult& result)
+{
+    Json json = {
+        {"error_code", result.error_code},
+        {"tower_id", result.gate.tower_id},
+        {"gate_id", result.gate.gate_id},
+        {"required_fragments", result.gate.required_fragments},
+        {"current_fragments", result.gate.current_fragments},
+        {"unlocked", result.gate.unlocked},
+        {"unlocked_at", result.gate.unlocked_at},
+    };
+    return json.dump();
+}
+
+UnlockGateResult UnlockFromJson(const std::string& payload)
+{
+    UnlockGateResult result;
+    Json json = Json::parse(payload, nullptr, false);
+    if (json.is_discarded())
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    result.error_code = json.value("error_code", 0);
+    result.gate.tower_id = json.value("tower_id", std::string());
+    result.gate.gate_id = json.value("gate_id", 0u);
+    result.gate.required_fragments = json.value("required_fragments", TOWER_GATE_REQUIRED_FRAGMENTS);
+    result.gate.current_fragments = json.value("current_fragments", 0u);
+    result.gate.unlocked = json.value("unlocked", false);
+    result.gate.unlocked_at = json.value("unlocked_at", 0ull);
+    return result;
+}
+
+bool LockInventoryVersion(DBConnection* conn, uint64_t steam_id, uint32_t& version)
+{
+    const std::string insert_sql =
+        "INSERT IGNORE INTO player_inventory_version (steam_id, version) VALUES (" +
+        std::to_string(steam_id) + ", 0)";
+    if (!conn->Execute(insert_sql))
+    {
+        return false;
+    }
+
+    const std::string sql = "SELECT version FROM player_inventory_version WHERE steam_id = " +
+                            std::to_string(steam_id) + " FOR UPDATE";
+    if (!conn->Query(sql))
+    {
+        return false;
+    }
+    MYSQL_RES* result = conn->GetResult();
+    if (result == nullptr)
+    {
+        return false;
+    }
+    MYSQL_ROW row = mysql_fetch_row(result);
+    version = row != nullptr && row[0] != nullptr ? static_cast<uint32_t>(std::stoul(row[0])) : 0;
+    mysql_free_result(result);
+    return true;
+}
+
+bool SaveInventoryVersion(DBConnection* conn, uint64_t steam_id, uint32_t version)
+{
+    const std::string sql =
+        "INSERT INTO player_inventory_version (steam_id, version) VALUES (" +
+        std::to_string(steam_id) + ", " + std::to_string(version) +
+        ") ON DUPLICATE KEY UPDATE version = VALUES(version)";
+    return conn->Execute(sql);
+}
+
+MailRecord ReadMailRow(MYSQL_ROW row)
+{
+    MailRecord mail;
+    mail.mail_id = row[0] ? row[0] : "";
+    mail.sender = row[1] ? row[1] : "";
+    mail.title = row[2] ? row[2] : "";
+    mail.mail_type = row[3] ? static_cast<uint32_t>(std::stoul(row[3])) : 0;
+    mail.created_at = row[4] ? std::stoull(row[4]) : 0;
+    mail.expires_at = row[5] ? std::stoull(row[5]) : 0;
+    mail.claimed = row[6] != nullptr && std::string(row[6]) == "1";
+    mail.revoked = row[7] != nullptr && std::string(row[7]) == "1";
+    return mail;
+}
+
+bool LoadAttachments(DBConnection* conn, MailRecord& mail)
+{
+    const std::string sql =
+        "SELECT attachment_id, item_id, count, bound, container, season_id, expires_at, "
+        "granted_instance_id FROM mail_attachment WHERE mail_id = " + Escape(conn, mail.mail_id) +
+        " ORDER BY attachment_id";
+    if (!conn->Query(sql))
+    {
+        return false;
+    }
+    MYSQL_RES* result = conn->GetResult();
+    if (result == nullptr)
+    {
+        return false;
+    }
+    MYSQL_ROW row = nullptr;
+    while ((row = mysql_fetch_row(result)) != nullptr)
+    {
+        MailAttachmentRecord attachment;
+        attachment.attachment_id = row[0] ? row[0] : "";
+        attachment.item_id = row[1] ? static_cast<uint32_t>(std::stoul(row[1])) : 0;
+        attachment.count = row[2] ? static_cast<uint32_t>(std::stoul(row[2])) : 0;
+        attachment.bound = row[3] != nullptr && std::string(row[3]) == "1";
+        attachment.container = row[4] ? static_cast<uint32_t>(std::stoul(row[4])) : 1;
+        attachment.season_id = row[5] ? row[5] : "";
+        attachment.expires_at = row[6] ? std::stoull(row[6]) : 0;
+        attachment.granted_instance_id = row[7] ? row[7] : "";
+        mail.attachments.push_back(attachment);
+    }
+    mysql_free_result(result);
+    return true;
+}
+}
+
+ConsumeResult MySqlItemRepository::Consume(const ConsumeRequest& request)
+{
+    ConsumeResult result;
+    if (request.items.empty())
+    {
+        result.error_code = ErrorCode::INVALID_PARAMETER;
+        return result;
+    }
+
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    if (!request.idempotency_key.empty())
+    {
+        std::string operation;
+        std::string payload;
+        if (ReadIdempotency(conn.get(), request.idempotency_key, operation, payload) &&
+            operation == "consume")
+        {
+            result = ConsumeFromJson(payload);
+            result.replayed = true;
+            return result;
+        }
+    }
+
+    if (!conn->Execute("START TRANSACTION"))
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    uint32_t version = 0;
+    if (!LockInventoryVersion(conn.get(), request.steam_id, version))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    result.inventory_version = version;
+
+    if (request.expected_inventory_version != 0 && request.expected_inventory_version != version)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::VERSION_CONFLICT;
+        return result;
+    }
+
+    struct LockedItem
+    {
+        std::string instance_id;
+        uint32_t item_id = 0;
+        uint32_t count = 0;
+        uint32_t version = 0;
+    };
+
+    std::vector<LockedItem> locked;
+    std::unordered_map<std::string, uint32_t> seen;
+    for (const auto& entry : request.items)
+    {
+        if (entry.count == 0 || !seen.emplace(entry.instance_id, entry.count).second)
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::INVALID_PARAMETER;
+            return result;
+        }
+
+        const std::string sql =
+            "SELECT instance_id, item_id, count, version FROM item_instance WHERE steam_id = " +
+            std::to_string(request.steam_id) + " AND instance_id = " + Escape(conn.get(), entry.instance_id) +
+            " FOR UPDATE";
+        if (!conn->Query(sql))
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::DATABASE_ERROR;
+            return result;
+        }
+        MYSQL_RES* query_result = conn->GetResult();
+        if (query_result == nullptr)
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::DATABASE_ERROR;
+            return result;
+        }
+        MYSQL_ROW row = mysql_fetch_row(query_result);
+        LockedItem item;
+        bool found = false;
+        if (row != nullptr)
+        {
+            item.instance_id = row[0] ? row[0] : "";
+            item.item_id = row[1] ? static_cast<uint32_t>(std::stoul(row[1])) : 0;
+            item.count = row[2] ? static_cast<uint32_t>(std::stoul(row[2])) : 0;
+            item.version = row[3] ? static_cast<uint32_t>(std::stoul(row[3])) : 0;
+            found = true;
+        }
+        mysql_free_result(query_result);
+
+        if (!found || item.item_id != entry.item_id)
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+            return result;
+        }
+        if (item.count < entry.count)
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::ITEMS_INSUFFICIENT;
+            return result;
+        }
+        locked.push_back(item);
+    }
+
+    const uint32_t new_version = version + 1;
+    const std::string reason = MySqlConsumeReasonName(request.reason);
+    for (size_t i = 0; i < request.items.size(); ++i)
+    {
+        const auto& entry = request.items[i];
+        const auto& item = locked[i];
+        const uint32_t remaining = item.count - entry.count;
+        std::ostringstream update;
+        if (remaining == 0)
+        {
+            update << "DELETE FROM item_instance WHERE steam_id = " << request.steam_id
+                   << " AND instance_id = " << Escape(conn.get(), entry.instance_id);
+        }
+        else
+        {
+            update << "UPDATE item_instance SET count = " << remaining
+                   << ", version = " << (item.version + 1) << " WHERE steam_id = "
+                   << request.steam_id << " AND instance_id = " << Escape(conn.get(), entry.instance_id);
+        }
+        if (!conn->Execute(update.str()))
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::DATABASE_ERROR;
+            return result;
+        }
+
+        ItemInstanceRecord ledger_instance;
+        ledger_instance.steam_id = request.steam_id;
+        ledger_instance.instance_id = entry.instance_id;
+        ledger_instance.item_id = entry.item_id;
+        ledger_instance.version = item.version + 1;
+        if (!InsertLedger(conn.get(), ledger_instance, -static_cast<int32_t>(entry.count), reason,
+                          request.idempotency_key))
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::DATABASE_ERROR;
+            return result;
+        }
+    }
+
+    if (!SaveInventoryVersion(conn.get(), request.steam_id, new_version))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    result.error_code = 0;
+    result.inventory_version = new_version;
+    result.result_sig =
+        ItemSigner::ComputeConsumeSig(request.steam_id, request.reason, request.items, new_version);
+
+    if (!request.idempotency_key.empty() &&
+        !SaveIdempotency(conn.get(), request.idempotency_key, "consume", ConsumeToJson(result)))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    if (!conn->Execute("COMMIT"))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    return result;
+}
+
+MailboxPage MySqlItemRepository::GetMailbox(uint64_t steam_id, uint32_t offset, uint32_t limit,
+                                            bool include_expired)
+{
+    MailboxPage page;
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return page;
+    }
+
+    const std::string where = " FROM item_mail WHERE steam_id = " + std::to_string(steam_id) +
+                              (include_expired ? "" : " AND expires_at > " +
+                                                          std::to_string(GetCurrentTimestamp()));
+
+    if (conn->Query("SELECT COUNT(*)" + where))
+    {
+        MYSQL_RES* count_result = conn->GetResult();
+        if (count_result != nullptr)
+        {
+            MYSQL_ROW row = mysql_fetch_row(count_result);
+            page.total = row != nullptr && row[0] != nullptr ? static_cast<uint32_t>(std::stoul(row[0])) : 0;
+            mysql_free_result(count_result);
+        }
+    }
+
+    const uint32_t effective_limit = limit == 0 ? 50 : limit;
+    const std::string sql =
+        "SELECT mail_id, sender, title, mail_type, created_at, expires_at, claimed, revoked" + where +
+        " ORDER BY created_at DESC, mail_id DESC LIMIT " + std::to_string(effective_limit) +
+        " OFFSET " + std::to_string(offset);
+    if (!conn->Query(sql))
+    {
+        return page;
+    }
+    MYSQL_RES* result = conn->GetResult();
+    if (result == nullptr)
+    {
+        return page;
+    }
+    MYSQL_ROW row = nullptr;
+    while ((row = mysql_fetch_row(result)) != nullptr)
+    {
+        page.mails.push_back(ReadMailRow(row));
+    }
+    mysql_free_result(result);
+
+    // 先读完结果集再查附件，避免同一连接上的嵌套查询打断游标
+    for (auto& mail : page.mails)
+    {
+        LoadAttachments(conn.get(), mail);
+    }
+    return page;
+}
+
+ClaimResult MySqlItemRepository::ClaimMail(uint64_t steam_id, const std::string& mail_id,
+                                           const std::string& idempotency_key)
+{
+    (void)idempotency_key;
+    ClaimResult result;
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    if (!conn->Execute("START TRANSACTION"))
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    uint32_t inventory_version = 0;
+    if (!LockInventoryVersion(conn.get(), steam_id, inventory_version))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    const uint64_t now = GetCurrentTimestamp();
+    std::string where = " WHERE steam_id = " + std::to_string(steam_id);
+    if (mail_id.empty())
+    {
+        where += " AND claimed = 0 AND revoked = 0 AND expires_at > " + std::to_string(now) +
+                 " ORDER BY created_at ASC FOR UPDATE";
+    }
+    else
+    {
+        where += " AND mail_id = " + Escape(conn.get(), mail_id) + " FOR UPDATE";
+    }
+
+    std::vector<MailRecord> mails;
+    if (!conn->Query("SELECT mail_id, sender, title, mail_type, created_at, expires_at, claimed, revoked "
+                "FROM item_mail" + where))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    MYSQL_RES* result_set = conn->GetResult();
+    if (result_set == nullptr)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    MYSQL_ROW row = nullptr;
+    while ((row = mysql_fetch_row(result_set)) != nullptr)
+    {
+        mails.push_back(ReadMailRow(row));
+    }
+    mysql_free_result(result_set);
+
+    for (auto& mail : mails)
+    {
+        LoadAttachments(conn.get(), mail);
+    }
+
+    if (mails.empty())
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+        return result;
+    }
+
+    for (const auto& mail : mails)
+    {
+        if (mail.revoked)
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::MAIL_REVOKED;
+            return result;
+        }
+        if (mail.claimed)
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::MAIL_ALREADY_CLAIMED;
+            return result;
+        }
+        if (!mail_id.empty() && mail.expires_at <= now)
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::MAIL_EXPIRED;
+            return result;
+        }
+    }
+
+    // 容量预检
+    uint32_t consumable_slots = 0;
+    uint32_t warehouse_slots = 0;
+    uint32_t material_stacks = 0;
+    std::unordered_map<uint32_t, uint32_t> material_free;
+    if (conn->Query("SELECT item_id, count, container FROM item_instance WHERE steam_id = " +
+                    std::to_string(steam_id) + " FOR UPDATE"))
+    {
+        MYSQL_RES* inventory_result = conn->GetResult();
+        if (inventory_result != nullptr)
+        {
+            while ((row = mysql_fetch_row(inventory_result)) != nullptr)
+            {
+                const uint32_t item_id = row[0] ? static_cast<uint32_t>(std::stoul(row[0])) : 0;
+                const uint32_t count = row[1] ? static_cast<uint32_t>(std::stoul(row[1])) : 0;
+                const uint32_t container = row[2] ? static_cast<uint32_t>(std::stoul(row[2])) : 0;
+                if (container == ITEM_CONTAINER_MATERIAL)
+                {
+                    ++material_stacks;
+                    material_free[item_id] +=
+                        count >= ITEM_MATERIAL_STACK_LIMIT ? 0 : ITEM_MATERIAL_STACK_LIMIT - count;
+                }
+                else if (container == ITEM_CONTAINER_CONSUMABLE)
+                {
+                    ++consumable_slots;
+                }
+                else
+                {
+                    ++warehouse_slots;
+                }
+            }
+            mysql_free_result(inventory_result);
+        }
+    }
+
+    for (const auto& mail : mails)
+    {
+        for (const auto& attachment : mail.attachments)
+        {
+            if (attachment.container == ITEM_CONTAINER_MATERIAL)
+            {
+                uint32_t remaining = attachment.count;
+                auto free_it = material_free.find(attachment.item_id);
+                if (free_it != material_free.end() && free_it->second > 0)
+                {
+                    const uint32_t merged = std::min(free_it->second, remaining);
+                    free_it->second -= merged;
+                    remaining -= merged;
+                }
+                while (remaining > 0)
+                {
+                    const uint32_t stack = std::min(remaining, ITEM_MATERIAL_STACK_LIMIT);
+                    remaining -= stack;
+                    ++material_stacks;
+                    material_free[attachment.item_id] += ITEM_MATERIAL_STACK_LIMIT - stack;
+                }
+            }
+            else if (attachment.container == ITEM_CONTAINER_CONSUMABLE)
+            {
+                ++consumable_slots;
+            }
+            else
+            {
+                ++warehouse_slots;
+            }
+        }
+    }
+
+    if (consumable_slots > ITEM_CONSUMABLE_CAPACITY || warehouse_slots > ITEM_WAREHOUSE_CAPACITY ||
+        material_stacks > ITEM_MATERIAL_CAPACITY)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::INVENTORY_CAPACITY_EXCEEDED;
+        return result;
+    }
+
+    // 入包
+    uint64_t sequence = 0;
+    for (auto& mail : mails)
+    {
+        for (const auto& attachment : mail.attachments)
+        {
+            if (attachment.container == ITEM_CONTAINER_MATERIAL)
+            {
+                uint32_t remaining = attachment.count;
+                if (conn->Query("SELECT instance_id, count, version FROM item_instance WHERE steam_id = " +
+                                std::to_string(steam_id) + " AND container = " +
+                                std::to_string(ITEM_CONTAINER_MATERIAL) + " AND item_id = " +
+                                std::to_string(attachment.item_id) + " AND count < " +
+                                std::to_string(ITEM_MATERIAL_STACK_LIMIT) +
+                                " ORDER BY acquired_at ASC FOR UPDATE"))
+                {
+                    MYSQL_RES* stack_result = conn->GetResult();
+                    std::vector<std::tuple<std::string, uint32_t, uint32_t>> stacks;
+                    if (stack_result != nullptr)
+                    {
+                        while ((row = mysql_fetch_row(stack_result)) != nullptr)
+                        {
+                            stacks.emplace_back(row[0] ? row[0] : "",
+                                                row[1] ? static_cast<uint32_t>(std::stoul(row[1])) : 0,
+                                                row[2] ? static_cast<uint32_t>(std::stoul(row[2])) : 0);
+                        }
+                        mysql_free_result(stack_result);
+                    }
+
+                    for (const auto& stack : stacks)
+                    {
+                        if (remaining == 0)
+                        {
+                            break;
+                        }
+                        const uint32_t current = std::get<1>(stack);
+                        const uint32_t added = std::min(ITEM_MATERIAL_STACK_LIMIT - current, remaining);
+                        if (added == 0)
+                        {
+                            continue;
+                        }
+                        std::ostringstream update;
+                        update << "UPDATE item_instance SET count = " << (current + added)
+                               << ", version = " << (std::get<2>(stack) + 1) << " WHERE instance_id = "
+                               << Escape(conn.get(), std::get<0>(stack));
+                        if (!conn->Execute(update.str()))
+                        {
+                            conn->Execute("ROLLBACK");
+                            result.error_code = ErrorCode::DATABASE_ERROR;
+                            return result;
+                        }
+                        ItemInstanceRecord ledger_instance;
+                        ledger_instance.steam_id = steam_id;
+                        ledger_instance.instance_id = std::get<0>(stack);
+                        ledger_instance.item_id = attachment.item_id;
+                        ledger_instance.version = std::get<2>(stack) + 1;
+                        InsertLedger(conn.get(), ledger_instance, static_cast<int32_t>(added),
+                                     "mail_claim", attachment.attachment_id);
+                        result.granted_instance_ids.push_back(std::get<0>(stack));
+                        result.total_item_count += added;
+                        remaining -= added;
+                    }
+                }
+
+                while (remaining > 0)
+                {
+                    const uint32_t stack = std::min(remaining, ITEM_MATERIAL_STACK_LIMIT);
+                    const std::string drop_uid = "mail:" + mail.mail_id + ":" +
+                                                 attachment.attachment_id + ":" +
+                                                 std::to_string(sequence++);
+                    ItemInstanceRecord record =
+                        BuildInstance(steam_id, drop_uid, attachment.item_id, stack, attachment.bound,
+                                      "mail", "");
+                    record.container = ITEM_CONTAINER_MATERIAL;
+                    record.season_id = attachment.season_id;
+                    record.expires_at = attachment.expires_at;
+                    if (!InsertInstance(conn.get(), record))
+                    {
+                        conn->Execute("ROLLBACK");
+                        result.error_code = ErrorCode::DATABASE_ERROR;
+                        return result;
+                    }
+                    InsertLedger(conn.get(), record, static_cast<int32_t>(stack), "mail_claim",
+                                 attachment.attachment_id);
+                    result.granted_instance_ids.push_back(record.instance_id);
+                    result.total_item_count += stack;
+                    remaining -= stack;
+                }
+            }
+            else
+            {
+                const std::string drop_uid = "mail:" + mail.mail_id + ":" +
+                                             attachment.attachment_id + ":" +
+                                             std::to_string(sequence++);
+                ItemInstanceRecord record =
+                    BuildInstance(steam_id, drop_uid, attachment.item_id, attachment.count,
+                                  attachment.bound, "mail", "");
+                record.container = attachment.container;
+                record.season_id = attachment.season_id;
+                record.expires_at = attachment.expires_at;
+                if (!InsertInstance(conn.get(), record))
+                {
+                    conn->Execute("ROLLBACK");
+                    result.error_code = ErrorCode::DATABASE_ERROR;
+                    return result;
+                }
+                InsertLedger(conn.get(), record, static_cast<int32_t>(attachment.count), "mail_claim",
+                             attachment.attachment_id);
+                result.granted_instance_ids.push_back(record.instance_id);
+                result.total_item_count += attachment.count;
+            }
+        }
+
+        const std::string update_mail =
+            "UPDATE item_mail SET claimed = 1, claimed_at = " + std::to_string(now) +
+            " WHERE mail_id = " + Escape(conn.get(), mail.mail_id);
+        if (!conn->Execute(update_mail))
+        {
+            conn->Execute("ROLLBACK");
+            result.error_code = ErrorCode::DATABASE_ERROR;
+            return result;
+        }
+
+    }
+
+    if (!SaveInventoryVersion(conn.get(), steam_id,
+                              inventory_version + static_cast<uint32_t>(mails.size())))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    if (!conn->Execute("COMMIT"))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    result.error_code = 0;
+    return result;
+}
+
+RevokeResult MySqlItemRepository::RevokeMail(const RevokeRequest& request)
+{
+    RevokeResult result;
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    if (!request.idempotency_key.empty())
+    {
+        std::string operation;
+        std::string payload;
+        if (ReadIdempotency(conn.get(), request.idempotency_key, operation, payload) &&
+            operation == "mail_revoke")
+        {
+            Json json = Json::parse(payload, nullptr, false);
+            if (!json.is_discarded())
+            {
+                result.error_code = json.value("error_code", 0);
+                result.revoked = json.value("revoked", false);
+                result.replayed = true;
+                return result;
+            }
+        }
+    }
+
+    if (!conn->Execute("START TRANSACTION"))
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    const std::string sql =
+        "SELECT claimed, revoked FROM item_mail WHERE mail_id = " + Escape(conn.get(), request.mail_id) +
+        " AND steam_id = " + std::to_string(request.steam_id) + " FOR UPDATE";
+    if (!conn->Query(sql))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    MYSQL_RES* query_result = conn->GetResult();
+    if (query_result == nullptr)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    MYSQL_ROW row = mysql_fetch_row(query_result);
+    bool found = false;
+    bool claimed = false;
+    bool revoked = false;
+    if (row != nullptr)
+    {
+        claimed = row[0] != nullptr && std::string(row[0]) == "1";
+        revoked = row[1] != nullptr && std::string(row[1]) == "1";
+        found = true;
+    }
+    mysql_free_result(query_result);
+
+    if (!found)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+        return result;
+    }
+    if (claimed)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::MAIL_ALREADY_CLAIMED;
+        return result;
+    }
+    if (revoked)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::MAIL_REVOKED;
+        return result;
+    }
+
+    if (!conn->Execute("UPDATE item_mail SET revoked = 1 WHERE mail_id = " +
+                       Escape(conn.get(), request.mail_id)))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    ItemInstanceRecord audit;
+    audit.steam_id = request.steam_id;
+    audit.instance_id = "mail:" + request.mail_id;
+    if (!InsertLedger(conn.get(), audit, 0, "mail_revoke", request.idempotency_key))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    result.error_code = 0;
+    result.revoked = true;
+    if (!request.idempotency_key.empty() &&
+        !SaveIdempotency(conn.get(), request.idempotency_key, "mail_revoke", RevokeToJson(result)))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    if (!conn->Execute("COMMIT"))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    return result;
+}
+
+std::vector<GateRecord> MySqlItemRepository::GetTowerGates(uint64_t steam_id,
+                                                          const std::string& tower_id)
+{
+    std::vector<GateRecord> gates;
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return gates;
+    }
+
+    const std::string sql =
+        "SELECT tower_id, gate_id, required_fragments, current_fragments, unlocked, unlocked_at "
+        "FROM tower_gate_unlock WHERE steam_id = " + std::to_string(steam_id) +
+        " AND tower_id = " + Escape(conn.get(), tower_id) + " ORDER BY gate_id";
+    if (!conn->Query(sql))
+    {
+        return gates;
+    }
+    MYSQL_RES* result = conn->GetResult();
+    if (result == nullptr)
+    {
+        return gates;
+    }
+    MYSQL_ROW row = nullptr;
+    while ((row = mysql_fetch_row(result)) != nullptr)
+    {
+        GateRecord gate;
+        gate.tower_id = row[0] ? row[0] : "";
+        gate.gate_id = row[1] ? static_cast<uint32_t>(std::stoul(row[1])) : 0;
+        gate.required_fragments = row[2] ? static_cast<uint32_t>(std::stoul(row[2])) : 0;
+        gate.current_fragments = row[3] ? static_cast<uint32_t>(std::stoul(row[3])) : 0;
+        gate.unlocked = row[4] != nullptr && std::string(row[4]) == "1";
+        gate.unlocked_at = row[5] ? std::stoull(row[5]) : 0;
+        gates.push_back(gate);
+    }
+    mysql_free_result(result);
+    return gates;
+}
+
+UnlockGateResult MySqlItemRepository::UnlockTowerGate(const UnlockGateRequest& request)
+{
+    UnlockGateResult result;
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    if (!request.idempotency_key.empty())
+    {
+        std::string operation;
+        std::string payload;
+        if (ReadIdempotency(conn.get(), request.idempotency_key, operation, payload) &&
+            operation == "gate_unlock")
+        {
+            result = UnlockFromJson(payload);
+            result.replayed = true;
+            return result;
+        }
+    }
+
+    if (!conn->Execute("START TRANSACTION"))
+    {
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    const std::string sql =
+        "SELECT tower_id, gate_id, required_fragments, current_fragments, unlocked, unlocked_at "
+        "FROM tower_gate_unlock WHERE steam_id = " + std::to_string(request.steam_id) +
+        " AND tower_id = " + Escape(conn.get(), request.tower_id) +
+        " AND gate_id = " + std::to_string(request.gate_id) + " FOR UPDATE";
+    if (!conn->Query(sql))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    MYSQL_RES* query_result = conn->GetResult();
+    if (query_result == nullptr)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    MYSQL_ROW row = mysql_fetch_row(query_result);
+    bool found = false;
+    GateRecord gate;
+    if (row != nullptr)
+    {
+        gate.tower_id = row[0] ? row[0] : "";
+        gate.gate_id = row[1] ? static_cast<uint32_t>(std::stoul(row[1])) : 0;
+        gate.required_fragments = row[2] ? static_cast<uint32_t>(std::stoul(row[2])) : 0;
+        gate.current_fragments = row[3] ? static_cast<uint32_t>(std::stoul(row[3])) : 0;
+        gate.unlocked = row[4] != nullptr && std::string(row[4]) == "1";
+        gate.unlocked_at = row[5] ? std::stoull(row[5]) : 0;
+        found = true;
+    }
+    mysql_free_result(query_result);
+
+    if (!found)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::RESOURCE_NOT_FOUND;
+        return result;
+    }
+    if (gate.unlocked)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::GATE_ALREADY_UNLOCKED;
+        result.gate = gate;
+        return result;
+    }
+    if (request.collected_fragments != gate.current_fragments)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::GATE_SHARD_MISMATCH;
+        result.gate = gate;
+        return result;
+    }
+    if (gate.current_fragments < TOWER_GATE_REQUIRED_FRAGMENTS)
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::GATE_SHARD_INSUFFICIENT;
+        result.gate = gate;
+        return result;
+    }
+
+    gate.current_fragments -= TOWER_GATE_REQUIRED_FRAGMENTS;
+    gate.unlocked = true;
+    gate.unlocked_at = GetCurrentTimestamp();
+
+    const std::string update =
+        "UPDATE tower_gate_unlock SET current_fragments = " + std::to_string(gate.current_fragments) +
+        ", unlocked = 1, unlocked_at = " + std::to_string(gate.unlocked_at) +
+        " WHERE steam_id = " + std::to_string(request.steam_id) +
+        " AND tower_id = " + Escape(conn.get(), request.tower_id) +
+        " AND gate_id = " + std::to_string(request.gate_id);
+    if (!conn->Execute(update))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    ItemInstanceRecord audit;
+    audit.steam_id = request.steam_id;
+    audit.instance_id = "gate:" + request.tower_id + ":" + std::to_string(request.gate_id);
+    if (!InsertLedger(conn.get(), audit, -static_cast<int32_t>(TOWER_GATE_REQUIRED_FRAGMENTS),
+                      "gate_unlock", request.idempotency_key))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    result.error_code = 0;
+    result.gate = gate;
+    if (!request.idempotency_key.empty() &&
+        !SaveIdempotency(conn.get(), request.idempotency_key, "gate_unlock", UnlockToJson(result)))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+
+    if (!conn->Execute("COMMIT"))
+    {
+        conn->Execute("ROLLBACK");
+        result.error_code = ErrorCode::DATABASE_ERROR;
+        return result;
+    }
+    return result;
+}
+
+void MySqlItemRepository::CreateMail(const MailRecord& mail)
+{
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return;
+    }
+
+    const uint64_t now = GetCurrentTimestamp();
+    const uint64_t expires_at =
+        mail.expires_at == 0 ? (mail.created_at == 0 ? now : mail.created_at) + ITEM_MAIL_EXPIRE_SECONDS
+                             : mail.expires_at;
+    const uint64_t created_at = mail.created_at == 0 ? now : mail.created_at;
+
+    if (!conn->Execute("START TRANSACTION"))
+    {
+        return;
+    }
+
+    std::ostringstream insert_mail;
+    insert_mail << "INSERT INTO item_mail (mail_id, steam_id, sender, title, mail_type, claimed, revoked, "
+                   "created_at, expires_at) VALUES ("
+                << Escape(conn.get(), mail.mail_id) << ", " << mail.steam_id << ", "
+                << Escape(conn.get(), mail.sender) << ", " << Escape(conn.get(), mail.title) << ", "
+                << mail.mail_type << ", 0, 0, " << created_at << ", " << expires_at << ")";
+    if (!conn->Execute(insert_mail.str()))
+    {
+        conn->Execute("ROLLBACK");
+        return;
+    }
+
+    for (const auto& attachment : mail.attachments)
+    {
+        std::ostringstream insert_attachment;
+        insert_attachment
+            << "INSERT INTO mail_attachment (attachment_id, mail_id, item_id, count, bound, container, "
+               "season_id, expires_at, created_at) VALUES ("
+            << Escape(conn.get(), attachment.attachment_id) << ", "
+            << Escape(conn.get(), mail.mail_id) << ", " << attachment.item_id << ", "
+            << attachment.count << ", " << (attachment.bound ? 1 : 0) << ", " << attachment.container
+            << ", " << Escape(conn.get(), attachment.season_id) << ", " << attachment.expires_at << ", "
+            << now << ")";
+        if (!conn->Execute(insert_attachment.str()))
+        {
+            conn->Execute("ROLLBACK");
+            return;
+        }
+    }
+
+    // 100 封上限：超出时把最旧可领取邮件置为已过期（顺延），新邮件保留
+    while (true)
+    {
+        const std::string count_sql =
+            "SELECT COUNT(*) FROM item_mail WHERE steam_id = " + std::to_string(mail.steam_id) +
+            " AND claimed = 0 AND revoked = 0 AND expires_at > " + std::to_string(now);
+        if (!conn->Query(count_sql))
+        {
+            break;
+        }
+        MYSQL_RES* count_result = conn->GetResult();
+        uint32_t claimable = 0;
+        if (count_result != nullptr)
+        {
+            MYSQL_ROW row = mysql_fetch_row(count_result);
+            claimable = row != nullptr && row[0] != nullptr ? static_cast<uint32_t>(std::stoul(row[0])) : 0;
+            mysql_free_result(count_result);
+        }
+        if (claimable < ITEM_MAILBOX_CAPACITY)
+        {
+            break;
+        }
+
+        const std::string oldest_sql =
+            "SELECT mail_id FROM item_mail WHERE steam_id = " + std::to_string(mail.steam_id) +
+            " AND claimed = 0 AND revoked = 0 AND expires_at > " + std::to_string(now) +
+            " ORDER BY created_at ASC LIMIT 1 FOR UPDATE";
+        if (!conn->Query(oldest_sql))
+        {
+            break;
+        }
+        MYSQL_RES* oldest_result = conn->GetResult();
+        std::string oldest;
+        if (oldest_result != nullptr)
+        {
+            MYSQL_ROW row = mysql_fetch_row(oldest_result);
+            if (row != nullptr && row[0] != nullptr)
+            {
+                oldest = row[0];
+            }
+            mysql_free_result(oldest_result);
+        }
+        if (oldest.empty())
+        {
+            break;
+        }
+        if (!conn->Execute("UPDATE item_mail SET expires_at = " + std::to_string(now) +
+                           " WHERE mail_id = " + Escape(conn.get(), oldest)))
+        {
+            break;
+        }
+    }
+
+    conn->Execute("COMMIT");
+}
+
+GateRecord MySqlItemRepository::AddGateFragments(uint64_t steam_id, const std::string& tower_id,
+                                                 uint32_t gate_id, uint32_t fragments)
+{
+    GateRecord gate;
+    gate.tower_id = tower_id;
+    gate.gate_id = gate_id;
+    gate.required_fragments = TOWER_GATE_REQUIRED_FRAGMENTS;
+
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return gate;
+    }
+
+    const uint64_t now = GetCurrentTimestamp();
+    std::ostringstream upsert;
+    upsert << "INSERT INTO tower_gate_unlock (steam_id, tower_id, gate_id, current_fragments, "
+              "required_fragments, unlocked, unlocked_at, updated_at) VALUES ("
+           << steam_id << ", " << Escape(conn.get(), tower_id) << ", " << gate_id << ", " << fragments
+           << ", " << TOWER_GATE_REQUIRED_FRAGMENTS << ", 0, 0, " << now << ") "
+           << "ON DUPLICATE KEY UPDATE current_fragments = current_fragments + VALUES(current_fragments), "
+           << "updated_at = VALUES(updated_at)";
+    if (!conn->Execute(upsert.str()))
+    {
+        return gate;
+    }
+
+    const std::string sql =
+        "SELECT required_fragments, current_fragments, unlocked, unlocked_at FROM tower_gate_unlock "
+        "WHERE steam_id = " + std::to_string(steam_id) + " AND tower_id = " + Escape(conn.get(), tower_id) +
+        " AND gate_id = " + std::to_string(gate_id);
+    if (!conn->Query(sql))
+    {
+        return gate;
+    }
+    MYSQL_RES* result = conn->GetResult();
+    if (result == nullptr)
+    {
+        return gate;
+    }
+    MYSQL_ROW row = mysql_fetch_row(result);
+    if (row != nullptr)
+    {
+        gate.required_fragments = row[0] ? static_cast<uint32_t>(std::stoul(row[0])) : gate.required_fragments;
+        gate.current_fragments = row[1] ? static_cast<uint32_t>(std::stoul(row[1])) : 0;
+        gate.unlocked = row[2] != nullptr && std::string(row[2]) == "1";
+        gate.unlocked_at = row[3] ? std::stoull(row[3]) : 0;
+    }
+    mysql_free_result(result);
+    return gate;
 }

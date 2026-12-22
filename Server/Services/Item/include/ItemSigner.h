@@ -23,4 +23,9 @@ public:
                                         const std::vector<std::string>& instance_ids);
 
     static std::string ComputeInstanceId(uint64_t steam_id, const std::string& drop_uid);
+
+    // 消耗结果签名：对 (steam_id, reason, 按 instance_id 排序的扣减项, 扣减后背包版本) 签名
+    static std::string ComputeConsumeSig(uint64_t steam_id, int32_t reason,
+                                         const std::vector<ConsumeItemInput>& items,
+                                         uint32_t inventory_version);
 };

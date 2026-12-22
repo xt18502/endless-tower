@@ -4,6 +4,7 @@
 #include "ItemCallGuard.h"
 #include "ItemServiceImpl.h"
 #include "ItemSigner.h"
+#include "../../../Common/include/CommonDef.h"
 #include "../../../Common/include/ErrorCode.h"
 
 #include <grpcpp/grpcpp.h>
@@ -623,4 +624,451 @@ TEST_F(ItemServiceTest, UseItemIsDeferred)
     AsInternal(context);
     auto status = stub_->UseItem(&context, request, &response);
     EXPECT_EQ(status.error_code(), grpc::StatusCode::UNIMPLEMENTED);
+}
+
+// ==================== V2 P0：ConsumeItems / 邮件 / 塔门 ====================
+
+namespace
+{
+::ItemService::GetInventoryResponse FetchInventory(::ItemService::ItemService::Stub* stub,
+                                                   uint64_t steam_id = kSteamId)
+{
+    ::ItemService::GetInventoryRequest request;
+    request.set_steam_id(steam_id);
+    ::ItemService::GetInventoryResponse response;
+    grpc::ClientContext context;
+    stub->GetInventory(&context, request, &response);
+    return response;
+}
+
+MailRecord BuildMail(const std::string& mail_id, uint64_t steam_id, uint32_t item_id, uint32_t count,
+                     uint32_t container, uint64_t expires_at = 0)
+{
+    MailRecord mail;
+    mail.mail_id = mail_id;
+    mail.steam_id = steam_id;
+    mail.sender = "system";
+    mail.title = "test mail";
+    mail.created_at = GetCurrentTimestamp();
+    mail.expires_at = expires_at;
+    MailAttachmentRecord attachment;
+    attachment.attachment_id = mail_id + "-att";
+    attachment.item_id = item_id;
+    attachment.count = count;
+    attachment.container = container;
+    mail.attachments.push_back(attachment);
+    return mail;
+}
+}
+
+TEST_F(ItemServiceTest, ConsumeItemsDeductsAndReturnsSignature)
+{
+    grpc::Status status;
+    CommitRun("consume-run", "consume-run-key", MakeDrops("consume-run", 1), status);
+    const auto inventory = FetchInventory(stub_.get());
+    ASSERT_EQ(inventory.total(), 1);
+
+    ::ItemService::ConsumeItemsRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_reason(::ItemService::CONSUME_REASON_OTHER);
+    request.set_idempotency_key("consume-key-1");
+    request.set_inventory_version(0);
+    auto* entry = request.add_items();
+    entry->set_instance_id(inventory.items(0).instance_id());
+    entry->set_item_id(inventory.items(0).item_id());
+    entry->set_count(1);
+
+    ::ItemService::ConsumeItemsResponse response;
+    grpc::ClientContext context;
+    AsInternal(context);
+    status = stub_->ConsumeItems(&context, request, &response);
+    ASSERT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), 0);
+    EXPECT_FALSE(response.result_sig().empty());
+    EXPECT_EQ(response.inventory_version(), 1u);
+
+    const auto ledger = [&]() {
+        ::ItemService::GetItemLedgerRequest ledger_request;
+        ledger_request.set_steam_id(kSteamId);
+        ::ItemService::GetItemLedgerResponse ledger_response;
+        grpc::ClientContext ledger_context;
+        stub_->GetItemLedger(&ledger_context, ledger_request, &ledger_response);
+        return ledger_response;
+    }();
+    EXPECT_GE(ledger.total(), 2u);
+    bool consume_ledger_found = false;
+    for (const auto& entry : ledger.entries())
+    {
+        if (entry.reason() == "consume:other")
+        {
+            consume_ledger_found = true;
+        }
+    }
+    EXPECT_TRUE(consume_ledger_found);
+}
+
+TEST_F(ItemServiceTest, ConsumeItemsPartialInsufficientRollsBackWholeRequest)
+{
+    grpc::Status status;
+    CommitRun("consume-run2", "consume-run2-key", MakeDrops("consume-run2", 2), status);
+    const auto inventory = FetchInventory(stub_.get());
+    ASSERT_EQ(inventory.total(), 2);
+
+    ::ItemService::ConsumeItemsRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_reason(::ItemService::CONSUME_REASON_OTHER);
+    request.set_idempotency_key("consume-key-2");
+    auto* first = request.add_items();
+    first->set_instance_id(inventory.items(0).instance_id());
+    first->set_item_id(inventory.items(0).item_id());
+    first->set_count(1);
+    auto* second = request.add_items();
+    second->set_instance_id(inventory.items(1).instance_id());
+    second->set_item_id(inventory.items(1).item_id());
+    second->set_count(9999);
+
+    ::ItemService::ConsumeItemsResponse response;
+    grpc::ClientContext context;
+    AsInternal(context);
+    status = stub_->ConsumeItems(&context, request, &response);
+    ASSERT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), ErrorCode::ITEMS_INSUFFICIENT);
+
+    const auto after = FetchInventory(stub_.get());
+    EXPECT_EQ(after.total(), 2);
+    EXPECT_EQ(after.items(0).count(), inventory.items(0).count());
+}
+
+TEST_F(ItemServiceTest, ConsumeItemsIdempotentReplayDoesNotDeductTwice)
+{
+    grpc::Status status;
+    CommitRun("consume-run3", "consume-run3-key", MakeDrops("consume-run3", 2), status);
+    const auto inventory = FetchInventory(stub_.get());
+    ASSERT_EQ(inventory.total(), 2);
+    std::string consumed_id;
+    uint32_t original_count = 0;
+    uint32_t consumed_item_id = 0;
+    for (const auto& item : inventory.items())
+    {
+        if (item.count() == 2)
+        {
+            consumed_id = item.instance_id();
+            original_count = item.count();
+            consumed_item_id = item.item_id();
+        }
+    }
+    ASSERT_FALSE(consumed_id.empty());
+
+    auto consume = [&](const std::string& key) {
+        ::ItemService::ConsumeItemsRequest request;
+        request.set_steam_id(kSteamId);
+        request.set_reason(::ItemService::CONSUME_REASON_OTHER);
+        request.set_idempotency_key(key);
+        auto* entry = request.add_items();
+        entry->set_instance_id(consumed_id);
+        entry->set_item_id(consumed_item_id);
+        entry->set_count(1);
+        ::ItemService::ConsumeItemsResponse response;
+        grpc::ClientContext context;
+        AsInternal(context);
+        stub_->ConsumeItems(&context, request, &response);
+        return response;
+    };
+
+    const auto first = consume("consume-idem-key");
+    const auto replay = consume("consume-idem-key");
+    EXPECT_EQ(first.error_code(), 0);
+    EXPECT_TRUE(replay.replayed());
+    EXPECT_EQ(replay.result_sig(), first.result_sig());
+
+    const auto after = FetchInventory(stub_.get());
+    ASSERT_EQ(after.total(), 2);
+    uint32_t consumed_count = 0;
+    for (const auto& item : after.items())
+    {
+        if (item.instance_id() == consumed_id)
+        {
+            consumed_count = item.count();
+        }
+    }
+    EXPECT_EQ(consumed_count, original_count - 1);
+}
+
+TEST_F(ItemServiceTest, ConsumeItemsVersionConflict)
+{
+    grpc::Status status;
+    CommitRun("consume-run4", "consume-run4-key", MakeDrops("consume-run4", 1), status);
+    const auto inventory = FetchInventory(stub_.get());
+
+    ::ItemService::ConsumeItemsRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_reason(::ItemService::CONSUME_REASON_OTHER);
+    request.set_idempotency_key("consume-version-key");
+    request.set_inventory_version(99);
+    auto* entry = request.add_items();
+    entry->set_instance_id(inventory.items(0).instance_id());
+    entry->set_item_id(inventory.items(0).item_id());
+    entry->set_count(1);
+
+    ::ItemService::ConsumeItemsResponse response;
+    grpc::ClientContext context;
+    AsInternal(context);
+    stub_->ConsumeItems(&context, request, &response);
+    EXPECT_EQ(response.error_code(), ErrorCode::VERSION_CONFLICT);
+}
+
+TEST_F(ItemServiceTest, ConsumeItemsReasonCallerBinding)
+{
+    grpc::Status status;
+    CommitRun("consume-run5", "consume-run5-key", MakeDrops("consume-run5", 1), status);
+    const auto inventory = FetchInventory(stub_.get());
+
+    auto consume_as = [&](::ItemService::ConsumeReason reason, const std::string& caller) {
+        ::ItemService::ConsumeItemsRequest request;
+        request.set_steam_id(kSteamId);
+        request.set_reason(reason);
+        request.set_idempotency_key("consume-caller-" + caller + std::to_string(static_cast<int>(reason)));
+        auto* entry = request.add_items();
+        entry->set_instance_id(inventory.items(0).instance_id());
+        entry->set_item_id(inventory.items(0).item_id());
+        entry->set_count(1);
+        ::ItemService::ConsumeItemsResponse response;
+        grpc::ClientContext context;
+        AsInternal(context, caller);
+        auto call_status = stub_->ConsumeItems(&context, request, &response);
+        return std::make_pair(call_status, response);
+    };
+
+    const auto denied = consume_as(::ItemService::CONSUME_REASON_BREAKTHROUGH, "TowerClimbService");
+    EXPECT_EQ(denied.first.error_code(), grpc::StatusCode::PERMISSION_DENIED);
+
+    const auto allowed = consume_as(::ItemService::CONSUME_REASON_VARIANT_UNLOCK, "SkillSystemService");
+    EXPECT_TRUE(allowed.first.ok());
+    EXPECT_EQ(allowed.second.error_code(), 0);
+}
+
+TEST_F(ItemServiceTest, GetMailboxFiltersExpiredAndPaginates)
+{
+    const uint64_t now = GetCurrentTimestamp();
+    repository_->CreateMail(BuildMail("mail-live", kSteamId, 1001, 1, ITEM_CONTAINER_CONSUMABLE));
+    repository_->CreateMail(BuildMail("mail-expired", kSteamId, 1002, 1, ITEM_CONTAINER_CONSUMABLE, now - 10));
+
+    ::ItemService::GetMailboxRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_limit(10);
+    ::ItemService::GetMailboxResponse response;
+    grpc::ClientContext context;
+    const auto status = stub_->GetMailbox(&context, request, &response);
+    ASSERT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), 0);
+    EXPECT_EQ(response.total(), 1u);
+    ASSERT_EQ(response.mails_size(), 1);
+    EXPECT_EQ(response.mails(0).mail_id(), std::string("mail-live"));
+    EXPECT_EQ(response.mails(0).attachment_count(), 1u);
+
+    ::ItemService::GetMailboxRequest include_all;
+    include_all.set_steam_id(kSteamId);
+    include_all.set_include_expired(true);
+    ::ItemService::GetMailboxResponse all_response;
+    grpc::ClientContext all_context;
+    stub_->GetMailbox(&all_context, include_all, &all_response);
+    EXPECT_EQ(all_response.total(), 2u);
+}
+
+TEST_F(ItemServiceTest, ClaimMailGrantsMaterialsIntoMaterialContainer)
+{
+    repository_->CreateMail(BuildMail("mail-claim", kSteamId, 2001, 1200, ITEM_CONTAINER_MATERIAL));
+
+    ::ItemService::ClaimMailRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_mail_id("mail-claim");
+    request.set_idempotency_key("claim-key");
+    ::ItemService::ClaimMailResponse response;
+    grpc::ClientContext context;
+    AsInternal(context);
+    const auto status = stub_->ClaimMail(&context, request, &response);
+    ASSERT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), 0);
+    EXPECT_EQ(response.total_item_count(), 1200u);
+    // 1200 = 999 + 201，拆成两个材料堆
+    EXPECT_EQ(response.granted_instance_ids_size(), 2);
+
+    const auto inventory = FetchInventory(stub_.get());
+    EXPECT_EQ(inventory.total(), 2);
+    EXPECT_EQ(inventory.items(0).count() + inventory.items(1).count(), 1200u);
+}
+
+TEST_F(ItemServiceTest, ClaimMailTwiceReturnsAlreadyClaimed)
+{
+    repository_->CreateMail(BuildMail("mail-dup", kSteamId, 1001, 1, ITEM_CONTAINER_CONSUMABLE));
+
+    auto claim = [&]() {
+        ::ItemService::ClaimMailRequest request;
+        request.set_steam_id(kSteamId);
+        request.set_mail_id("mail-dup");
+        request.set_idempotency_key("claim-dup-key");
+        ::ItemService::ClaimMailResponse response;
+        grpc::ClientContext context;
+        AsInternal(context);
+        stub_->ClaimMail(&context, request, &response);
+        return response;
+    };
+
+    EXPECT_EQ(claim().error_code(), 0);
+    EXPECT_EQ(claim().error_code(), ErrorCode::MAIL_ALREADY_CLAIMED);
+}
+
+TEST_F(ItemServiceTest, ClaimMailExpiredReturnsMailExpired)
+{
+    repository_->CreateMail(
+        BuildMail("mail-old", kSteamId, 1001, 1, ITEM_CONTAINER_CONSUMABLE, GetCurrentTimestamp() - 10));
+
+    ::ItemService::ClaimMailRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_mail_id("mail-old");
+    ::ItemService::ClaimMailResponse response;
+    grpc::ClientContext context;
+    AsInternal(context);
+    stub_->ClaimMail(&context, request, &response);
+    EXPECT_EQ(response.error_code(), ErrorCode::MAIL_EXPIRED);
+}
+
+TEST_F(ItemServiceTest, RevokeMailOnlyBeforeClaim)
+{
+    repository_->CreateMail(BuildMail("mail-revoke", kSteamId, 1001, 1, ITEM_CONTAINER_CONSUMABLE));
+    repository_->CreateMail(BuildMail("mail-revoked-after", kSteamId, 1002, 1, ITEM_CONTAINER_CONSUMABLE));
+
+    auto revoke = [&](const std::string& mail_id, const std::string& key) {
+        ::ItemService::RevokeMailRequest request;
+        request.set_steam_id(kSteamId);
+        request.set_mail_id(mail_id);
+        request.set_reason("probe");
+        request.set_idempotency_key(key);
+        ::ItemService::RevokeMailResponse response;
+        grpc::ClientContext context;
+        AsInternal(context);
+        auto status = stub_->RevokeMail(&context, request, &response);
+        return std::make_pair(status, response);
+    };
+
+    const auto first = revoke("mail-revoke", "revoke-key-1");
+    EXPECT_TRUE(first.first.ok());
+    EXPECT_EQ(first.second.error_code(), 0);
+    EXPECT_TRUE(first.second.revoked());
+
+    const auto again = revoke("mail-revoke", "revoke-key-2");
+    EXPECT_EQ(again.second.error_code(), ErrorCode::MAIL_REVOKED);
+
+    ::ItemService::ClaimMailRequest claim;
+    claim.set_steam_id(kSteamId);
+    claim.set_mail_id("mail-revoked-after");
+    ::ItemService::ClaimMailResponse claim_response;
+    grpc::ClientContext claim_context;
+    AsInternal(claim_context);
+    stub_->ClaimMail(&claim_context, claim, &claim_response);
+    ASSERT_EQ(claim_response.error_code(), 0);
+
+    const auto claimed_revoke = revoke("mail-revoked-after", "revoke-key-3");
+    EXPECT_EQ(claimed_revoke.second.error_code(), ErrorCode::MAIL_ALREADY_CLAIMED);
+}
+
+TEST_F(ItemServiceTest, GetTowerGateStatusReturnsSeededShards)
+{
+    repository_->AddGateFragments(kSteamId, "tower_main", 1, 2);
+    repository_->AddGateFragments(kSteamId, "tower_main", 2, 3);
+
+    ::ItemService::GetTowerGateStatusRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_tower_id("tower_main");
+    ::ItemService::GetTowerGateStatusResponse response;
+    grpc::ClientContext context;
+    const auto status = stub_->GetTowerGateStatus(&context, request, &response);
+    ASSERT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), 0);
+    ASSERT_EQ(response.gates_size(), 2);
+    EXPECT_EQ(response.gates(0).current_fragments(), 2u);
+    EXPECT_FALSE(response.gates(0).unlocked());
+    EXPECT_EQ(response.gates(1).current_fragments(), 3u);
+}
+
+TEST_F(ItemServiceTest, UnlockTowerGateRequiresThreeShards)
+{
+    repository_->AddGateFragments(kSteamId, "tower_main", 1, 2);
+
+    auto unlock = [&](uint32_t reported, const std::string& key) {
+        ::ItemService::UnlockTowerGateRequest request;
+        request.set_steam_id(kSteamId);
+        request.set_tower_id("tower_main");
+        request.set_gate_id(1);
+        request.set_collected_fragments(reported);
+        request.set_idempotency_key(key);
+        ::ItemService::UnlockTowerGateResponse response;
+        grpc::ClientContext context;
+        AsInternal(context);
+        auto status = stub_->UnlockTowerGate(&context, request, &response);
+        return std::make_pair(status, response);
+    };
+
+    const auto insufficient = unlock(2, "gate-key-1");
+    EXPECT_EQ(insufficient.second.error_code(), ErrorCode::GATE_SHARD_INSUFFICIENT);
+
+    const auto mismatched = unlock(5, "gate-key-2");
+    EXPECT_EQ(mismatched.second.error_code(), ErrorCode::GATE_SHARD_MISMATCH);
+
+    repository_->AddGateFragments(kSteamId, "tower_main", 1, 1);
+    const auto success = unlock(3, "gate-key-3");
+    EXPECT_TRUE(success.first.ok());
+    EXPECT_EQ(success.second.error_code(), 0);
+    EXPECT_TRUE(success.second.gate().unlocked());
+    EXPECT_EQ(success.second.gate().current_fragments(), 0u);
+
+    const auto again = unlock(3, "gate-key-4");
+    EXPECT_EQ(again.second.error_code(), ErrorCode::GATE_ALREADY_UNLOCKED);
+}
+
+TEST_F(ItemServiceTest, UnlockTowerGateReplaysIdempotentRequest)
+{
+    repository_->AddGateFragments(kSteamId, "tower_main", 7, 3);
+
+    auto unlock = [&]() {
+        ::ItemService::UnlockTowerGateRequest request;
+        request.set_steam_id(kSteamId);
+        request.set_tower_id("tower_main");
+        request.set_gate_id(7);
+        request.set_collected_fragments(3);
+        request.set_idempotency_key("gate-idem-key");
+        ::ItemService::UnlockTowerGateResponse response;
+        grpc::ClientContext context;
+        AsInternal(context);
+        stub_->UnlockTowerGate(&context, request, &response);
+        return response;
+    };
+
+    const auto first = unlock();
+    const auto replay = unlock();
+    EXPECT_EQ(first.error_code(), 0);
+    EXPECT_TRUE(replay.replayed());
+    EXPECT_EQ(replay.error_code(), 0);
+    EXPECT_TRUE(replay.gate().unlocked());
+}
+
+TEST_F(ItemServiceTest, GetMailboxRejectsInvalidSteamId)
+{
+    ::ItemService::GetMailboxRequest request;
+    ::ItemService::GetMailboxResponse response;
+    grpc::ClientContext context;
+    const auto status = stub_->GetMailbox(&context, request, &response);
+    EXPECT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), ErrorCode::INVALID_PARAMETER);
+}
+
+TEST_F(ItemServiceTest, GetTowerGateStatusRejectsMissingTower)
+{
+    ::ItemService::GetTowerGateStatusRequest request;
+    request.set_steam_id(kSteamId);
+    ::ItemService::GetTowerGateStatusResponse response;
+    grpc::ClientContext context;
+    const auto status = stub_->GetTowerGateStatus(&context, request, &response);
+    EXPECT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), ErrorCode::INVALID_PARAMETER);
 }

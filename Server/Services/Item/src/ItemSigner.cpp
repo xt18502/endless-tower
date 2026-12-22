@@ -92,3 +92,22 @@ std::string ItemSigner::ComputeInstanceId(uint64_t steam_id, const std::string& 
     // 取前 32 位十六进制作为可读的实例 ID
     return digest.substr(0, 32);
 }
+
+std::string ItemSigner::ComputeConsumeSig(uint64_t steam_id, int32_t reason,
+                                          const std::vector<ConsumeItemInput>& items,
+                                          uint32_t inventory_version)
+{
+    std::vector<ConsumeItemInput> sorted = items;
+    std::sort(sorted.begin(), sorted.end(), [](const ConsumeItemInput& a, const ConsumeItemInput& b) {
+        return a.instance_id < b.instance_id;
+    });
+
+    std::ostringstream oss;
+    oss << "consume|" << steam_id << "|" << reason << "|" << inventory_version << "|"
+        << sorted.size();
+    for (const auto& item : sorted)
+    {
+        oss << "|" << item.instance_id << ":" << item.item_id << ":" << item.count;
+    }
+    return Sha256Hex(oss.str());
+}

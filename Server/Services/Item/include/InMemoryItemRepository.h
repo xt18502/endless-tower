@@ -28,6 +28,18 @@ public:
     EquipResult Equip(const EquipRequest& request) override;
     EquipResult Unequip(const EquipRequest& request) override;
 
+    ConsumeResult Consume(const ConsumeRequest& request) override;
+    MailboxPage GetMailbox(uint64_t steam_id, uint32_t offset, uint32_t limit,
+                           bool include_expired) override;
+    ClaimResult ClaimMail(uint64_t steam_id, const std::string& mail_id,
+                          const std::string& idempotency_key) override;
+    RevokeResult RevokeMail(const RevokeRequest& request) override;
+    std::vector<GateRecord> GetTowerGates(uint64_t steam_id, const std::string& tower_id) override;
+    UnlockGateResult UnlockTowerGate(const UnlockGateRequest& request) override;
+    void CreateMail(const MailRecord& mail) override;
+    GateRecord AddGateFragments(uint64_t steam_id, const std::string& tower_id,
+                                uint32_t gate_id, uint32_t fragments) override;
+
     void InjectFault(FaultPoint point) override;
 
 private:
@@ -71,4 +83,17 @@ private:
     uint64_t next_ledger_id_ = 1;
     uint32_t capacity_;
     FaultPoint fault_ = FaultPoint::None;
+
+    // V2 P0：背包版本、邮件、塔门、各写接口的幂等缓存
+    std::unordered_map<uint64_t, uint32_t> inventory_versions_;
+    std::unordered_map<std::string, MailRecord> mails_;
+    std::unordered_map<std::string, GateRecord> gates_;
+    std::unordered_map<std::string, ConsumeResult> consume_idempotency_;
+    std::unordered_map<std::string, RevokeResult> revoke_idempotency_;
+    std::unordered_map<std::string, UnlockGateResult> unlock_idempotency_;
+
+    static std::string GateKey(uint64_t steam_id, const std::string& tower_id, uint32_t gate_id)
+    {
+        return std::to_string(steam_id) + "|" + tower_id + "|" + std::to_string(gate_id);
+    }
 };

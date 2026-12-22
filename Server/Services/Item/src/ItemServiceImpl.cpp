@@ -553,17 +553,106 @@ grpc::Status ItemServiceImpl::UseItem(grpc::ServerContext* context,
     return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "ItemService.UseItem is deferred to P1");
 }
 
+namespace
+{
+void FillMailSummary(const MailRecord& mail, ::ItemService::MailSummary* target)
+{
+    target->set_mail_id(mail.mail_id);
+    target->set_sender(mail.sender);
+    target->set_title(mail.title);
+    target->set_mail_type(mail.mail_type);
+    target->set_created_at(mail.created_at);
+    target->set_expires_at(mail.expires_at);
+    target->set_claimed(mail.claimed);
+    target->set_revoked(mail.revoked);
+    target->set_attachment_count(static_cast<uint32_t>(mail.attachments.size()));
+}
+
+void FillGate(const GateRecord& gate, ::ItemService::TowerGateStatus* target)
+{
+    target->set_tower_id(gate.tower_id);
+    target->set_gate_id(gate.gate_id);
+    target->set_required_fragments(gate.required_fragments);
+    target->set_current_fragments(gate.current_fragments);
+    target->set_unlocked(gate.unlocked);
+    target->set_unlocked_at(gate.unlocked_at);
+}
+
+// ConsumeItems：reason 与调用方强绑定（突破只允许 8001、变体解锁只允许 8002、其他走白名单）
+bool ConsumeCallerAllowed(int32_t reason, const std::string& caller)
+{
+    switch (reason)
+    {
+        case CONSUME_REASON_BREAKTHROUGH:
+            return caller == "CharacterGrowthService";
+        case CONSUME_REASON_VARIANT_UNLOCK:
+            return caller == "SkillSystemService";
+        case CONSUME_REASON_OTHER:
+            return caller == "TowerClimbService" || caller == "SeasonService" ||
+                   caller == "TradingService" || caller == "SteamService" ||
+                   caller == "AntiCheatService" || caller == "AdminTool";
+        default:
+            return false;
+    }
+}
+}
+
 grpc::Status ItemServiceImpl::ConsumeItems(
     grpc::ServerContext* context,
     const ::ItemService::ConsumeItemsRequest* request,
     ::ItemService::ConsumeItemsResponse* response)
 {
-    (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 消耗道具（P0 第 17 个）)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("ItemService.ConsumeItems is registered but not implemented yet (V2 消耗道具（P0 第 17 个）)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.ConsumeItems");
+    grpc::Status denied;
+    if (RejectIfNotInternal(context, "ConsumeItems", &denied))
+    {
+        return denied;
+    }
+
+    if (request->steam_id() == 0 || request->items().empty() ||
+        request->items_size() > kMaxGrantItems || !ValidateId(request->idempotency_key()))
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const std::string caller = guard_.CallerName(context);
+    if (!ConsumeCallerAllowed(request->reason(), caller))
+    {
+        LOG_WARN("ConsumeItems rejected: caller='{}' reason={} (CALLER_NOT_ALLOWED)", caller,
+                 static_cast<int32_t>(request->reason()));
+        return grpc::Status(grpc::StatusCode::PERMISSION_DENIED, ItemCallGuard::kRejectedReason);
+    }
+
+    ConsumeRequest repo_request;
+    repo_request.steam_id = request->steam_id();
+    repo_request.reason = static_cast<int32_t>(request->reason());
+    repo_request.idempotency_key = request->idempotency_key();
+    repo_request.expected_inventory_version = request->inventory_version();
+
+    for (const auto& item : request->items())
+    {
+        if (item.instance_id().empty() || item.item_id() == 0 || item.count() == 0)
+        {
+            response->set_error_code(ErrorCode::INVALID_PARAMETER);
+            return grpc::Status::OK;
+        }
+        ConsumeItemInput input;
+        input.instance_id = item.instance_id();
+        input.item_id = item.item_id();
+        input.count = item.count();
+        repo_request.items.push_back(input);
+    }
+
+    const ConsumeResult result = repository_->Consume(repo_request);
+    response->set_error_code(result.error_code);
+    response->set_result_sig(result.result_sig);
+    response->set_replayed(result.replayed);
+    response->set_inventory_version(result.inventory_version);
+
+    LOG_INFO("ConsumeItems: steam_id={}, reason={}, items={}, error={}, replayed={}, version={}",
+             request->steam_id(), repo_request.reason, request->items_size(), result.error_code,
+             result.replayed, result.inventory_version);
+    return grpc::Status::OK;
 }
 
 grpc::Status ItemServiceImpl::GetMailbox(
@@ -572,11 +661,25 @@ grpc::Status ItemServiceImpl::GetMailbox(
     ::ItemService::GetMailboxResponse* response)
 {
     (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 邮件列表)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("ItemService.GetMailbox is registered but not implemented yet (V2 邮件列表)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.GetMailbox");
+    if (request->steam_id() == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const uint32_t limit = NormalizeLimit(request->limit(), kDefaultPageSize, kMaxLedgerLimit);
+    const MailboxPage page = repository_->GetMailbox(request->steam_id(), request->offset(), limit,
+                                                     request->include_expired());
+    response->set_error_code(0);
+    response->set_total(page.total);
+    for (const auto& mail : page.mails)
+    {
+        FillMailSummary(mail, response->add_mails());
+    }
+
+    LOG_INFO("GetMailbox: steam_id={}, offset={}, limit={}, total={}, returned={}",
+             request->steam_id(), request->offset(), limit, page.total, page.mails.size());
+    return grpc::Status::OK;
 }
 
 grpc::Status ItemServiceImpl::ClaimMail(
@@ -584,12 +687,33 @@ grpc::Status ItemServiceImpl::ClaimMail(
     const ::ItemService::ClaimMailRequest* request,
     ::ItemService::ClaimMailResponse* response)
 {
-    (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 邮件领取)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("ItemService.ClaimMail is registered but not implemented yet (V2 邮件领取)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.ClaimMail");
+    grpc::Status denied;
+    if (RejectIfNotInternal(context, "ClaimMail", &denied))
+    {
+        return denied;
+    }
+
+    if (request->steam_id() == 0 ||
+        (!request->idempotency_key().empty() && !ValidateId(request->idempotency_key())) ||
+        (!request->mail_id().empty() && !ValidateId(request->mail_id())))
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const ClaimResult result =
+        repository_->ClaimMail(request->steam_id(), request->mail_id(), request->idempotency_key());
+    response->set_error_code(result.error_code);
+    response->set_total_item_count(result.total_item_count);
+    for (const auto& instance_id : result.granted_instance_ids)
+    {
+        response->add_granted_instance_ids(instance_id);
+    }
+
+    LOG_INFO("ClaimMail: steam_id={}, mail={}, items={}, error={}", request->steam_id(),
+             request->mail_id().empty() ? "<all>" : request->mail_id(), result.total_item_count,
+             result.error_code);
+    return grpc::Status::OK;
 }
 
 grpc::Status ItemServiceImpl::RevokeMail(
@@ -597,12 +721,34 @@ grpc::Status ItemServiceImpl::RevokeMail(
     const ::ItemService::RevokeMailRequest* request,
     ::ItemService::RevokeMailResponse* response)
 {
-    (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 邮件撤回)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("ItemService.RevokeMail is registered but not implemented yet (V2 邮件撤回)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.RevokeMail");
+    grpc::Status denied;
+    if (RejectIfNotInternal(context, "RevokeMail", &denied))
+    {
+        return denied;
+    }
+
+    if (request->steam_id() == 0 || !ValidateId(request->mail_id()) ||
+        (!request->idempotency_key().empty() && !ValidateId(request->idempotency_key())) ||
+        request->reason().size() > 255)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    RevokeRequest repo_request;
+    repo_request.steam_id = request->steam_id();
+    repo_request.mail_id = request->mail_id();
+    repo_request.reason = request->reason();
+    repo_request.idempotency_key = request->idempotency_key();
+
+    const RevokeResult result = repository_->RevokeMail(repo_request);
+    response->set_error_code(result.error_code);
+    response->set_revoked(result.revoked);
+    response->set_replayed(result.replayed);
+
+    LOG_INFO("RevokeMail: steam_id={}, mail={}, error={}, replayed={}", request->steam_id(),
+             request->mail_id(), result.error_code, result.replayed);
+    return grpc::Status::OK;
 }
 
 grpc::Status ItemServiceImpl::GetTowerGateStatus(
@@ -611,11 +757,24 @@ grpc::Status ItemServiceImpl::GetTowerGateStatus(
     ::ItemService::GetTowerGateStatusResponse* response)
 {
     (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 塔门状态)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("ItemService.GetTowerGateStatus is registered but not implemented yet (V2 塔门状态)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.GetTowerGateStatus");
+    if (request->steam_id() == 0 || request->tower_id().empty())
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const std::vector<GateRecord> gates =
+        repository_->GetTowerGates(request->steam_id(), request->tower_id());
+    response->set_error_code(0);
+    response->set_tower_id(request->tower_id());
+    for (const auto& gate : gates)
+    {
+        FillGate(gate, response->add_gates());
+    }
+
+    LOG_INFO("GetTowerGateStatus: steam_id={}, tower={}, gates={}", request->steam_id(),
+             request->tower_id(), gates.size());
+    return grpc::Status::OK;
 }
 
 grpc::Status ItemServiceImpl::UnlockTowerGate(
@@ -623,10 +782,33 @@ grpc::Status ItemServiceImpl::UnlockTowerGate(
     const ::ItemService::UnlockTowerGateRequest* request,
     ::ItemService::UnlockTowerGateResponse* response)
 {
-    (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 塔门解锁)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("ItemService.UnlockTowerGate is registered but not implemented yet (V2 塔门解锁)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.UnlockTowerGate");
+    grpc::Status denied;
+    if (RejectIfNotInternal(context, "UnlockTowerGate", &denied))
+    {
+        return denied;
+    }
+
+    if (request->steam_id() == 0 || request->tower_id().empty() || request->gate_id() == 0 ||
+        !ValidateId(request->idempotency_key()))
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    UnlockGateRequest repo_request;
+    repo_request.steam_id = request->steam_id();
+    repo_request.tower_id = request->tower_id();
+    repo_request.gate_id = request->gate_id();
+    repo_request.collected_fragments = request->collected_fragments();
+    repo_request.idempotency_key = request->idempotency_key();
+
+    const UnlockGateResult result = repository_->UnlockTowerGate(repo_request);
+    response->set_error_code(result.error_code);
+    response->set_replayed(result.replayed);
+    FillGate(result.gate, response->mutable_gate());
+
+    LOG_INFO("UnlockTowerGate: steam_id={}, tower={}, gate={}, shards={}, error={}, replayed={}",
+             request->steam_id(), request->tower_id(), request->gate_id(),
+             request->collected_fragments(), result.error_code, result.replayed);
+    return grpc::Status::OK;
 }

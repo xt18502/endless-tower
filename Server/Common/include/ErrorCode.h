@@ -27,6 +27,14 @@ public:
     static constexpr int32_t VERSION_CONFLICT = -14;
     static constexpr int32_t ITEMS_INSUFFICIENT = -15;
     static constexpr int32_t ALREADY_ROLLED_BACK = -16;
+    // ItemService V2 P0：邮件 / 塔门
+    static constexpr int32_t MAIL_ALREADY_CLAIMED = -17;
+    static constexpr int32_t MAIL_EXPIRED = -18;
+    static constexpr int32_t INVENTORY_CAPACITY_EXCEEDED = -19;
+    static constexpr int32_t MAIL_REVOKED = -20;
+    static constexpr int32_t GATE_SHARD_MISMATCH = -21;
+    static constexpr int32_t GATE_ALREADY_UNLOCKED = -22;
+    static constexpr int32_t GATE_SHARD_INSUFFICIENT = -23;
 
     static std::string GetErrorMessage(int32_t error_code);
     static int32_t FromGrpcStatus(grpc::StatusCode code);

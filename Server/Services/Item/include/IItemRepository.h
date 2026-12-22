@@ -28,6 +28,21 @@ public:
     virtual EquipResult Equip(const EquipRequest& request) = 0;
     virtual EquipResult Unequip(const EquipRequest& request) = 0;
 
+    // ---------- V2 P0：消耗 / 邮件 / 塔门 ----------
+    virtual ConsumeResult Consume(const ConsumeRequest& request) = 0;
+    virtual MailboxPage GetMailbox(uint64_t steam_id, uint32_t offset, uint32_t limit,
+                                   bool include_expired) = 0;
+    virtual ClaimResult ClaimMail(uint64_t steam_id, const std::string& mail_id,
+                                  const std::string& idempotency_key) = 0;
+    virtual RevokeResult RevokeMail(const RevokeRequest& request) = 0;
+    virtual std::vector<GateRecord> GetTowerGates(uint64_t steam_id, const std::string& tower_id) = 0;
+    virtual UnlockGateResult UnlockTowerGate(const UnlockGateRequest& request) = 0;
+
+    // 测试/运营种子：创建邮件（走 100 封上限顺延）与补充塔门碎片
+    virtual void CreateMail(const MailRecord& mail) = 0;
+    virtual GateRecord AddGateFragments(uint64_t steam_id, const std::string& tower_id,
+                                        uint32_t gate_id, uint32_t fragments) = 0;
+
     // 故障注入：仅测试使用，默认空实现
     virtual void InjectFault(FaultPoint point) { (void)point; }
 };

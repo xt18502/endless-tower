@@ -18,7 +18,14 @@ std::map<int32_t, std::string> ErrorCode::error_messages_ = {
     {DUPLICATE_DROP, "Duplicate drop_uid"},
     {VERSION_CONFLICT, "Version conflict"},
     {ITEMS_INSUFFICIENT, "Items insufficient"},
-    {ALREADY_ROLLED_BACK, "Run already rolled back"}
+    {ALREADY_ROLLED_BACK, "Run already rolled back"},
+    {MAIL_ALREADY_CLAIMED, "Mail already claimed"},
+    {MAIL_EXPIRED, "Mail expired"},
+    {INVENTORY_CAPACITY_EXCEEDED, "Inventory capacity exceeded"},
+    {MAIL_REVOKED, "Mail revoked"},
+    {GATE_SHARD_MISMATCH, "Tower gate shard count mismatch"},
+    {GATE_ALREADY_UNLOCKED, "Tower gate already unlocked"},
+    {GATE_SHARD_INSUFFICIENT, "Tower gate shards insufficient"}
 };
 
 std::string ErrorCode::GetErrorMessage(int32_t error_code)

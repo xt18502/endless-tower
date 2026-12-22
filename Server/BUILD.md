@@ -62,6 +62,9 @@ mysql -u root -p endless_tower < DataLayer/MySQL/migrations/002_v2_contract_incr
 
 # 003：邮件与塔门三张表 item_mail / mail_attachment / tower_gate_unlock（可重复执行）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/003_item_mail_tower_gate.sql
+
+# 004：背包版本表 player_inventory_version（ConsumeItems 乐观锁，可重复执行）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/004_inventory_version.sql
 ```
 
 迁移脚本使用 `CREATE TABLE IF NOT EXISTS` 以及基于 `information_schema` 的
@@ -85,9 +88,9 @@ Server/Scripts/stop_all.sh
 
 | 服务 | RPC | 状态 |
 | --- | --- | --- |
-| 8004 ItemService | `ConsumeItems` | 已注册，返回 UNIMPLEMENTED（TODO） |
-| 8004 ItemService | `GetMailbox`/`ClaimMail`/`RevokeMail` | 已注册，返回 UNIMPLEMENTED（TODO） |
-| 8004 ItemService | `GetTowerGateStatus`/`UnlockTowerGate` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8004 ItemService | `ConsumeItems` | **已实现**（内存 + MySQL，幂等/版本冲突/整单回滚） |
+| 8004 ItemService | `GetMailbox`/`ClaimMail`/`RevokeMail` | **已实现**（分页/过期过滤/容量预检/材料堆叠 999） |
+| 8004 ItemService | `GetTowerGateStatus`/`UnlockTowerGate` | **已实现**（3 片解锁、版本核对、原子扣减、幂等） |
 | 8003 MatchmakingService | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound` | 已注册，返回 UNIMPLEMENTED（TODO） |
 | 8003 TowerClimbService | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | 已注册，返回 UNIMPLEMENTED（TODO） |
 | 8008 AntiCheatService | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | 已注册，返回 UNIMPLEMENTED（TODO） |
