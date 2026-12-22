@@ -1,0 +1,7 @@
+{
+  "schema": "mapgen.registry/1.0",
+  "note": "Q-01 / Q-02 定案：怪物 tier 名册、奖励档位名册、掉落池 id 名册三张全局名册统一放本文件，由工具组维护，不随单个塔的内容规格走；通过 --registries 传入校验器。本文件为空时，相关门禁持续 SKIP（理由写明缺 Q-01 / Q-02）。",
+  "tier_registry": {},
+  "reward_tier_registry": {},
+  "pool_registry": {}
+}

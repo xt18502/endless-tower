@@ -1,0 +1,1192 @@
+{
+  "schema": "mapgen.content/1.0",
+  "_form_meta": {
+    "title": "塔与层的内容规格 · 策划回填表",
+    "version": "1.0",
+    "based_on": "《塔与层的内容规格》v1.0 §13（C-01~C-10）",
+    "instructions": [
+      "只填 null 的字段；_locked_context 与其他已有数值是既成事实，不要改。",
+      "不确定就保留 null，并在 _pending 里写一行说明原因——假值会被当成设计依据。",
+      "每座塔复制一份，tower_id 改掉。",
+      "填完运行校验：python -c \"import json,io; json.load(io.open('Samples/tower_content_spec_<tower_id>.json',encoding='utf-8'))\""
+    ],
+    "field_guide": {
+      "tower.display_name": {
+        "c": "C-01",
+        "type": "string",
+        "required": true,
+        "rule": "≤12字；不含玩法词；塔内唯一",
+        "ex": "霜噬之塔",
+        "gi": "B：盲评Q2对照 / 符号索引 name / 地名烘焙"
+      },
+      "tower.epithet": {
+        "c": "C-01",
+        "type": "string?",
+        "required": false,
+        "rule": "可null；≤16字；不与塔名语义重复",
+        "ex": null,
+        "gi": "B：塔的选择界面文案"
+      },
+      "tower.narrative.one_line": {
+        "c": "C-01",
+        "type": "string",
+        "required": true,
+        "rule": "≤40字；不写玩法机制",
+        "ex": null,
+        "gi": "B：地图标题与选择界面"
+      },
+      "tower.difficulty_band": {
+        "c": "C-02",
+        "type": "enum",
+        "required": true,
+        "rule": "early|mid|late|endgame",
+        "ex": "mid",
+        "gi": "A：schema 校验必填；跨塔难度分带"
+      },
+      "tower.power_index": {
+        "c": "C-02",
+        "type": "float",
+        "required": true,
+        "rule": "0.5~2.0；塔整体强度倍率",
+        "ex": 1,
+        "gi": "A：schema 校验必填；奖励公式乘子"
+      },
+      "tower.monster_scale": {
+        "c": "C-02",
+        "type": "float",
+        "required": false,
+        "rule": "0.5~2.0；怪物强度档倍率",
+        "ex": 1,
+        "gi": "B：战斗手感缩放"
+      },
+      "tower.reward_scale": {
+        "c": "C-02",
+        "type": "float",
+        "required": false,
+        "rule": "0.5~2.0；奖励额度倍率",
+        "ex": 1,
+        "gi": "B：收益缩放，可与强度脱钩"
+      },
+      "tower.reward_curve.base_value": {
+        "c": "C-05",
+        "type": "float",
+        "required": true,
+        "rule": "深度0的基础额度；单位由策划定",
+        "ex": 100,
+        "gi": "无现有门禁；建议新增 THM-022"
+      },
+      "tower.reward_curve.curve": {
+        "c": "C-05",
+        "type": "object",
+        "required": true,
+        "rule": "建议与 area_curve 同形；含 start/end",
+        "ex": {
+          "kind": "smoothstep",
+          "start": 1,
+          "end": 4
+        },
+        "gi": "无现有门禁；建议新增 THM-022"
+      },
+      "tower.pool_tags": {
+        "c": "C-07",
+        "type": "string[]",
+        "required": true,
+        "rule": "塔级掉落池标签；空数组=不限定",
+        "ex": [],
+        "gi": "B：首领通关回报完整性"
+      },
+      "tower.narrative.taboos": {
+        "c": "C-09",
+        "type": "string[]",
+        "required": true,
+        "rule": "本塔绝不该出现的具体元素；须可半自动检索",
+        "ex": [],
+        "gi": "B：盲评Q3对照；建议新增 THM-025"
+      },
+      "tower.poi_drop_map": {
+        "c": "C-10",
+        "type": "object",
+        "required": true,
+        "rule": "POI类型→掉落物id 映射；不同POI给不同东西",
+        "ex": {},
+        "gi": "无现有门禁；建议新增 POP-020"
+      },
+      "floors[].monster_profile.strength_tier": {
+        "c": "C-03",
+        "type": "string",
+        "required": true,
+        "rule": "全局统一的 tier 名（t1~t5）",
+        "ex": null,
+        "gi": "无现有门禁；建议新增 THM-020"
+      },
+      "floors[].monster_profile.tier_band": {
+        "c": "C-03",
+        "type": "string",
+        "required": true,
+        "rule": "该层允许的 tier 区间",
+        "ex": null,
+        "gi": "无现有门禁；建议新增 THM-020"
+      },
+      "floors[].monster_profile.elite_ratio": {
+        "c": "C-04",
+        "type": "float",
+        "required": false,
+        "rule": "0~0.20；不设精英填0",
+        "ex": 0,
+        "gi": "不影响 POP-001~009；建议新增 THM-021"
+      },
+      "floors[].monster_profile.elite_rule": {
+        "c": "C-04",
+        "type": "string",
+        "required": false,
+        "rule": "精英怪位置与生成规则",
+        "ex": null,
+        "gi": "建议新增 THM-021"
+      },
+      "floors[].reward_profile.tier": {
+        "c": "C-05",
+        "type": "string",
+        "required": true,
+        "rule": "该层奖励档位名，与掉落池标签对应",
+        "ex": null,
+        "gi": "无现有门禁；建议新增 THM-023"
+      },
+      "floors[].reward_profile.budget": {
+        "c": "C-05",
+        "type": "float",
+        "required": true,
+        "rule": "逐层额度；必须单调不减；与curve偏差≤20%",
+        "ex": null,
+        "gi": "无现有门禁；建议新增 THM-022 / THM-023"
+      },
+      "floors[].reward_profile.price_band": {
+        "c": "C-06",
+        "type": "float",
+        "required": false,
+        "rule": "相对预期收益的倍数；同塔深层更高",
+        "ex": null,
+        "gi": "无现有门禁；建议新增 THM-024"
+      },
+      "floors[].reward_profile.stock_count": {
+        "c": "C-06",
+        "type": "int",
+        "required": false,
+        "rule": "≥1；允许空库存填0并说明",
+        "ex": null,
+        "gi": "建议新增 THM-024"
+      },
+      "floors[].reward_profile.restock": {
+        "c": "C-06",
+        "type": "bool",
+        "required": false,
+        "rule": "每次进入是否补货",
+        "ex": null,
+        "gi": "建议新增 THM-024"
+      },
+      "floors[].reward_profile.boss_drop": {
+        "c": "C-07",
+        "type": "object",
+        "required": false,
+        "rule": "Boss 掉落物 id + 数量",
+        "ex": null,
+        "gi": "B：通关完整性；建议新增 EXP-020"
+      },
+      "floors[].reward_profile.pity_count": {
+        "c": "C-07",
+        "type": "int",
+        "required": false,
+        "rule": "连续N次未出则必出；不需要填1",
+        "ex": null,
+        "gi": "建议新增 EXP-020"
+      },
+      "floors[].narrative.display_name": {
+        "c": "C-08",
+        "type": "string",
+        "required": true,
+        "rule": "≤8汉字；塔内唯一；不含数字序号；不剧透",
+        "ex": null,
+        "gi": "B：盲评Q2对照；改名需重烘地图；建议新增 EXP-021"
+      },
+      "floors[].narrative.epigraph": {
+        "c": "C-08",
+        "type": "string",
+        "required": false,
+        "rule": "可null；≤24字",
+        "ex": null,
+        "gi": "B：层地图铭文"
+      },
+      "floors[].narrative.motif": {
+        "c": "C-09",
+        "type": "string",
+        "required": true,
+        "rule": "该层装饰母题；约束符号与浮雕选择",
+        "ex": null,
+        "gi": "B：盲评对照；建议新增 THM-025"
+      },
+      "floors[].poi_profile.forced": {
+        "c": "C-10",
+        "type": "array",
+        "required": true,
+        "rule": "强制 POI 列表；类型须在符号库10类内",
+        "ex": [],
+        "gi": "无现有门禁；建议新增 POP-020"
+      }
+    },
+    "read_only_note": "以下字段已定稿，勿改：面积、语素组合、侵蚀、走廊宽、环路倾向、复杂度上限、地面/墙面材质、主色、色温、光强、雾、覆盖度、植被权重、怪密度、怪数、怪物池、层类型与层角色",
+    "batch_plan": [
+      {
+        "batch": 1,
+        "items": [
+          "C-02",
+          "C-05"
+        ],
+        "unlocks": "ContentSpec 通过 schema 校验；可开 THM-022 / THM-023"
+      },
+      {
+        "batch": 2,
+        "items": [
+          "C-03",
+          "C-04",
+          "C-10"
+        ],
+        "unlocks": "战斗强度可判定；可开 THM-020 / THM-021 / POP-020"
+      },
+      {
+        "batch": 3,
+        "items": [
+          "C-01",
+          "C-08",
+          "C-09"
+        ],
+        "unlocks": "盲评对照齐全；可开 EXP-021 / THM-025"
+      },
+      {
+        "batch": 4,
+        "items": [
+          "C-06",
+          "C-07"
+        ],
+        "unlocks": "经济闭环；可开 THM-024 / EXP-020"
+      }
+    ]
+  },
+  "tower_id": "T_FROST_01",
+  "theme_id": "frostbite",
+  "theme_version": "1.0",
+  "tower_seed": 91827364,
+  "display_name": "霜噬之塔",
+  "epithet": null,
+  "narrative": {
+    "one_line": null,
+    "taboos": []
+  },
+  "world_anchor": {
+    "region_id": "KT_0127",
+    "position": [
+      482913.4,
+      4312087.9
+    ],
+    "yaw_deg": 0
+  },
+  "floor_count": 10,
+  "area_curve": {
+    "kind": "smoothstep",
+    "start_m2": 1800,
+    "end_m2": 6000
+  },
+  "branch_plan": [
+    {
+      "branch_id": "f4_vault",
+      "parent_floor": 4,
+      "kind": "treasure",
+      "depth_ratio": 0.333,
+      "area_scale": 0.147
+    },
+    {
+      "branch_id": "f6_shop",
+      "parent_floor": 6,
+      "kind": "shop",
+      "depth_ratio": 0.556,
+      "area_scale": 0.45
+    }
+  ],
+  "difficulty_band": null,
+  "power_index": null,
+  "monster_scale": 1,
+  "reward_scale": 1,
+  "reward_curve": {
+    "base_value": null,
+    "curve": null
+  },
+  "pool_tags": [],
+  "poi_drop_map": {},
+  "floors": [
+    {
+      "floor_index": 1,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "entry",
+      "area_m2": 1800,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith"
+        ],
+        "density_base": 0.45,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "minor",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 1800,
+          "max_m2": 1800
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "圆厅"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "圆厅": 1,
+        "直廊": 2,
+        "折廊": 1
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 2,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "transition",
+      "area_m2": 2400,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith"
+        ],
+        "density_base": 0.5,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "minor",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 2400,
+          "max_m2": 2400
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "圆厅"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "圆厅": 1,
+        "直廊": 2,
+        "折廊": 2
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 3,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "transition",
+      "area_m2": 3000,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith"
+        ],
+        "density_base": 0.6,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 3000,
+          "max_m2": 3000
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "椭圆穹室"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "椭圆穹室": 1,
+        "折廊": 2,
+        "蛇形长厅": 1
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 4,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "dense",
+      "area_m2": 3400,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith",
+          "rime_stalker"
+        ],
+        "density_base": 0.65,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 3400,
+          "max_m2": 3400
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "椭圆穹室"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "椭圆穹室": 1,
+        "蛇形长厅": 1,
+        "折廊": 2,
+        "密室": 1
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 4,
+      "branch_id": "f4_vault",
+      "layer_type": "branch",
+      "layer_role": "reward",
+      "area_m2": 500,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith",
+          "rime_stalker"
+        ],
+        "density_base": 0.65,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": 3
+      },
+      "reward_profile": {
+        "kind": "treasure",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "ruins",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 500,
+          "max_m2": 500
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "密室"
+        },
+        {
+          "kind": "poi_present",
+          "type": "ruins",
+          "min": 1
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "密室": 1,
+        "竖井": 1
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 5,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "dense",
+      "area_m2": 3800,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith",
+          "rime_stalker"
+        ],
+        "density_base": 0.71,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 3800,
+          "max_m2": 3800
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "断裂厅"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "断裂厅": 1,
+        "蛇形长厅": 2,
+        "折廊": 2
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 6,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "dense",
+      "area_m2": 4200,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith",
+          "rime_stalker"
+        ],
+        "density_base": 0.8,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 4200,
+          "max_m2": 4200
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "断裂厅"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "断裂厅": 1,
+        "八角厅": 1,
+        "蛇形长厅": 1,
+        "折廊": 2
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 6,
+      "branch_id": "f6_shop",
+      "layer_type": "shop",
+      "layer_role": "service",
+      "area_m2": 1890,
+      "overrides": {
+        "palette.light_temperature": 6540
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith",
+          "rime_stalker"
+        ],
+        "density_base": 0.8,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": 8
+      },
+      "reward_profile": {
+        "kind": "shop",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "landmark",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 1890,
+          "max_m2": 1890
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "八角厅"
+        },
+        {
+          "kind": "poi_present",
+          "type": "landmark",
+          "min": 1
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "八角厅": 1,
+        "折廊": 2,
+        "竖井": 1
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 7,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "dense",
+      "area_m2": 4600,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith",
+          "rime_stalker",
+          "hoar_alchemist"
+        ],
+        "density_base": 0.85,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 4600,
+          "max_m2": 4600
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "环形回室"
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "环形回室"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "环形回室": 1,
+        "蛇形长厅": 2,
+        "折廊": 2
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 8,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "dense",
+      "area_m2": 5000,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith",
+          "rime_stalker",
+          "hoar_alchemist"
+        ],
+        "density_base": 0.91,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "major",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 5000,
+          "max_m2": 5000
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "环形回室"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "环形回室": 1,
+        "断裂厅": 2,
+        "蛇形长厅": 1,
+        "密室": 1
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 9,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "pressure",
+      "area_m2": 5400,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith",
+          "rime_stalker",
+          "hoar_alchemist"
+        ],
+        "density_base": 1,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "major",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 5400,
+          "max_m2": 5400
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "环形回室"
+        },
+        {
+          "kind": "excludes_morpheme",
+          "id": "圆厅"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "环形回室": 1,
+        "蛇形长厅": 2,
+        "密室": 2,
+        "竖井": 1
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    },
+    {
+      "floor_index": 10,
+      "branch_id": "main",
+      "layer_type": "boss",
+      "layer_role": "boss",
+      "area_m2": 6000,
+      "overrides": {},
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith",
+          "rime_stalker",
+          "hoar_alchemist"
+        ],
+        "density_base": 0.84,
+        "coverage_radius_m": 6,
+        "blocking": "none",
+        "strength_tier": null,
+        "tier_band": null,
+        "elite_ratio": 0,
+        "elite_rule": null,
+        "count_override": null
+      },
+      "reward_profile": {
+        "kind": "boss",
+        "tier": null,
+        "budget": null,
+        "price_band": null,
+        "stock_count": null,
+        "restock": null,
+        "boss_drop": null,
+        "pity_count": null
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "count": [
+          3,
+          6
+        ],
+        "forced": []
+      },
+      "narrative": {
+        "display_name": null,
+        "epigraph": null,
+        "motif": null
+      },
+      "assertions": [
+        {
+          "kind": "monster_pool_contains",
+          "id": "frost_shambler"
+        },
+        {
+          "kind": "area_range",
+          "min_m2": 6000,
+          "max_m2": 6000
+        },
+        {
+          "kind": "contains_morpheme",
+          "id": "圆厅"
+        },
+        {
+          "kind": "boss_present"
+        }
+      ],
+      "_effective_morpheme_plan": {
+        "圆厅": 1,
+        "环形回室": 1,
+        "直廊": 2
+      },
+      "_locked_context": {
+        "_note": "已定稿，勿改（来源：《塔主题体系设计》§13.3）"
+      }
+    }
+  ],
+  "_pending": [
+    "C-01 tower.epithet / tower.narrative.one_line",
+    "C-02 tower.difficulty_band / tower.power_index",
+    "C-03 各层 monster_profile.strength_tier / tier_band（需先给出怪物 tier 名册）",
+    "C-04 各层 monster_profile.elite_rule",
+    "C-05 tower.reward_curve.base_value / curve；各层 reward_profile.tier / budget",
+    "C-06 F6s 的 price_band / stock_count / restock",
+    "C-07 tower.pool_tags（若不限则保持 []）；F10 的 boss_drop / pity_count",
+    "C-08 各层 narrative.display_name / epigraph",
+    "C-09 tower.narrative.taboos；各层 narrative.motif",
+    "C-10 tower.poi_drop_map；各层 poi_profile.forced"
+  ]
+}

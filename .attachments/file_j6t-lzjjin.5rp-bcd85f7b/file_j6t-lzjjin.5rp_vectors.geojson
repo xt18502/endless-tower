@@ -1,0 +1,37 @@
+{
+  "type": "FeatureCollection",
+  "name": "KT_0127_vectors",
+  "crs": { "type": "name", "properties": { "name": "EPSG:3857" } },
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "LineString", "coordinates": [[482913.4, 4312087.9], [483104.7, 4312244.1], [483356.2, 4312398.6]] },
+      "properties": { "class": "main", "width_m": 6.0, "bridge": false, "layer": "roads" }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "LineString", "coordinates": [[483356.2, 4312398.6], [483590.1, 4312610.3]] },
+      "properties": { "class": "secondary", "width_m": 3.5, "bridge": true, "layer": "roads" }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "LineString", "coordinates": [[483104.7, 4312244.1], [483298.8, 4312091.5], [483501.4, 4312210.9]] },
+      "properties": { "class": "path", "width_m": 1.8, "bridge": false, "layer": "roads" }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "LineString", "coordinates": [[482880.0, 4312500.0], [482960.0, 4312620.0], [483080.0, 4312740.0]] },
+      "properties": { "class": "river", "width_m": 7.2, "level": 0, "layer": "water" }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Polygon", "coordinates": [[[482700.0, 4313000.0], [482900.0, 4313000.0], [482900.0, 4313180.0], [482700.0, 4313180.0], [482700.0, 4313000.0]]] },
+      "properties": { "name": "北湖", "layer": "water", "kind": "lake" }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "LineString", "coordinates": [[482600.0, 4311500.0], [483800.0, 4311500.0]] },
+      "properties": { "class": "boundary", "width_m": 0.0, "layer": "boundaries" }
+    }
+  ]
+}
