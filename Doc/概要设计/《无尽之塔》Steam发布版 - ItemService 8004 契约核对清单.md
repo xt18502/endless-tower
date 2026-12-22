@@ -2,24 +2,28 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.3 |
-| 日期 | 2026-12-21 |
-| 状态 | 核对清单（不改代码） |
-| 基线 | 《V2 服务边界文档》v1.4（D-V2-8004 / D-V2-8006 / D-MM-01 / D-V2-8008-01）、联机增补 v1.9 §3.8/§5.2/§5.8/§6.2、`DataLayer/MySQL/schema.sql` |
-| 当前骨架 | 8004 `ItemService` 已落地；`item.proto` 仅 5 个 RPC：`GetInventory`、`GetItemInfo`、`AddItem`、`RemoveItem`、`UseItem`；全部返回 `UNIMPLEMENTED` |
+| 文档版本 | v1.4 |
+| 日期 | 2026-12-22 |
+| 状态 | 核对清单（已与实际 proto 对齐；不改代码） |
+| 基线 | 《V2 服务边界文档》v1.5（D-V2-8004 / D-V2-8006 / D-MM-01 / D-V2-8008-01）、联机增补 v1.10 §3.8/§5.2/§5.8/§6.2、`DataLayer/MySQL/schema.sql` |
+| 实际 proto | `origin/trae/agent-73464e69d090190b`（2026-12-22 09:51）：`item.proto`、`tower_climb.proto`、`skill_system.proto`、`character_growth.proto`、`anti_cheat.proto`；`main` 尚未合入，以该分支为实际契约 |
+| 当前骨架 | 8004 `ItemService` 已从 5 个 RPC 扩到 **15 个**：6 读 + 5 写 + 2 运维 + `ConsumeItems` + `UseItem`；`ItemType`/`ItemContainer`/`ItemStack`/`ConsumeItems` 已落地；邮件读/领/撤与塔门 5 个 P0 尚未落地 |
 | 覆盖范围 | 塔之石、塔之石碎片、消耗品、塔门碎片、邮件与道具流水；**不含外观**（外观归 8006 `CosmeticService`，见 V2 文档 D-V2-8006） |
 
 ---
 
 ## 1. 结论
 
-当前骨架**不是 V2 权威契约**：只有读接口的雏形，缺少掉落结算、装备、快照、审计与幂等；`AddItem`/`RemoveItem` 不能作为客户端或 8003 的公开写接口。
+实际 proto 已从 5 个 RPC 骨架扩到 **15 个 RPC**，V2 的读、装备、快照、结算、运维与 `ConsumeItems` 主链已落地；`AddItem`/`RemoveItem` 已被 `AdminGrantItem`/`AdminRemoveItem` 取代，符合清单 §2.4 的降级要求。
 
-服务端下一步不是“把 5 个 RPC 填上实现”，而是：
+**仍未落地的 P0**：`GetMailbox`、`ClaimMail`、`RevokeMail`、`GetTowerGateStatus`、`UnlockTowerGate` 共 5 个；当前只有 `GrantByMail`（只发不收），`tower_gate_unlock`/`item_mail`/`mail_attachment` 表也不在 001/002 迁移中。因此清单的“17 个 P0”实际为 **12 个 P0 已落地 + 5 个待落地**。
 
-1. 先把 `item.proto` 冻结为 V2 权威契约（补齐 RPC 与字段）；
-2. 再把 `AddItem`/`RemoveItem` 降级为内部运维接口或删除；
-3. 最后按“读接口 → 装备 → 快照 → 结算入库 → 审计/补偿”的顺序实现，全部用结构化错误码替代 `UNIMPLEMENTED`。
+服务端下一步：
+
+1. 先按 §9 改 1 个匹配 RPC 名并补 4 个票据字段（合并前成本最低）；
+2. 补邮件读/领/撤与塔门 2 个 RPC + 3 张表；
+3. 明确 `ItemStack` 聚合堆叠与 `ConsumeItems.instance_id` 的对应关系，再实现材料页；
+4. 明确 P-14 档位规则由 `LootEntry` 承载还是由 8003 单独下发 `tier_rules`。
 
 ---
 
@@ -92,6 +96,8 @@
 | `MailAttachment` | `seq`、`item_id`、`count`、`bound`、`state`、`granted_instance_id` | 领取全有或全无 |
 | `TowerGateShard` | `instance_id`、`tower_id`、`gate_id`、`bound` | `(steam_id, tower_id, gate_id)` 唯一；不可堆叠 |
 | `TowerGateStatus` | `tower_id`、`gate_id`、`unlocked`、`shard_instance_id`、`unlocked_at` | 与 `tower_gate_unlock` 对应 |
+
+> 本节是**目标字段集**，不是实际 proto。实际 `ItemStack` 只有 1–9（见 §9.3）；`quality`/`loot_scope`/`owner_steam_id`/`gate_id`/`state` 等尚未落地。实际 `LootEntry` 只有 5 个字段，P-14 的 `tier`/`whole_stone_rate_bp`/`whole_stone_allowed`/`pity_pool` 未落地（见 §9.5）。
 
 ### 3.2 关键字段约束
 
@@ -167,9 +173,10 @@
 
 ### P0：契约冻结与读路径
 
-- [ ] 冻结 `item.proto`：补齐 §2.1/§2.3 的 16 个 P0 RPC 与 §3 消息；字段编号只增不改。
-- [ ] 将 `AddItem`/`RemoveItem` 标记 deprecated 或移出公开 service；如需保留，改名 `AdminGrantItem`/`AdminRemoveItem` 并加 operator 鉴权。
-- [ ] `GetInventory`：游标分页、`total`、`inventory_version`、过滤条件。
+- [x] `item.proto` 主链已落地（15 个 RPC，见 §9.7）；**剩余 5 个 P0**（`GetMailbox`/`ClaimMail`/`RevokeMail`/`GetTowerGateStatus`/`UnlockTowerGate`）待补。
+- [x] `AddItem`/`RemoveItem` 已由 `AdminGrantItem`/`AdminRemoveItem` 取代，需确认 operator 鉴权与内网限制。
+- [ ] 按 §9.6 改 `ConfirmMatchFound` 命名、补票据字段；按 §9.5 决定 P-14 字段落 `LootEntry` 还是 `tier_rules`。
+- [ ] `GetInventory`：游标分页、`total`、`inventory_version`、过滤条件；按 §9.4 落实双视图语义。
 - [ ] `GetItemInfo`：只返回静态 `ItemMeta`；按 `content_version` 加载配置。
 - [ ] `GetItemInstance`：校验 `steam_id` 归属；不存在返回 `RESOURCE_NOT_FOUND`。
 - [ ] `GetLoadout`：返回槽位、实例、`loadout_version`；空槽明确表示。
@@ -227,7 +234,7 @@
 
 | # | 验收项 | 通过标准 |
 | --- | --- | --- |
-| A-01 | RPC 完整性 | §2.1/§2.3 的 16 个 P0 RPC 均可调用，返回结构化 `error_code`，无 `UNIMPLEMENTED` |
+| A-01 | RPC 完整性 | §2.1/§2.3 的 17 个 P0 中，已落地 12 个（见 §9.7）；剩余 5 个邮件/塔门 RPC 补齐后，全部返回结构化 `error_code`，无 `UNIMPLEMENTED` |
 | A-02 | 结算幂等 | 同一 `run_id` + `idempotency_key` 重复 10 次，`item_instance`/`item_ledger` 不重复增长 |
 | A-03 | 快照校验 | `snapshot_sha` 不匹配时返回 `SNAPSHOT_MISMATCH`，不写任何道具 |
 | A-04 | 掉落防伪 | 伪造 `drop_uid` 返回 `DROP_NOT_ELIGIBLE`；重复 `drop_uid` 返回 `DROP_ALREADY_GRANTED` |
@@ -258,7 +265,7 @@
 
 > 覆盖三处边界：塔前匹配（8003）、举报/拉黑（8008+8003）、三类材料（8004）。**只提方案，不改契约与代码。**
 
-### 9.1 无需变更
+### 8.1 无需变更
 
 | 项 | 说明 |
 | --- | --- |
@@ -268,7 +275,7 @@
 | P-14 掉率数值 | 属掉落表配置，随 `content_version` 冻结，不进 proto 常量 |
 | 既有绑定/唯一约束 | 材料沿用 `bound=true`；塔门碎片唯一键不变 |
 
-### 9.2 加字段 / 加枚举
+### 8.2 加字段 / 加枚举
 
 | 契约 | 增量 | 兼容性 |
 | --- | --- | --- |
@@ -280,18 +287,18 @@
 | `anti_cheat.proto` | 新增消息 `ReportTicket`、`ReportEvidenceRef`、`MatchmakingRestriction` | 新消息 |
 | `tower_climb.proto` | 结算/检查点不新增字段（材料走 8004） | 无变更 |
 
-### 9.3 加 RPC
+### 8.3 加 RPC
 
 | 服务 | RPC | 级别 | 说明 |
 | --- | --- | --- | --- |
 | 8004 | `ConsumeItems` | **P0（第 17 个）** | 批量原子扣减；仅 8001/8002 内部调用 |
-| 8003 | `EnqueueMatch`/`CancelMatch`/`GetMatchStatus`/`ExtendMatch` | P0 | 塔前匹配；DLC/无限塔返回 `MATCH_NOT_ALLOWED` |
+| 8003 | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`ConfirmMatchFound`（建议 `RespondMatchFound`） | P0 | 塔前匹配；DLC/无限塔返回 `MATCH_NOT_ALLOWED`；清单旧名 `EnqueueMatch`/`CancelMatch`/`ExtendMatch` 以实际 proto 为准 |
 | 8003 | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | P0 | 拉黑；匹配/邀请生效 |
 | 8008 | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | P0 | 举报受理、状态、7 天申诉 |
 | 8001 | `Breakthrough` | P0（8001 侧） | 校验突破点与必成，调 8004 `ConsumeItems` |
 | 8002 | `UnlockVariant` | P0（8002 侧） | 校验变体，调 8004 `ConsumeItems` |
 
-### 9.4 改表（只增列/新增表，不改既有列语义）
+### 8.4 改表（只增列/新增表，不改既有列语义）
 
 | 表 | 变更 | 归属 |
 | --- | --- | --- |
@@ -304,7 +311,7 @@
 | `report_ticket` | 新增表 | 8008 |
 | `report_evidence` | 新增表 | 8008 |
 
-### 9.5 与现有约束的冲突点
+### 8.5 与现有约束的冲突点
 
 | # | 冲突点 | 结论 |
 | --- | --- | --- |
@@ -318,11 +325,161 @@
 
 ---
 
-## 9. 参考
+## 9. 实际 proto 对照表（v1.4）
 
-- 《V2 服务边界文档》v1.4：D-V2-8004、D-V2-8006、D-MM-01、D-V2-8008-01、§2、§5。
-- 《概要设计增补：4 人联机爬塔与赛季无限塔层》v1.9：§2.3.1、§3.4、§3.8.3、§3.8.7、§5.2、§5.7、§5.8、§6.2、§6.3、§6.5 M11–M15。
-- 《概要设计增补：地图生成模块与工程质量体系接入》v1.6：§1.6、§3.4。
+> 对照基准：`origin/trae/agent-73464e69d090190b` 的 `Server/Common/proto/item.proto`、`tower_climb.proto`、`skill_system.proto`、`character_growth.proto`、`anti_cheat.proto`，以及 `DataLayer/MySQL/migrations/001_item_service_v2.sql`、`002_v2_contract_increment.sql`（2026-12-22 09:51）。`main` 尚未合入，本节以该分支为“实际 proto”。
+
+### 9.1 四点裁定
+
+| # | 核对点 | 结论 | 以哪边为准 |
+| --- | --- | --- | --- |
+| 1 | `ItemType` 三个新值序号 | 实际为 **5/6/7**，旧 0–4 未变；清单只写“追加”未锁序号，**无编号冲突** | **proto 为准**；清单补写 5/6/7 |
+| 2 | `ItemStack` 字段编号 | 实际 **1–9** 自洽；清单字段集更大但未给编号，**不构成编号冲突**；缺 `quality`/`gate_id` 等属字段集差异，不是编号差异 | **proto 编号为准**；清单删去或标注“未落地” |
+| 3 | 4 个匹配 RPC 命名 | 3 个可接受；`ConfirmMatchFound` 含 `accepted=false`，建议改名 `RespondMatchFound`；且票据缺 4 个必要字段 | **proto 为准，但合并前改名 + 补字段** |
+| 4 | `stacks=6` 新视图 | **认可**；需补分页、双数组边界、容量归属、聚合实例 4 条语义，均不改旧字段 | **认可，补文档语义** |
+
+### 9.2 枚举与字段编号
+
+| 项 | 清单口径 | 实际 proto | 判定 |
+| --- | --- | --- | --- |
+| `ItemType` 旧值 | 未列具体序号 | `0 UNSPECIFIED`、`1 CONSUMABLE`、`2 EQUIPMENT`、`3 MATERIAL`、`4 CURRENCY` | 旧值保持不变，符合追加原则 |
+| `ItemType` 新值 | 只写 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL` | `5 HEART_CORE`、`6 SKILL_TOME`、`7 SEASON_MATERIAL` | **一致**；建议清单固化 5/6/7 |
+| `ItemContainer` | `BAG`/`MATERIAL` 两类 | `0 UNSPECIFIED`、`1 CONSUMABLE`、`2 WAREHOUSE`、`3 MATERIAL` | **更细，可接受**；`MATERIAL=3` 与迁移 `container TINYINT` 一致 |
+| `ItemStack` | 18 个字段，未编号 | 9 个字段，编号 1–9 | 编号自洽；字段集见 §9.3 |
+| `GetInventoryRequest` | `category`、`container` | `category=4`（`ItemType`）、`container=5`（`ItemContainer`） | **一致** |
+| `GetInventoryResponse` | `items[]` 保留 + 新增堆叠视图 | `items=2` 保留，`stacks=6` 新增 | **一致**，语义见 §9.4 |
+| `LootEntry` | 加 `floor_cap` | `item_id=1`、`weight=2`、`min_count=3`、`max_count=4`、`floor_cap=5` | **一致** |
+| `GenerateFloorResponse` | 加 `loot_table` | `loot_table=9`（原 1–8 未动） | **一致** |
+| `ConsumeItems` | P0 第 17 个 | 已落地；请求 `steam_id/items[]/reason/idempotency_key`，响应 `error_code/result_sig/replayed` | RPC 数量一致；字段弱于清单，见 §9.7 |
+
+### 9.3 `ItemStack` 字段集差异
+
+实际字段与编号：
+
+| 编号 | 字段 | 说明 |
+| --- | --- | --- |
+| 1 | `instance_id` | 聚合堆叠时语义存疑，见下 |
+| 2 | `item_id` | 道具定义 id |
+| 3 | `item_type` | 由道具配置派生，不是 `item_instance` 表列 |
+| 4 | `count` | 堆叠数量 |
+| 5 | `bound` | 全绑定物品恒为 true |
+| 6 | `container` | 消耗品/仓库/材料 |
+| 7 | `season_id` | 仅赛季材料非空 |
+| 8 | `expires_at` | 仅赛季材料非空；与邮件过期独立 |
+| 9 | `acquired_at` | 首次获得时间 |
+
+清单中**未落地**的字段：`quality`、`loot_scope`、`owner_steam_id`、`gate_id`、`source`、`run_id`、`drop_uid`、`state`、`created_at`、`updated_at`。
+
+**裁定**：
+
+- 不要求补编号、不重排 1–9；清单以实际编号为准。
+- `loot_scope`/`owner_steam_id` 属服务端掉落归属校验，不必暴露给客户端；`run_id`/`drop_uid`/`source` 已在 `ItemInstance` 与 `ItemLedgerEntry` 中，堆叠视图不需要重复。
+- `gate_id` 若塔门页要直接展示“这片碎片属于哪座门”，再加 `gate_id=10`；否则用 `GetTowerGateStatus` 返回的 `shard_instance_id` 即可，**当前不阻塞**。
+- **必须解决**：`ItemStack.instance_id` 与聚合堆叠的矛盾。若一个材料堆叠聚合了多条 `item_instance`，单个 `instance_id` 无法代表整堆；而 `ConsumeItems` 又按 `instance_id` 扣减。二选一：
+  - **A（推荐）**：材料页返回逐实例行（`count=1`，前端自行合并显示），`ConsumeItems` 按 `instance_id` 扣；
+  - **B**：`ItemStack` 增 `repeated string instance_ids=10`，`ConsumeItems` 改为按 `item_id + count + container/season_id` 扣减。
+  在选定前不要实现材料页的“堆叠 999 + 批量扣减”。
+
+### 9.4 `GetInventory` 双视图语义
+
+`stacks=6` 的做法**认可**：proto3 旧客户端会忽略未知字段，旧字段 `items=2` 不改语义，回滚安全；不需要新 RPC。
+
+需补 4 条文档语义，否则 8004 实现会出现口径分歧：
+
+1. **分页归属**：`offset/limit` 只作用于当前视图；`container=MATERIAL` 或 `category` 指定材料时，分页作用于 `stacks`；不指定时作用于 `items`。不要对两个数组同时截断。
+2. **`total` 口径**：`total` 表示当前过滤条件下的条目数；材料/消耗品为堆叠数，装备为实例数。响应中必须与 `items`/`stacks` 的选取一致。
+3. **双数组边界**：`items` 只返回可装备/唯一实例，`stacks` 只返回可堆叠物；同一对象不要同时出现在两个数组，避免客户端重复计数。
+4. **容量归属**：`used_slots/capacity` 在 `container=MATERIAL` 时表示材料容器，不表示消耗品 20 格/仓库 100 格；若前端需要同时展示三类容量，再增 `material_used_slots=7`/`material_capacity=8`（加法，不改旧字段）。
+
+旧客户端回退规则：`stacks` 为空时按 `items` 渲染；新客户端优先 `stacks`，装备页仍用 `items`。
+
+### 9.5 掉落字段与 P-14
+
+`LootEntry` 实际只有 `item_id/weight/min_count/max_count/floor_cap`，**没有** P-14 的档位字段：
+
+| P-14 需要 | 实际是否承载 | 影响 |
+| --- | --- | --- |
+| 蓝 300bp / 紫 120bp 整石掉率 | 否 | 只能放内容配置，DS 看不到 |
+| `whole_stone_allowed`（金/红=false） | 否 | DS 无法据 `loot_table` 拒绝整石 |
+| `pity_pool` / `pity_threshold` | 否 | 分池保底无法由掉落表驱动 |
+| `tier`（蓝/紫/金/红） | 否 | 掉落实体无法标注档位 |
+
+**裁定**：`floor_cap` 对齐无误，但 P-14 不能只靠 `LootEntry`。二选一，合并前定：
+
+- **A**：`LootEntry` 追加 `tier=6`、`whole_stone_rate_bp=7`、`whole_stone_allowed=8`、`pity_pool=9`、`pity_threshold=10`；
+- **B**：`loot_table` 保持现状，8003 在 `GenerateFloorResponse` 另加 `repeated TierRule tier_rules=10`，DS 同时读两张表。
+
+推荐 **A**：DS 一次读取即可执行“金红不得出整石”，避免两张表版本漂移。
+
+### 9.6 匹配 RPC 命名与字段
+
+| 清单 v1.3 | 实际 proto | 判定 |
+| --- | --- | --- |
+| `EnqueueMatch` | `CreateMatchTicket` | **接受实际名**；票据模型与 Redis lease、超时恢复一致 |
+| `CancelMatch` | `CancelMatchTicket` | **接受实际名**；明确取消的是票据 |
+| `GetMatchStatus` | `GetMatchStatus` | **一致** |
+| `ExtendMatch` | `ConfirmMatchFound` | 清单的 `Extend` 与“满员才开、确认/拒绝”行为不符；**以实际为准**，但建议改名 |
+
+**改名建议**：`ConfirmMatchFound` → **`RespondMatchFound`**（请求/响应同步改名）。理由：请求含 `accepted=false`，是“接受或拒绝”，`Confirm` 只表达接受，易被 8003/客户端误用。该 proto 尚未合入 `main`、无存量调用，现在改成本最低；若已生成代码并被调用，则保留现名，在注释中写明 `accepted=false` 表示拒绝。
+
+**必须补的字段**（不改名也要补）：
+
+| 位置 | 现状 | 缺口 |
+| --- | --- | --- |
+| `CreateMatchTicketRequest` | `steam_id/tower_floor/party_size/power_score/selected_tags` | 缺 `tower_id`、`start_floor`、`mode`、`party_id`；无法校验塔门、发起者上界、赛季开放、好友队 |
+| `MatchTicket` | `ticket_id/steam_id/tower_floor/party_size/power_score/tags/created_at/expires_at/status` | 同上；`party_size` 注释写“V2 固定 4”，与已定 1–4 自选、满员才开冲突，必须改注释 |
+| `ConfirmMatchFoundResponse` | `run_id` | 可用；建议同时返回 `match_id` 便于对账 |
+
+`status` 目前是 `uint32` + 注释枚举，建议改为 `enum MatchStatus`（0 排队/1 匹配/2 取消/3 过期/4 已确认），仅为可读性，不阻塞。
+
+**Service 归属**：4 个匹配 RPC 实际放在 `service TowerClimbService` 内，但注释写“与 Run 同进程不同 service”。二者只能取其一：
+
+- 推荐：同 proto 内新增 `service MatchmakingService`，同进程同端口，满足“不同 service”且不新增第 9 进程；
+- 或者：保留同一 service，改注释与本清单表述，明确“同 service、不同模块”。
+
+### 9.7 RPC 落地状态（对照 §2 的 17 个 P0）
+
+> `item.proto` 头注释写“既有 16 个 RPC”，按 `service ItemService` 实际定义是 **15 个**（6 读 + 5 写 + 2 运维 + `ConsumeItems` + `UseItem`）；建议改注释，不改 service。
+
+| 状态 | RPC | 说明 |
+| --- | --- | --- |
+| 已落地（12） | `GetInventory`、`GetItemInfo`、`GetItemInstance`、`GetLoadout`、`EquipItem`、`UnequipItem`、`GetLootSnapshot`、`CommitRunDrops`、`RollbackRunDrops`、`GrantByMail`、`GetItemLedger`、`ConsumeItems` | 主链完整；`GrantByMail` 只有发件 |
+| **未落地（5）** | `GetMailbox`、`ClaimMail`、`RevokeMail`、`GetTowerGateStatus`、`UnlockTowerGate` | proto 无消息；迁移无 `item_mail`/`mail_attachment`/`tower_gate_unlock` |
+| P1 已声明 | `UseItem` | 当前返回 `UNIMPLEMENTED` |
+| 运维替代 | `AdminGrantItem`、`AdminRemoveItem` | 已取代 `AddItem`/`RemoveItem`，符合 §2.4 |
+
+`ConsumeItems` 字段差异：
+
+| 项 | 清单 | 实际 | 判定 |
+| --- | --- | --- | --- |
+| 请求条目 | `item_id`/`count`/`item_type` | `instance_id`/`item_id`/`count` | 实际更严格（按实例扣），但与聚合堆叠冲突，见 §9.3 |
+| 上下文 | `context=BREAKTHROUGH/VARIANT_UNLOCK` | `reason` 字符串 | 可用，但需在文档固定 `reason` 枚举值，避免 8001/8002 各写各的 |
+| 响应 | `consumed[]`/`inventory_version` | `result_sig`/`replayed` | 内部调用可接受；客户端不直连 |
+
+### 9.8 建议改法与优先级
+
+| 项 | 建议 | 类型 | 时机 |
+| --- | --- | --- | --- |
+| `ItemType` 5/6/7 | 不改 proto；清单补序号 | 文档 | 立即 |
+| `ItemStack` 1–9 | 不改 proto；清单以实际编号为准 | 文档 | 立即 |
+| `GetInventory` `stacks=6` | 不改 proto；补 4 条语义 | 文档 | 立即 |
+| `ConfirmMatchFound` | 改名 `RespondMatchFound` | proto 改名 | 合并前 |
+| 票据 4 字段 | 请求加 `tower_id/start_floor/mode/party_id`；票据镜像 | proto 加字段 | 合并前 |
+| `party_size` 注释 | “1–4 自选、满员才开” | proto 注释 | 合并前 |
+| 匹配 service | 拆 `MatchmakingService` 或改注释 | proto/文档 | 合并前 |
+| 邮件 3 RPC + 塔门 2 RPC | 按 §2.3 补 proto + 迁移 | proto/schema | M11 前 |
+| P-14 档位 | `LootEntry` 加 5 字段（方案 A） | proto 加字段 | DS 接入前 |
+| 聚合堆叠 | 选 A 逐实例或 B `instance_ids` | proto/文档 | 材料页实现前 |
+| 文档同步 | 联机增补 §2.3.1/§6.2、V2 §2.1/§4 的 `EnqueueMatch`/`CancelMatch`/`ExtendMatch` 改为实际名；`MatchTicket` 字段以实际 proto 为准并标注待补 4 字段 | 文档 | 与 proto 改名同批 |
+
+---
+
+## 10. 参考
+
+- 《V2 服务边界文档》v1.5：D-V2-8004、D-V2-8006、D-MM-01、D-V2-8008-01、§2、§5。
+- 《概要设计增补：4 人联机爬塔与赛季无限塔层》v1.10：§2.3.1、§3.4、§3.8.3、§3.8.7、§5.2、§5.7、§5.8、§6.2、§6.3、§6.5 M11–M15。
+- 《概要设计增补：地图生成模块与工程质量体系接入》v1.7：§1.6、§3.4。
+- 实际 proto：`origin/trae/agent-73464e69d090190b` 的 `Server/Common/proto/item.proto`、`tower_climb.proto`、`skill_system.proto`、`character_growth.proto`、`anti_cheat.proto`；迁移 `DataLayer/MySQL/migrations/001_item_service_v2.sql`、`002_v2_contract_increment.sql`。
 
 ---
 
@@ -334,3 +491,4 @@
 | v1.1 | 2026-12-21 | 道具与经济收口：覆盖塔之石/碎片/消耗品/塔门碎片/邮件/流水；联机个人掉落快照；全绑定与塔门碎片唯一约束；邮件 30 天过期；明确外观归 8006。RPC 增至 16 个 P0；补 D-17–D-21、A-09–A-12。不改代码/proto/schema | 架构 |
 | v1.2 | 2026-12-21 | 对齐 **P-14**：蓝整石 300bp、紫 120bp，金/红整石=0 且无整石掉落路径；`LootEntry`/新增 `TierRule` 字段；`WHOLE_STONE_PITY`/`SHARD_PITY` 分池；补 P0 校验项与 A-13。不改代码/proto/schema | 架构 |
 | v1.3 | 2026-12-21 | 三处边界对齐：塔前匹配（8003）、举报/拉黑（8008+8003）、三类材料（8004）；P0 增至 17（`ConsumeItems`）；新增 §8 契约增量清单（无需变更/加字段/加 RPC/改表）与 C-1–C-7 冲突点；补 D-22–D-24、A-14–A-15。不改代码/proto/schema | 架构 |
+| v1.4 | 2026-12-22 | **与实际 proto 对齐**（`origin/trae/agent-73464e69d090190b`）：`ItemType` 5/6/7、`ItemContainer` 0–3、`ItemStack` 1–9 均不用改；`GetInventory` `stacks=6` 认可并补 4 条语义；匹配 RPC 以实际命名为准，建议 `ConfirmMatchFound`→`RespondMatchFound` 并补 `tower_id/start_floor/mode/party_id`；确认邮件/塔门 5 个 P0 未落地、P-14 档位字段未入 `LootEntry`；新增 §9 实际 proto 对照表；§8 子节编号修正为 8.1–8.5 | 架构 |
