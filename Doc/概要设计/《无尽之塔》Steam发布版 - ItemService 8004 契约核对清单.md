@@ -308,7 +308,7 @@
 | 8003 | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound` | P0 | 塔前匹配；`MatchmakingService` 同进程同端口；DLC/无限塔返回 `MATCH_NOT_ALLOWED` |
 | 8003 | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | P0 | 拉黑；匹配/邀请生效 |
 | 8008 | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | P0 | 举报受理、状态、7 天申诉 |
-| 8001 | `Breakthrough` | P0（8001 侧） | 校验突破点与必成，调 8004 `ConsumeItems` |
+| 8001 | `Breakthrough` | P0（8001 侧） | 校验突破点（60/70/80/90/100/110，共 6 次，60→120）与必成，调 8004 `ConsumeItems` |
 | 8002 | `UnlockVariant` | P0（8002 侧） | 校验变体，调 8004 `ConsumeItems` |
 
 ### 8.4 改表（只增列/新增表，不改既有列语义）
