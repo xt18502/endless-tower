@@ -2,11 +2,11 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.12 |
+| 文档版本 | v1.13 |
 | 日期 | 2026-12-22 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
-| 基线 | V2 服务边界：8 个业务进程（8001–8008）、`Server/Common/proto` 8 份契约、`Server/Config/service_config.json`、`DataLayer/MySQL/schema.sql`、UE5.3 客户端 |
+| 基线 | V2 服务边界：8 个业务进程（8001–8008）、`Server/Common/proto` 9 份契约、`Server/Config/service_config.json`、`DataLayer/MySQL/schema.sql`、UE5.3 客户端 |
 | 关联基线 | 《V2 服务边界文档》v1.2：**D-V2-8004 已确认**（8004 = ItemService，共鸣并入 8002，端口不变；迁移 M-V2-01–05）；**D-V2-8006 已确认**（8006 = CosmeticService，Steam 外观库存与市场，不做玩家交易；迁移 M-V2-06–09） |
 | 权威模型 | **DS 是运行时布局、战斗、掉落的唯一权威；客户端只做输入与表现；Python core 只做离线生产与校验**（v1.1 决策，见 §3） |
 | 无限塔生成 | **普通模式 per-run 种子链（含 `run_id`），同队一致；每周 ranked 模式全服同周同图（`ranked_seed`）；DS 从预烘焙模块库拼装；无限塔不按层预烘焙；固定塔仍全量预烘焙**（v1.3 决策，见 §4.2） |
@@ -1981,3 +1981,4 @@ lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:4:{N|H|NM}
 | v1.10 | 2026-12-21 | 新增 **D-COMM-01 沟通口径**（§2.3.2、A-15）：不做世界频道、不做公会、语音不内置、私聊交给 Steam、沟通只到队伍通道 + 快捷标记与表情；据此改写《概要设计（完整版）》§3.8.1、§3.9.5 与《技能体系模块（优化）详细设计文档》§290/§295 的残留口径，并标注“已作废口径”。不改 proto/schema | 架构 |
 | v1.11 | 2026-12-22 | 三类材料正式编号定稿并回填 §3.8.7：**2001 技能秘典、2002 赛季材料、3001 突破材料（塔之心核）**；补 `item_id` 列，标明编号唯一出处与三者不互通。全 Doc 检索确认无其它“待定/占位编号”表述，故无第二处需改。不改 proto/schema | 架构 |
 | v1.12 | 2026-12-22 | §5.8 新增 RPC 方案表补一行 **8008 管理面 `AntiCheatAdminService`**（`UpdateReportTicketStatus`/`ApplyPunishment`，运营后台专用、token + IP 白名单、幂等必填），指向 V2 §2.5 与 8008 契约核对清单；不改其余口径、不改 proto/schema | 架构 |
+| v1.13 | 2026-12-22 | 契约份数对齐（fix/contract-inventory）：§0 基线“8 份契约”改为**9 份**（`cosmetic.proto` 已补、`skill_resonance.proto` 已删除，8002 只注册 `SkillSystemService`）。§5.7 的 8006 RPC 组不变，按 `cosmetic.proto` 落地 | 架构 |

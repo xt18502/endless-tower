@@ -1,15 +1,14 @@
 #include "SkillSystemServiceImpl.h"
-#include "SkillResonanceServiceImpl.h"
 #include "SkillManager.h"
 #include "SkillProficiencyManager.h"
-#include "ResonanceManager.h"
 #include "SkillVariantRepositoryFactory.h"
 #include "VariantCatalog.h"
 #include "../../../Common/include/GrpcItemConsumeClient.h"
 #include "../../../Common/include/ServiceRunner.h"
 
-// V2：技能共鸣并入技能体系，8002 进程同时提供 SkillSystemService 与 SkillResonanceService，
-// 原共鸣 RPC 的方法名与消息结构保持不变，客户端只需把 8004 改为 8002。
+// V2：8002 只注册 SkillSystemService。原 SkillResonanceService 已退役
+// （skill_resonance.proto 已删除，见 fix/contract-inventory），共鸣能力按
+// 联机增补 §6.2 的 `skill_system.proto` 扩展方案推进，届时以新 RPC 形式回归。
 int main(int argc, char** argv)
 {
     ServiceRunner runner("SkillSystemService");
@@ -21,7 +20,6 @@ int main(int argc, char** argv)
 
     SkillManager::Instance().Initialize();
     SkillProficiencyManager::Instance().Initialize();
-    ResonanceManager::Instance().Initialize();
 
     auto variant_repository = CreateSkillVariantRepository();
     auto item_consumer = std::make_shared<GrpcItemConsumeClient>(
@@ -29,13 +27,10 @@ int main(int argc, char** argv)
     auto variant_catalog = std::make_shared<VariantCatalog>(VariantCatalog::LoadFromFile());
 
     SkillSystemServiceImpl skill_system_service(variant_repository, item_consumer, variant_catalog);
-    SkillResonanceServiceImpl skill_resonance_service;
     runner.RegisterService(&skill_system_service);
-    runner.RegisterService(&skill_resonance_service);
 
     const int exit_code = runner.Run();
 
-    ResonanceManager::Instance().Shutdown();
     SkillProficiencyManager::Instance().Shutdown();
     SkillManager::Instance().Shutdown();
 

@@ -73,11 +73,11 @@ include_directories(
 # ---------------- 服务进程 ----------------
 # V2 服务边界（端口固定 8001-8008）：
 #   8001 CharacterGrowthService
-#   8002 SkillSystemService（同时提供 SkillResonanceService，共鸣能力并入技能体系）
+#   8002 SkillSystemService（只注册 SkillSystemService；SkillResonanceService 已退役）
 #   8003 TowerClimbService
 #   8004 ItemService（原 SkillResonanceService 端口，改为道具/背包服务）
 #   8005 SeasonService
-#   8006 TradingService
+#   8006 TradingService（目标：CosmeticService，见 cosmetic.proto 与 M-V2-07/08）
 #   8007 SteamService
 #   8008 AntiCheatService
 add_subdirectory(Common)

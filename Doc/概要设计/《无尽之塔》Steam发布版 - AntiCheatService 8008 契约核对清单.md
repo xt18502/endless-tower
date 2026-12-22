@@ -271,7 +271,7 @@
 ## 11. 不改动的范围
 
 - 不改 `DataLayer/MySQL/schema.sql`；`report_ticket`、`report_evidence`、`matchmaking_restriction`、`admin_idempotency` 建表按联机增补 §6.3 另行评审。
-- 不改其他 7 份 proto；对外 `AntiCheatService` 的 V2 RPC 仍按联机增补 §6.2 推进。
+- 不改其他 8 份 proto；对外 `AntiCheatService` 的 V2 RPC 仍按联机增补 §6.2 推进。
 - 8003/8005/8007 只读 8008 事实的约束不变，本文不新增跨服务写路径。
 
 ---

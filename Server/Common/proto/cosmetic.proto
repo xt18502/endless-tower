@@ -1,0 +1,166 @@
+syntax = "proto3";
+
+// V2 冻结契约：8006 CosmeticService（Steam 外观库存与市场）。
+//
+// 约定：
+// - 外观（皮肤/武器外观/宠物外观）由 Steam Inventory 承载；8006 是唯一调用
+//   Steam Inventory / MicroTxn / 退款回调的服务。本契约不写游戏内道具（道具归 8004）。
+// - 不做玩家间交易：无挂单、无撮合、无游戏内定价、无拍卖行、无 RMT 通道。外观转手在
+//   Steam Community Market 完成，8006 只做库存归属对账，不记录买卖双方，也不承诺逐笔实时事件。
+// - 本地表（cosmetic_catalog/cosmetic_inventory/cosmetic_grant/market_reconciliation）是镜像与
+//   审计，不是权威；与 Steam 冲突时以 Steam 为准。
+// - 写接口（GrantCosmetic/RevokeCosmetic/ApplyRefund）带 idempotency_key，重放返回
+//   replayed=true 且不重复发放/撤销；已装备/已消耗外观的撤销只改状态，不回滚游戏内表现。
+package CosmeticService;
+
+service CosmeticService {
+    // ---------- 只读（客户端/8003） ----------
+    rpc GetCosmeticCatalog (GetCosmeticCatalogRequest) returns (GetCosmeticCatalogResponse);
+    rpc GetCosmeticInventory (GetCosmeticInventoryRequest) returns (GetCosmeticInventoryResponse);
+
+    // ---------- 发放/撤销（仅内部服务与 Steam 回调，不接受客户端直连） ----------
+    rpc GrantCosmetic (GrantCosmeticRequest) returns (GrantCosmeticResponse);
+    rpc RevokeCosmetic (RevokeCosmeticRequest) returns (RevokeCosmeticResponse);
+
+    // ---------- 对账（8006 内部任务/运营） ----------
+    rpc SyncInventory (SyncInventoryRequest) returns (SyncInventoryResponse);
+    rpc ReconcileMarket (ReconcileMarketRequest) returns (ReconcileMarketResponse);
+    rpc ApplyRefund (ApplyRefundRequest) returns (ApplyRefundResponse);
+}
+
+// 外观状态：以 Steam Inventory 为准，本地只镜像。REVOKED 不回滚已装备/已消耗表现。
+enum CosmeticState {
+    COSMETIC_STATE_UNSPECIFIED = 0;
+    COSMETIC_STATE_OWNED = 1;
+    COSMETIC_STATE_REVOKED = 2;
+}
+
+// 外观静态定义（只读；tradable/marketable 由 Steamworks itemdef 决定，游戏侧不可改）
+message CosmeticCatalogEntry {
+    string cosmetic_id = 1;
+    uint64 itemdefid = 2;
+    string name_key = 3;
+    // 套装 id；空表示单件外观
+    string set_id = 4;
+    uint32 rarity = 5;
+    bool tradable = 6;
+    bool marketable = 7;
+    uint32 content_version = 8;
+}
+
+message GetCosmeticCatalogRequest {
+    // 0 = 当前版本
+    uint32 content_version = 1;
+}
+
+message GetCosmeticCatalogResponse {
+    int32 error_code = 1;
+    repeated CosmeticCatalogEntry entries = 2;
+    uint32 content_version = 3;
+}
+
+// 玩家外观（本地镜像，冲突以 Steam 为准）
+message CosmeticItem {
+    string cosmetic_id = 1;
+    // Steam Inventory 物品 id；0 = 尚未回填
+    uint64 steam_item_id = 2;
+    CosmeticState state = 3;
+    // 发放幂等键派生 id，撤销/退款以它为键
+    string grant_id = 4;
+    uint64 acquired_at = 5;
+}
+
+message GetCosmeticInventoryRequest {
+    uint64 steam_id = 1;
+    uint32 offset = 2;
+    uint32 limit = 3;
+}
+
+message GetCosmeticInventoryResponse {
+    int32 error_code = 1;
+    repeated CosmeticItem items = 2;
+    uint32 total = 3;
+    // 最近一次与 Steam 对账时间；0 = 从未同步
+    uint64 last_synced_at = 4;
+}
+
+message GrantCosmeticRequest {
+    uint64 steam_id = 1;
+    string cosmetic_id = 2;
+    // 掉落来源 Run 与掉落 id；非掉落发放（补偿/购买发货）留空
+    string run_id = 3;
+    string drop_uid = 4;
+    string idempotency_key = 5;
+}
+
+message GrantCosmeticResponse {
+    int32 error_code = 1;
+    string grant_id = 2;
+    uint64 steam_item_id = 3;
+    CosmeticState state = 4;
+    bool replayed = 5;
+}
+
+message RevokeCosmeticRequest {
+    uint64 steam_id = 1;
+    string grant_id = 2;
+    string reason = 3;
+    string idempotency_key = 4;
+}
+
+message RevokeCosmeticResponse {
+    int32 error_code = 1;
+    bool revoked = 2;
+    bool replayed = 3;
+}
+
+message SyncInventoryRequest {
+    // 0 = 批量模式（由对账任务按批次驱动）
+    uint64 steam_id = 1;
+    uint32 batch_size = 2;
+}
+
+message SyncInventoryResponse {
+    int32 error_code = 1;
+    uint32 synced_count = 2;
+    uint32 added_count = 3;
+    uint32 removed_count = 4;
+    // 本地与 Steam 不一致条数（已按 Steam 修正）
+    uint32 drifted_count = 5;
+    uint64 last_synced_at = 6;
+}
+
+message ReconcileMarketRequest {
+    uint64 steam_id = 1;
+    // 对账窗口 [window_start, window_end)，秒级时间戳
+    uint64 window_start = 2;
+    uint64 window_end = 3;
+}
+
+// 市场归属变化：只记录变化后的持有人，不记录买卖双方，也不定价
+message MarketChange {
+    string cosmetic_id = 1;
+    uint64 steam_item_id = 2;
+    uint64 owner_steam_id = 3;
+    uint64 changed_at = 4;
+}
+
+message ReconcileMarketResponse {
+    int32 error_code = 1;
+    uint32 changed_count = 2;
+    repeated MarketChange changes = 3;
+}
+
+message ApplyRefundRequest {
+    uint64 steam_id = 1;
+    // Steam 退款单号/外部引用
+    string external_ref = 2;
+    string idempotency_key = 3;
+}
+
+message ApplyRefundResponse {
+    int32 error_code = 1;
+    string grant_id = 2;
+    CosmeticState state = 3;
+    bool replayed = 4;
+}

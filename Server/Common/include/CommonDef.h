@@ -12,7 +12,7 @@ namespace ServicePort
     constexpr uint16_t CHARACTER_GROWTH = 8001;
     constexpr uint16_t SKILL_SYSTEM = 8002;
     constexpr uint16_t TOWER_CLIMB = 8003;
-    // V2：8004 由 SkillResonanceService 改为 ItemService，共鸣 RPC 由 8002 提供
+    // V2：8004 由 SkillResonanceService 改为 ItemService；共鸣 RPC 待 skill_system.proto 扩展回归
     constexpr uint16_t ITEM = 8004;
     constexpr uint16_t SEASON = 8005;
     constexpr uint16_t TRADING = 8006;

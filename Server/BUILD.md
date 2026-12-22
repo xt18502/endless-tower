@@ -39,6 +39,8 @@ cd build && ctest --output-on-failure
 | `anti_cheat.proto` | `SubmitReport`/`GetReportStatus`/`SubmitAppeal`；`ReportTicket`/`ReportEvidenceRef` |
 | `character_growth.proto` | `Breakthrough` |
 | `skill_system.proto` | `UnlockVariant` |
+| `cosmetic.proto`（新增） | 8006 `CosmeticService` 契约：`GetCosmeticCatalog`/`GetCosmeticInventory`/`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund` + `CosmeticState`；不含玩家交易。**实现仍是 `TradingService`**，按 M-V2-07/08 切换 |
+| `skill_resonance.proto`（已删除） | 8002 不再注册 `SkillResonanceService`；共鸣能力按 `skill_system.proto` 扩展方案回归，届时以新 RPC 提供 |
 
 材料堆叠语义（V2 定稿，与实现一致）：
 
@@ -127,7 +129,8 @@ BUILD_DIR="$PWD/build" Server/Scripts/start_all.sh
 Server/Scripts/stop_all.sh
 ```
 
-- 8 个进程固定端口 8001–8008；8002 同时提供 `SkillSystemService` 与 `SkillResonanceService`；
+- 8 个进程固定端口 8001–8008；8002 只提供 `SkillSystemService`（`SkillResonanceService` 已退役，
+  `skill_resonance.proto` 已删除）；
   8003 的匹配与 Run 同进程不同 service，匹配不直连 DS。
 - 健康检查：`ss -ltn | grep -E ':800[1-8]'`（或脚本输出的“就绪”行）。
 - 敏感配置通过环境变量注入：`ENDLESS_TOWER_MYSQL_PASSWORD`、`ENDLESS_TOWER_REDIS_PASSWORD`、

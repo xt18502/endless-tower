@@ -2,11 +2,11 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.7 |
-| 日期 | 2026-12-21 |
+| 文档版本 | v1.9 |
+| 日期 | 2026-12-22 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构接线 + 契约对齐 + 工程规范落地） |
-| 基线 | V2 服务边界：`Server/Common/proto` 8 份契约、`Server/Config/service_config.json` 8 进程（8001–8008）、`DataLayer/MySQL/schema.sql`、UE5.3 客户端（`Client/`） |
+| 基线 | V2 服务边界：`Server/Common/proto` 9 份契约、`Server/Config/service_config.json` 8 进程（8001–8008）、`DataLayer/MySQL/schema.sql`、UE5.3 客户端（`Client/`） |
 | 关联基线 | 《V2 服务边界文档》v1.1：**D-V2-8004 已确认**（8004 = ItemService，共鸣并入 8002，端口不变） |
 | 权威模型 | **DS 是运行时布局、战斗、掉落的唯一权威；客户端只做输入与表现；Python core 只做离线生产与校验**（v1.1 决策，见 §0.4） |
 | 无限塔生成 | **普通模式 per-run 种子链（含 `run_id`），同队一致；每周 ranked 模式全服同周同图（`ranked_seed`）；DS 从预烘焙模块库拼装；无限塔不按层预烘焙；固定塔仍全量预烘焙**（v1.3 决策，见 §2.5/§3.5） |
@@ -33,7 +33,7 @@
 | # | 不做 | 原因 |
 | --- | --- | --- |
 | N-1 | 不修改概要设计「三、核心模块概要设计」3.1–3.9 的任何玩法内容（角色成长 / 技能 / 爬塔 / 共鸣 / 赛季 / 交易 / Steam 适配 / 辅助 / 战斗；可落地版为 3.1–3.8） | 玩法章节是需求基线，改动须走需求变更流程 |
-| N-2 | 不修改 `Server/Common/proto/*.proto` | 8 份 proto 是 8 个服务共享的对外契约 |
+| N-2 | 不修改 `Server/Common/proto/*.proto` | 9 份 proto 是 8 个服务共享的对外契约（`cosmetic.proto` 已补、`skill_resonance.proto` 已删除） |
 | N-3 | 不修改 `DataLayer/MySQL/schema.sql` 表结构 | 与 Doc 同为 8 服务共享契约 |
 | N-4 | 不新增第 9 个业务进程 | 运行时布局/战斗/掉落由 DS 承担；地图生成不新增 gRPC 业务服务，Python 只做离线生产与校验 |
 | N-5 | 不改客户端 `TargetPlatforms`（当前 `Windows`） | 平台结论见 §5 C-11，需架构拍板后另行变更 |
@@ -636,3 +636,4 @@ run_seed    = ranked_seed   # 周榜 Run 直接使用
 | v1.6 | 2026-12-21 | §4.2 增加跨文档关联：战斗权威/技能结算门禁 MP-10/MP-11 定义在联机增补 §3.7.7，M-08 的 P0 集合在 DS 权威切片接入后纳入 CI。本文几何/种子/归一化门禁不变；未改 proto/schema | 架构 |
 | v1.7 | 2026-12-21 | §0.3 服务表同步 **D-V2-8006**：8006 由 TradingService 改为 CosmeticService（Steam 外观库存与市场），外观不进布局与掉落权重。未改 proto/schema | 架构 |
 | v1.8 | 2026-12-22 | 分支合并（integration/v2-merge）：并入 `doc/mapgen-integration` 的 §4.2 增量——内容规格门禁条数 55→56（增补 **CS-A17「层号自洽」**），并标注样例实跑 54 通过 / 2 SKIP；配套 `Doc/地图生成/tools/validate_content_spec.py`、`Doc/地图生成/Samples/content_spec_gates.json` 与样例随本次合并入库。其余章节沿用 v1.7。未改 proto/schema | 架构 |
+| v1.9 | 2026-12-22 | 契约份数对齐（fix/contract-inventory）：§0 基线“8 份契约”与 §0.5 N-2“8 份 proto”改为**9 份**（`cosmetic.proto` 已补、`skill_resonance.proto` 已删除）；文档版本头由滞后的 v1.7 校正到 v1.9 | 架构 |

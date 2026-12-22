@@ -12,7 +12,7 @@ struct ServiceRuntimeConfig
     std::string name;
     std::string host = "127.0.0.1";
     uint16_t port = 0;
-    // 该进程对外提供的 gRPC 服务名（V2 起 8002 同时提供 SkillSystemService 与 SkillResonanceService）
+    // 该进程对外提供的 gRPC 服务名（V2 起 8002 只提供 SkillSystemService，共鸣 service 已退役）
     std::vector<std::string> grpc_services;
 };
 

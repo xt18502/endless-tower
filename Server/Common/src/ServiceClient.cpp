@@ -15,8 +15,7 @@ void ServiceClient::Initialize()
         {"CharacterGrowthService", "127.0.0.1:8001"},
         {"SkillSystemService", "127.0.0.1:8002"},
         {"TowerClimbService", "127.0.0.1:8003"},
-        // V2：共鸣能力并入 8002，8004 改为道具服务
-        {"SkillResonanceService", "127.0.0.1:8002"},
+        // V2：8004 改为道具服务；SkillResonanceService 已退役（skill_resonance.proto 已删除）
         {"ItemService", "127.0.0.1:8004"},
         {"SeasonService", "127.0.0.1:8005"},
         {"TradingService", "127.0.0.1:8006"},

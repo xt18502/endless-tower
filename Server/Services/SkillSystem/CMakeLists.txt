@@ -9,7 +9,6 @@ set(SKILL_CORE_SOURCES
     src/SkillSystemServiceImpl.cpp
     src/SkillManager.cpp
     src/SkillProficiencyManager.cpp
-    src/SkillResonanceServiceImpl.cpp
     src/ResonanceManager.cpp
     src/InMemorySkillVariantRepository.cpp
     src/MySqlSkillVariantRepository.cpp
@@ -21,7 +20,6 @@ set(SKILL_CORE_HEADERS
     include/SkillSystemServiceImpl.h
     include/SkillManager.h
     include/SkillProficiencyManager.h
-    include/SkillResonanceServiceImpl.h
     include/ResonanceManager.h
     include/VariantTypes.h
     include/VariantCatalog.h
