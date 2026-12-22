@@ -1,0 +1,23 @@
+{
+  "schema": "mapgen.theme_registry/1.0",
+  "note": "样例主题库：仅供 tools/validate_content_spec.py 的 CS-A03 / CS-A11 / CS-B11 判定使用，不是正式主题 spec（正式 spec 见 Themes/<themeId>.v<version>.json）",
+  "themes": {
+    "frostbite@3": {
+      "theme_id": "frostbite",
+      "version": 3,
+      "display_name": "霜噬",
+      "bottom_monster": "frost_shambler",
+      "morpheme_weights": {
+        "圆厅": 3,
+        "直廊": 2,
+        "折廊": 1,
+        "回环": 1
+      },
+      "power_index": 1.1,
+      "identity_invariants": [
+        "底层怪 frost_shambler 必须出现在每一层的怪物池中",
+        "冰层内只出现冻结的鱼，不出现活物"
+      ]
+    }
+  }
+}

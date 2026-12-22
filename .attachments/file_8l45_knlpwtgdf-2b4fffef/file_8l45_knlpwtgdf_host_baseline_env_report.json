@@ -1,0 +1,92 @@
+{
+  "timestamp": "2026-12-21T13:36:23",
+  "python": {
+    "version": "3.14.7",
+    "implementation": "CPython",
+    "executable": "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
+    "prefix": "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314",
+    "base_prefix": "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314",
+    "platform": "Windows-10-10.0.19044-SP0",
+    "machine": "AMD64"
+  },
+  "ue": {
+    "unreal_importable": false,
+    "is_editor": null,
+    "engine_version": null
+  },
+  "site": {
+    "purelib": "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages",
+    "sitepackages": [
+      "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314",
+      "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages"
+    ],
+    "usersite": "C:\\Users\\USER\\AppData\\Roaming\\Python\\Python314\\site-packages",
+    "isolated": true
+  },
+  "sys_path": [
+    "D:\\UE5\\设计文档\\tools",
+    "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\python314.zip",
+    "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\DLLs",
+    "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\Lib",
+    "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314",
+    "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages"
+  ],
+  "targets": [
+    {
+      "name": "numpy",
+      "importable": true,
+      "version": "2.5.5",
+      "path": "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\numpy\\__init__.py",
+      "native_ok": true,
+      "native_detail": "linalg.norm=202.405534",
+      "error": null
+    },
+    {
+      "name": "scipy",
+      "importable": true,
+      "version": "1.18.1",
+      "path": "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\scipy\\__init__.py",
+      "native_ok": true,
+      "native_detail": "distance_transform_edt.max=10.630",
+      "error": null
+    },
+    {
+      "name": "shapely",
+      "importable": false,
+      "version": null,
+      "path": null,
+      "native_ok": null,
+      "native_detail": null,
+      "error": "ModuleNotFoundError: No module named 'shapely'"
+    }
+  ],
+  "optional": [
+    {
+      "name": "PIL",
+      "importable": true,
+      "version": "13.0.0",
+      "path": "C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PIL\\__init__.py",
+      "native_ok": null,
+      "native_detail": "no native check defined",
+      "error": null
+    },
+    {
+      "name": "yaml",
+      "importable": false,
+      "version": null,
+      "path": null,
+      "native_ok": null,
+      "native_detail": null,
+      "error": "ModuleNotFoundError: No module named 'yaml'"
+    },
+    {
+      "name": "requests",
+      "importable": false,
+      "version": null,
+      "path": null,
+      "native_ok": null,
+      "native_detail": null,
+      "error": "ModuleNotFoundError: No module named 'requests'"
+    }
+  ]
+}
