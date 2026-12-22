@@ -87,4 +87,29 @@ private:
         grpc::ServerContext* context,
         const ::ItemService::ConsumeItemsRequest* request,
         ::ItemService::ConsumeItemsResponse* response) override;
+
+    grpc::Status GetMailbox(
+        grpc::ServerContext* context,
+        const ::ItemService::GetMailboxRequest* request,
+        ::ItemService::GetMailboxResponse* response) override;
+
+    grpc::Status ClaimMail(
+        grpc::ServerContext* context,
+        const ::ItemService::ClaimMailRequest* request,
+        ::ItemService::ClaimMailResponse* response) override;
+
+    grpc::Status RevokeMail(
+        grpc::ServerContext* context,
+        const ::ItemService::RevokeMailRequest* request,
+        ::ItemService::RevokeMailResponse* response) override;
+
+    grpc::Status GetTowerGateStatus(
+        grpc::ServerContext* context,
+        const ::ItemService::GetTowerGateStatusRequest* request,
+        ::ItemService::GetTowerGateStatusResponse* response) override;
+
+    grpc::Status UnlockTowerGate(
+        grpc::ServerContext* context,
+        const ::ItemService::UnlockTowerGateRequest* request,
+        ::ItemService::UnlockTowerGateResponse* response) override;
 };

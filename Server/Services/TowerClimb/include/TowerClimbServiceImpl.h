@@ -35,25 +35,9 @@ public:
         const ::TowerClimbService::GetFloorRewardRequest* request,
         ::TowerClimbService::GetFloorRewardResponse* response) override;
 
-    grpc::Status CreateMatchTicket(
-        grpc::ServerContext* context,
-        const ::TowerClimbService::CreateMatchTicketRequest* request,
-        ::TowerClimbService::CreateMatchTicketResponse* response) override;
 
-    grpc::Status CancelMatchTicket(
-        grpc::ServerContext* context,
-        const ::TowerClimbService::CancelMatchTicketRequest* request,
-        ::TowerClimbService::CancelMatchTicketResponse* response) override;
 
-    grpc::Status GetMatchStatus(
-        grpc::ServerContext* context,
-        const ::TowerClimbService::GetMatchStatusRequest* request,
-        ::TowerClimbService::GetMatchStatusResponse* response) override;
 
-    grpc::Status ConfirmMatchFound(
-        grpc::ServerContext* context,
-        const ::TowerClimbService::ConfirmMatchFoundRequest* request,
-        ::TowerClimbService::ConfirmMatchFoundResponse* response) override;
 
     grpc::Status BlockPlayer(
         grpc::ServerContext* context,

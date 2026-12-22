@@ -565,3 +565,68 @@ grpc::Status ItemServiceImpl::ConsumeItems(
     LOG_WARN("ItemService.ConsumeItems is registered but not implemented yet (V2 消耗道具（P0 第 17 个）)");
     return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.ConsumeItems");
 }
+
+grpc::Status ItemServiceImpl::GetMailbox(
+    grpc::ServerContext* context,
+    const ::ItemService::GetMailboxRequest* request,
+    ::ItemService::GetMailboxResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 邮件列表)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("ItemService.GetMailbox is registered but not implemented yet (V2 邮件列表)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.GetMailbox");
+}
+
+grpc::Status ItemServiceImpl::ClaimMail(
+    grpc::ServerContext* context,
+    const ::ItemService::ClaimMailRequest* request,
+    ::ItemService::ClaimMailResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 邮件领取)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("ItemService.ClaimMail is registered but not implemented yet (V2 邮件领取)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.ClaimMail");
+}
+
+grpc::Status ItemServiceImpl::RevokeMail(
+    grpc::ServerContext* context,
+    const ::ItemService::RevokeMailRequest* request,
+    ::ItemService::RevokeMailResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 邮件撤回)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("ItemService.RevokeMail is registered but not implemented yet (V2 邮件撤回)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.RevokeMail");
+}
+
+grpc::Status ItemServiceImpl::GetTowerGateStatus(
+    grpc::ServerContext* context,
+    const ::ItemService::GetTowerGateStatusRequest* request,
+    ::ItemService::GetTowerGateStatusResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 塔门状态)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("ItemService.GetTowerGateStatus is registered but not implemented yet (V2 塔门状态)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.GetTowerGateStatus");
+}
+
+grpc::Status ItemServiceImpl::UnlockTowerGate(
+    grpc::ServerContext* context,
+    const ::ItemService::UnlockTowerGateRequest* request,
+    ::ItemService::UnlockTowerGateResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 塔门解锁)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("ItemService.UnlockTowerGate is registered but not implemented yet (V2 塔门解锁)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.UnlockTowerGate");
+}

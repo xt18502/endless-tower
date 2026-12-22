@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(SERVICE_SOURCES
     src/TowerClimbServiceImpl.cpp
+    src/MatchmakingServiceImpl.cpp
     src/TowerGenerator.cpp
     src/TowerProgressManager.cpp
     src/main.cpp
@@ -13,6 +14,7 @@ set(SERVICE_SOURCES
 
 set(SERVICE_HEADERS
     include/TowerClimbServiceImpl.h
+    include/MatchmakingServiceImpl.h
     include/TowerGenerator.h
     include/TowerProgressManager.h
 )

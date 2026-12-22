@@ -29,8 +29,13 @@ service ItemService {
     rpc AdminGrantItem (AdminGrantItemRequest) returns (AdminGrantItemResponse);
     rpc AdminRemoveItem (AdminRemoveItemRequest) returns (AdminRemoveItemResponse);
 
-    // ---------- P0 第 17 个：消耗道具（V2 增量，业务待实现） ----------
+    // ---------- P0 第 17–21 个：消耗 / 邮件 / 塔门（V2 增量，业务待实现） ----------
     rpc ConsumeItems (ConsumeItemsRequest) returns (ConsumeItemsResponse);
+    rpc GetMailbox (GetMailboxRequest) returns (GetMailboxResponse);
+    rpc ClaimMail (ClaimMailRequest) returns (ClaimMailResponse);
+    rpc RevokeMail (RevokeMailRequest) returns (RevokeMailResponse);
+    rpc GetTowerGateStatus (GetTowerGateStatusRequest) returns (GetTowerGateStatusResponse);
+    rpc UnlockTowerGate (UnlockTowerGateRequest) returns (UnlockTowerGateResponse);
 
     // ---------- P1 后置：使用道具（本阶段返回 UNIMPLEMENTED） ----------
     rpc UseItem (UseItemRequest) returns (UseItemResponse);
@@ -66,7 +71,12 @@ message GetInventoryResponse {
     uint32 used_slots = 3;
     uint32 capacity = 4;
     uint32 total = 5;
-    // V2 增量：堆叠视图（含 container/season_id/expires_at），items 保持原语义
+    // V2 增量：堆叠视图（含 container/season_id/expires_at），items 保持原语义。
+    // 语义约定：
+    // 1) offset/limit 只作用于当前所选视图（items 或 stacks），不会同时裁剪两者；
+    // 2) total 与所选视图一致：按 category/container 过滤后该视图的总条数；
+    // 3) items 只放实例（可装备实体），不放堆叠聚合视图；
+    // 4) container=CONTAINER_MATERIAL 时，used_slots/capacity 指材料容器自身的容量。
     repeated ItemStack stacks = 6;
 }
 
@@ -306,6 +316,11 @@ enum ItemContainer {
 }
 
 // 背包/仓库中的道具堆叠视图（与 ItemInstance 并存，ItemInstance 表示可装备实例）
+//
+// 材料堆叠语义（V2 已拍板 A）：
+// - container=CONTAINER_MATERIAL 时逐实例返回，每个实例 count 恒为 1，由前端按 item_id 合并显示；
+// - instance_id 始终代表“单个实例”，不代表整堆，禁止把它当作整堆 ID 使用；
+// - 扣减按 instance_id 逐实例进行（ConsumeItems 亦是如此），不做整堆扣减。
 message ItemStack {
     string instance_id = 1;
     uint32 item_id = 2;
@@ -319,6 +334,14 @@ message ItemStack {
     uint64 acquired_at = 9;
 }
 
+// 消耗道具的用途枚举（替换原自由字符串 reason，服务端按枚举校验）
+enum ConsumeReason {
+    CONSUME_REASON_UNSPECIFIED = 0;
+    CONSUME_REASON_BREAKTHROUGH = 1;    // 突破
+    CONSUME_REASON_VARIANT_UNLOCK = 2;  // 技能变体解锁
+    CONSUME_REASON_OTHER = 3;           // 其他（需运营配置白名单）
+}
+
 // 消耗道具（P0 第 17 个 RPC 的请求/响应，业务待实现）
 message ConsumeItemEntry {
     string instance_id = 1;
@@ -329,12 +352,111 @@ message ConsumeItemEntry {
 message ConsumeItemsRequest {
     uint64 steam_id = 1;
     repeated ConsumeItemEntry items = 2;
-    string reason = 3;
+    ConsumeReason reason = 3;
     string idempotency_key = 4;
 }
 
 message ConsumeItemsResponse {
     int32 error_code = 1;
     string result_sig = 2;
+    bool replayed = 3;
+}
+
+// ==================== V2 契约增量：邮件与塔门 ====================
+
+message MailAttachment {
+    string attachment_id = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+    bool bound = 4;
+    ItemContainer container = 5;
+    string season_id = 6;
+    // 附件自身过期时间（epoch 秒），与邮件 30 天过期独立
+    uint64 expires_at = 7;
+}
+
+message MailSummary {
+    string mail_id = 1;
+    string sender = 2;
+    string title = 3;
+    uint32 mail_type = 4;       // 0=系统 1=运营 2=补发
+    uint64 created_at = 5;
+    // 邮件 30 天过期时间（epoch 秒），与 SEASON_MATERIAL_EXPIRED 相互独立
+    uint64 expires_at = 6;
+    bool claimed = 7;
+    bool revoked = 8;
+    uint32 attachment_count = 9;
+}
+
+message GetMailboxRequest {
+    uint64 steam_id = 1;
+    uint32 offset = 2;
+    uint32 limit = 3;
+    bool include_expired = 4;
+}
+
+message GetMailboxResponse {
+    int32 error_code = 1;
+    repeated MailSummary mails = 2;
+    uint32 total = 3;
+}
+
+message ClaimMailRequest {
+    uint64 steam_id = 1;
+    string mail_id = 2;
+    string idempotency_key = 3;
+}
+
+message ClaimMailResponse {
+    int32 error_code = 1;
+    repeated string granted_instance_ids = 2;
+    uint32 total_item_count = 3;
+    bool replayed = 4;
+}
+
+message RevokeMailRequest {
+    uint64 steam_id = 1;
+    string mail_id = 2;
+    string reason = 3;
+    string idempotency_key = 4;
+}
+
+message RevokeMailResponse {
+    int32 error_code = 1;
+    bool revoked = 2;
+    bool replayed = 3;
+}
+
+// 塔门状态。塔门碎片唯一键 (steam_id, tower_id, gate_id)
+message TowerGateStatus {
+    string tower_id = 1;
+    uint32 gate_id = 2;
+    uint32 required_fragments = 3;
+    uint32 current_fragments = 4;
+    bool unlocked = 5;
+    uint64 unlocked_at = 6;
+}
+
+message GetTowerGateStatusRequest {
+    uint64 steam_id = 1;
+    string tower_id = 2;
+}
+
+message GetTowerGateStatusResponse {
+    int32 error_code = 1;
+    string tower_id = 2;
+    repeated TowerGateStatus gates = 3;
+}
+
+message UnlockTowerGateRequest {
+    uint64 steam_id = 1;
+    string tower_id = 2;
+    uint32 gate_id = 3;
+    string idempotency_key = 4;
+}
+
+message UnlockTowerGateResponse {
+    int32 error_code = 1;
+    TowerGateStatus gate = 2;
     bool replayed = 3;
 }

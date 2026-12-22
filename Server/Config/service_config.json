@@ -18,7 +18,7 @@
       "name": "TowerClimbService",
       "port": 8003,
       "host": "127.0.0.1",
-      "grpc_services": ["TowerClimbService"],
+      "grpc_services": ["TowerClimbService", "MatchmakingService"],
       "dependencies": ["MySQL", "Redis"]
     },
     {

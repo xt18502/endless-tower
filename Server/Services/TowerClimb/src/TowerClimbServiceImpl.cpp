@@ -149,57 +149,9 @@ grpc::Status TowerClimbServiceImpl::GetFloorReward(
 
     return grpc::Status::OK;
 }
-grpc::Status TowerClimbServiceImpl::CreateMatchTicket(
-    grpc::ServerContext* context,
-    const ::TowerClimbService::CreateMatchTicketRequest* request,
-    ::TowerClimbService::CreateMatchTicketResponse* response)
-{
-    (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 4 人匹配排队)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("TowerClimbService.CreateMatchTicket is registered but not implemented yet (V2 4 人匹配排队)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: TowerClimbService.CreateMatchTicket");
-}
 
-grpc::Status TowerClimbServiceImpl::CancelMatchTicket(
-    grpc::ServerContext* context,
-    const ::TowerClimbService::CancelMatchTicketRequest* request,
-    ::TowerClimbService::CancelMatchTicketResponse* response)
-{
-    (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 取消匹配)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("TowerClimbService.CancelMatchTicket is registered but not implemented yet (V2 取消匹配)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: TowerClimbService.CancelMatchTicket");
-}
 
-grpc::Status TowerClimbServiceImpl::GetMatchStatus(
-    grpc::ServerContext* context,
-    const ::TowerClimbService::GetMatchStatusRequest* request,
-    ::TowerClimbService::GetMatchStatusResponse* response)
-{
-    (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 匹配状态查询)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("TowerClimbService.GetMatchStatus is registered but not implemented yet (V2 匹配状态查询)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: TowerClimbService.GetMatchStatus");
-}
 
-grpc::Status TowerClimbServiceImpl::ConfirmMatchFound(
-    grpc::ServerContext* context,
-    const ::TowerClimbService::ConfirmMatchFoundRequest* request,
-    ::TowerClimbService::ConfirmMatchFoundResponse* response)
-{
-    (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 确认匹配结果)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("TowerClimbService.ConfirmMatchFound is registered but not implemented yet (V2 确认匹配结果)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: TowerClimbService.ConfirmMatchFound");
-}
 
 grpc::Status TowerClimbServiceImpl::BlockPlayer(
     grpc::ServerContext* context,

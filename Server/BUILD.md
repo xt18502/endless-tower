@@ -34,8 +34,8 @@ cd build && ctest --output-on-failure
 
 | 文件 | V2 增量 |
 | --- | --- |
-| `item.proto` | `ItemType` 增 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`；`ItemContainer`；`ItemStack`（`container`/`season_id`/`expires_at`）；`GetInventoryRequest.category/container`；`GetInventoryResponse.stacks`；`ConsumeItems`（P0 第 17 个） |
-| `tower_climb.proto` | `LootEntry.floor_cap` + `GenerateFloorResponse.loot_table`；匹配 4 个 RPC（`CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`ConfirmMatchFound`）；拉黑 3 个 RPC（`BlockPlayer`/`UnblockPlayer`/`GetBlocklist`）；`MatchTicket`/`MatchFound`/`MatchmakingRestriction`/`BlockEntry` |
+| `item.proto` | `ItemType` 增 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`；`ItemContainer`；`ItemStack`（`container`/`season_id`/`expires_at`，材料逐实例 `count=1` 语义）；`GetInventoryRequest.category/container`；`GetInventoryResponse.stacks`（4 条视图语义）；`ConsumeItems`（`reason` 为 `ConsumeReason` 枚举）；`GetMailbox`/`ClaimMail`/`RevokeMail`/`GetTowerGateStatus`/`UnlockTowerGate` |
+| `tower_climb.proto` | `LootEntry`（`floor_cap`/`tier`/`whole_stone_rate_bp`/`whole_stone_allowed`/`pity_pool`）；新增 **`MatchmakingService`**（`CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound`，与 `TowerClimbService` 同进程同端口 8003）；拉黑 3 个 RPC 仍属 `TowerClimbService`；`MatchTicket`/`MatchFound`/`MatchmakingRestriction`/`BlockEntry` |
 | `anti_cheat.proto` | `SubmitReport`/`GetReportStatus`/`SubmitAppeal`；`ReportTicket`/`ReportEvidenceRef` |
 | `character_growth.proto` | `Breakthrough` |
 | `skill_system.proto` | `UnlockVariant` |
@@ -59,6 +59,9 @@ mysql -u root -p endless_tower < DataLayer/MySQL/migrations/001_item_service_v2.
 
 # 002：item_instance 增列/索引 + 7 张 V2 新表（可重复执行）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/002_v2_contract_increment.sql
+
+# 003：邮件与塔门三张表 item_mail / mail_attachment / tower_gate_unlock（可重复执行）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/003_item_mail_tower_gate.sql
 ```
 
 迁移脚本使用 `CREATE TABLE IF NOT EXISTS` 以及基于 `information_schema` 的
@@ -83,7 +86,9 @@ Server/Scripts/stop_all.sh
 | 服务 | RPC | 状态 |
 | --- | --- | --- |
 | 8004 ItemService | `ConsumeItems` | 已注册，返回 UNIMPLEMENTED（TODO） |
-| 8003 TowerClimbService | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`ConfirmMatchFound` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8004 ItemService | `GetMailbox`/`ClaimMail`/`RevokeMail` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8004 ItemService | `GetTowerGateStatus`/`UnlockTowerGate` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8003 MatchmakingService | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound` | 已注册，返回 UNIMPLEMENTED（TODO） |
 | 8003 TowerClimbService | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | 已注册，返回 UNIMPLEMENTED（TODO） |
 | 8008 AntiCheatService | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | 已注册，返回 UNIMPLEMENTED（TODO） |
 | 8001 CharacterGrowthService | `Breakthrough` | 已注册，返回 UNIMPLEMENTED（TODO） |
