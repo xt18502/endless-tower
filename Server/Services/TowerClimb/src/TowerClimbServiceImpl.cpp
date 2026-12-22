@@ -5,7 +5,8 @@
 #include "../../../Common/include/ErrorCode.h"
 #include "../../../Common/include/CommonDef.h"
 
-TowerClimbServiceImpl::TowerClimbServiceImpl()
+TowerClimbServiceImpl::TowerClimbServiceImpl(std::shared_ptr<IMatchmakingRepository> repository)
+    : repository_(std::move(repository))
 {
 }
 
@@ -159,11 +160,27 @@ grpc::Status TowerClimbServiceImpl::BlockPlayer(
     ::TowerClimbService::BlockPlayerResponse* response)
 {
     (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 拉黑)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("TowerClimbService.BlockPlayer is registered but not implemented yet (V2 拉黑)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: TowerClimbService.BlockPlayer");
+    if (request->steam_id() == 0 || request->target_steam_id() == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const BlockResult result =
+        repository_->Block(request->steam_id(), request->target_steam_id(), request->reason());
+    response->set_error_code(result.error_code);
+    if (result.error_code == 0)
+    {
+        auto* entry = response->mutable_entry();
+        entry->set_owner_steam_id(result.entry.owner_steam_id);
+        entry->set_blocked_steam_id(result.entry.blocked_steam_id);
+        entry->set_reason(result.entry.reason);
+        entry->set_created_at(result.entry.created_at);
+    }
+
+    LOG_INFO("BlockPlayer: steam_id={}, target={}, error={}", request->steam_id(),
+             request->target_steam_id(), result.error_code);
+    return grpc::Status::OK;
 }
 
 grpc::Status TowerClimbServiceImpl::UnblockPlayer(
@@ -172,11 +189,19 @@ grpc::Status TowerClimbServiceImpl::UnblockPlayer(
     ::TowerClimbService::UnblockPlayerResponse* response)
 {
     (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 取消拉黑)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("TowerClimbService.UnblockPlayer is registered but not implemented yet (V2 取消拉黑)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: TowerClimbService.UnblockPlayer");
+    if (request->steam_id() == 0 || request->target_steam_id() == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const UnblockResult result =
+        repository_->Unblock(request->steam_id(), request->target_steam_id());
+    response->set_error_code(result.error_code);
+
+    LOG_INFO("UnblockPlayer: steam_id={}, target={}, removed={}, error={}", request->steam_id(),
+             request->target_steam_id(), result.removed, result.error_code);
+    return grpc::Status::OK;
 }
 
 grpc::Status TowerClimbServiceImpl::GetBlocklist(
@@ -185,9 +210,23 @@ grpc::Status TowerClimbServiceImpl::GetBlocklist(
     ::TowerClimbService::GetBlocklistResponse* response)
 {
     (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 拉黑列表)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("TowerClimbService.GetBlocklist is registered but not implemented yet (V2 拉黑列表)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: TowerClimbService.GetBlocklist");
+    if (request->steam_id() == 0)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const std::vector<BlockRecord> records = repository_->GetBlocklist(request->steam_id());
+    response->set_error_code(0);
+    for (const auto& record : records)
+    {
+        auto* entry = response->add_entries();
+        entry->set_owner_steam_id(record.owner_steam_id);
+        entry->set_blocked_steam_id(record.blocked_steam_id);
+        entry->set_reason(record.reason);
+        entry->set_created_at(record.created_at);
+    }
+
+    LOG_INFO("GetBlocklist: steam_id={}, entries={}", request->steam_id(), records.size());
+    return grpc::Status::OK;
 }

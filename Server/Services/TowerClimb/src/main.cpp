@@ -1,3 +1,4 @@
+#include "MatchmakingRepositoryFactory.h"
 #include "MatchmakingServiceImpl.h"
 #include "TowerClimbServiceImpl.h"
 #include "TowerGenerator.h"
@@ -16,9 +17,11 @@ int main(int argc, char** argv)
     TowerGenerator::Instance().Initialize();
     TowerProgressManager::Instance().Initialize();
 
+    const auto matchmaking_repository = CreateMatchmakingRepository();
+
     // 8003 同端口提供两个 service：Run（TowerClimbService）与匹配（MatchmakingService）
-    TowerClimbServiceImpl service;
-    MatchmakingServiceImpl matchmaking;
+    TowerClimbServiceImpl service(matchmaking_repository);
+    MatchmakingServiceImpl matchmaking(matchmaking_repository);
     runner.RegisterService(&service);
     runner.RegisterService(&matchmaking);
 

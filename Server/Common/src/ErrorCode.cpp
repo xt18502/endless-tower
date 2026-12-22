@@ -25,7 +25,15 @@ std::map<int32_t, std::string> ErrorCode::error_messages_ = {
     {MAIL_REVOKED, "Mail revoked"},
     {GATE_SHARD_MISMATCH, "Tower gate shard count mismatch"},
     {GATE_ALREADY_UNLOCKED, "Tower gate already unlocked"},
-    {GATE_SHARD_INSUFFICIENT, "Tower gate shards insufficient"}
+    {GATE_SHARD_INSUFFICIENT, "Tower gate shards insufficient"},
+    {MATCH_GATE_NOT_OPEN, "Tower gate not open"},
+    {MATCH_FLOOR_EXCEEDED, "Start floor exceeds player upper bound"},
+    {MATCH_SEASON_NOT_OPEN, "Season tower not open"},
+    {MATCH_FRIENDS_ONLY, "Infinite tower only allows friend party"},
+    {MATCH_COOLDOWN, "Matchmaking cancel cooldown"},
+    {MATCH_RETRY_TOO_SOON, "Matchmaking retry too soon"},
+    {MATCH_TICKET_NOT_FOUND, "Match ticket not found"},
+    {MATCH_INVALID_STATE, "Match ticket state invalid"}
 };
 
 std::string ErrorCode::GetErrorMessage(int32_t error_code)

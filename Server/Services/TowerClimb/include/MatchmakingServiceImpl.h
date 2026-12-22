@@ -1,13 +1,15 @@
 #pragma once
 
+#include "IMatchmakingRepository.h"
 #include "tower_climb.grpc.pb.h"
 
-// V2：8003 进程内的 MatchmakingService 骨架，与 TowerClimbService（Run）同进程同端口。
-// 匹配不直连 DS；本阶段 4 个 RPC 统一返回 UNIMPLEMENTED。
+#include <memory>
+
+// 8003 匹配 service：与 TowerClimbService（Run）同进程同端口，匹配不直连 DS。
 class MatchmakingServiceImpl final : public ::TowerClimbService::MatchmakingService::Service
 {
 public:
-    MatchmakingServiceImpl() = default;
+    explicit MatchmakingServiceImpl(std::shared_ptr<IMatchmakingRepository> repository);
     ~MatchmakingServiceImpl() override = default;
 
     grpc::Status CreateMatchTicket(
@@ -29,4 +31,7 @@ public:
         grpc::ServerContext* context,
         const ::TowerClimbService::RespondMatchFoundRequest* request,
         ::TowerClimbService::RespondMatchFoundResponse* response) override;
+
+private:
+    std::shared_ptr<IMatchmakingRepository> repository_;
 };

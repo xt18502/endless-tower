@@ -35,6 +35,15 @@ public:
     static constexpr int32_t GATE_SHARD_MISMATCH = -21;
     static constexpr int32_t GATE_ALREADY_UNLOCKED = -22;
     static constexpr int32_t GATE_SHARD_INSUFFICIENT = -23;
+    // 8003 匹配 / 拉黑
+    static constexpr int32_t MATCH_GATE_NOT_OPEN = -24;
+    static constexpr int32_t MATCH_FLOOR_EXCEEDED = -25;
+    static constexpr int32_t MATCH_SEASON_NOT_OPEN = -26;
+    static constexpr int32_t MATCH_FRIENDS_ONLY = -27;
+    static constexpr int32_t MATCH_COOLDOWN = -28;
+    static constexpr int32_t MATCH_RETRY_TOO_SOON = -29;
+    static constexpr int32_t MATCH_TICKET_NOT_FOUND = -30;
+    static constexpr int32_t MATCH_INVALID_STATE = -31;
 
     static std::string GetErrorMessage(int32_t error_code);
     static int32_t FromGrpcStatus(grpc::StatusCode code);

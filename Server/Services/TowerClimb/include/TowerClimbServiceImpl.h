@@ -1,13 +1,15 @@
 #pragma once
 
+#include "IMatchmakingRepository.h"
 #include "tower_climb.grpc.pb.h"
+
 #include <memory>
 #include <string>
 
 class TowerClimbServiceImpl final : public ::TowerClimbService::TowerClimbService::Service
 {
 public:
-    TowerClimbServiceImpl();
+    explicit TowerClimbServiceImpl(std::shared_ptr<IMatchmakingRepository> repository);
     ~TowerClimbServiceImpl() override;
 
     grpc::Status GetTowerProgress(
@@ -53,4 +55,5 @@ public:
         grpc::ServerContext* context,
         const ::TowerClimbService::GetBlocklistRequest* request,
         ::TowerClimbService::GetBlocklistResponse* response) override;
+    std::shared_ptr<IMatchmakingRepository> repository_;
 };
