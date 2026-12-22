@@ -5,6 +5,9 @@
 #include "Network/NetworkTypes.h"
 #include "Network/ItemTypes.h"
 #include "Network/MatchTypes.h"
+#include "Network/ProgressionTypes.h"
+#include "Network/ReportTypes.h"
+#include "Network/SteamTypes.h"
 #include "NetworkManager.generated.h"
 
 // ---------------------------------------------------------------------------
@@ -169,6 +172,50 @@ public:
         TFunction<void(const FNetworkResult&)> Callback);
     void GetBlocklist(uint64 SteamID,
         TFunction<void(const FNetworkResult&, const TArray<FBlockEntry>&)> Callback);
+
+    // -----------------------------------------------------------------------
+    // 8001 突破 / 8002 变体解锁：真实 RPC。
+    // 前置校验（不通过不发请求）：突破点必须是 60/70/80/90/100/110 且目标等级 = 当前等级 + 10，
+    // 材料条数与节点消耗 2/3/2/3/2/3 一致且全部是塔之心核 3001；
+    // 变体按类型校验秘典(2001)×1 / 赛季材料(2002)×5 的持有量。
+    // -----------------------------------------------------------------------
+    void Breakthrough(uint64 SteamID, uint32 CurrentLevel, uint32 TargetLevel,
+        const TArray<uint32>& MaterialItemIDs,
+        TFunction<void(const FNetworkResult&, const FBreakthroughResult&)> Callback);
+    void UnlockVariant(uint64 SteamID, const FVariantUnlockRequest& Request,
+        TFunction<void(const FNetworkResult&, const FVariantUnlockResult&)> Callback);
+
+    // -----------------------------------------------------------------------
+    // 8007 Steam：ValidateSession / UnlockAchievement / UpdateLeaderboard / SyncCloudSave。
+    // 空 token / 空成就 id / 空榜单名 / 空存档内容都在客户端拦下。
+    // -----------------------------------------------------------------------
+    void ValidateSession(uint64 SteamID, const FString& SessionToken,
+        TFunction<void(const FNetworkResult&, const FSteamSessionResult&)> Callback);
+    void UnlockAchievement(uint64 SteamID, const FString& AchievementID,
+        TFunction<void(const FNetworkResult&)> Callback);
+    void UpdateLeaderboard(uint64 SteamID, const FString& LeaderboardName, int32 Score,
+        TFunction<void(const FNetworkResult&)> Callback);
+    void SyncCloudSave(uint64 SteamID, const FString& SaveData,
+        TFunction<void(const FNetworkResult&)> Callback);
+
+    // -----------------------------------------------------------------------
+    // 8008 举报与申诉：SubmitReport / GetReportStatus / SubmitAppeal。
+    // 前置校验：违规类型只能是 1–4，证据类型只能是 DS 事件流(1)/战斗日志(2)（录像服务端不收），
+    // 被举报人不能是自己或 0，举报与申诉都必须填原因。服务端错误码（REPORT_EVIDENCE_INVALID 等）原样透传。
+    // -----------------------------------------------------------------------
+    void SubmitReport(const FReportSubmitRequest& Request,
+        TFunction<void(const FNetworkResult&, const FReportSubmitResult&)> Callback);
+    void GetReportStatus(uint64 ReporterID, const FString& TicketID,
+        TFunction<void(const FNetworkResult&, const FReportTicket&, bool)> Callback);
+    void SubmitAppeal(const FAppealRequest& Request,
+        TFunction<void(const FNetworkResult&, const FAppealResult&)> Callback);
+
+    // -----------------------------------------------------------------------
+    // 8004 使用道具：UseItem（instance_id + count）。
+    // ConsumeItems 是服务端内部原子扣减接口，客户端不主动调用。
+    // -----------------------------------------------------------------------
+    void UseItem(uint64 SteamID, const FString& InstanceID, uint32 Count,
+        TFunction<void(const FNetworkResult&)> Callback);
 
 private:
     // 全部 channel 与 stub，定义在 .cpp，避免生成的 proto 头文件泄漏到公共头。

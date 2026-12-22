@@ -1361,3 +1361,717 @@ void UNetworkManager::GetBlocklist(uint64 SteamID, TFunction<void(const FNetwork
         },
         Callback);
 }
+
+// ---------------------------------------------------------------------------
+// 8001 突破 / 8002 变体解锁 / 8007 Steam / 8008 举报申诉 / 8004 UseItem
+// ---------------------------------------------------------------------------
+
+namespace
+{
+    void ConvertEvidenceToProto(const FReportEvidence& In, AntiCheatService::ReportEvidenceRef* Out)
+    {
+        Out->set_evidence_id(TCHAR_TO_UTF8(*In.EvidenceID));
+        Out->set_evidence_type(static_cast<uint32>(In.EvidenceType));
+        Out->set_storage_uri(TCHAR_TO_UTF8(*In.StorageURI));
+        Out->set_sha256(TCHAR_TO_UTF8(*In.SHA256));
+        Out->set_captured_at(static_cast<uint64>(In.CapturedAt));
+    }
+
+    void ConvertEvidenceFromProto(const AntiCheatService::ReportEvidenceRef& In, FReportEvidence& Out)
+    {
+        Out.EvidenceID = UTF8_TO_TCHAR(In.evidence_id().c_str());
+        Out.EvidenceType = static_cast<EReportEvidenceType>(In.evidence_type());
+        Out.StorageURI = UTF8_TO_TCHAR(In.storage_uri().c_str());
+        Out.SHA256 = UTF8_TO_TCHAR(In.sha256().c_str());
+        Out.CapturedAt = static_cast<int64>(In.captured_at());
+    }
+
+    void ConvertReportTicket(const AntiCheatService::ReportTicket& In, FReportTicket& Out)
+    {
+        Out.TicketID = UTF8_TO_TCHAR(In.ticket_id().c_str());
+        Out.ReporterID = In.reporter_id();
+        Out.SuspectID = In.suspect_id();
+        Out.ViolationType = static_cast<EViolationType>(In.violation_type());
+        Out.Reason = UTF8_TO_TCHAR(In.reason().c_str());
+        Out.RunID = UTF8_TO_TCHAR(In.run_id().c_str());
+        Out.Status = static_cast<EReportTicketStatus>(In.status());
+        Out.Evidence.Reserve(In.evidence_size());
+        for (int32 Index = 0; Index < In.evidence_size(); ++Index)
+        {
+            FReportEvidence Evidence;
+            ConvertEvidenceFromProto(In.evidence(Index), Evidence);
+            Out.Evidence.Add(MoveTemp(Evidence));
+        }
+        Out.CreatedAt = static_cast<int64>(In.created_at());
+        Out.UpdatedAt = static_cast<int64>(In.updated_at());
+    }
+
+    // 违规类型只有 1–4 四类（ReportTypes.h 的 VIOLATION_*）
+    bool IsValidViolationType(EViolationType Type)
+    {
+        const int32 Value = static_cast<int32>(Type);
+        return Value >= 1 && Value <= 4;
+    }
+
+    // 证据只收 DS 事件流(1)/战斗日志(2)；玩家录像(3) 服务端明确拒收，客户端也不发
+    FString ValidateEvidence(const TArray<FReportEvidence>& Evidence)
+    {
+        for (int32 Index = 0; Index < Evidence.Num(); ++Index)
+        {
+            const int32 EvidenceType = static_cast<int32>(Evidence[Index].EvidenceType);
+            if (EvidenceType != static_cast<int32>(EReportEvidenceType::DSEventStream)
+                && EvidenceType != static_cast<int32>(EReportEvidenceType::BattleLog))
+            {
+                return FString::Printf(TEXT("证据类型 %d 不在受理范围（只收 DS 事件流 1 / 战斗日志 2）"), EvidenceType);
+            }
+            if (Evidence[Index].EvidenceID.IsEmpty())
+            {
+                return TEXT("证据缺少 evidence_id");
+            }
+        }
+        return FString();
+    }
+}
+
+void UNetworkManager::Breakthrough(uint64 SteamID, uint32 CurrentLevel, uint32 TargetLevel,
+    const TArray<uint32>& MaterialItemIDs,
+    TFunction<void(const FNetworkResult&, const FBreakthroughResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("CharacterGrowthService.Breakthrough");
+
+    // ---- 前置校验：只在突破点上、且角色确实已升到当前上限时才发请求 ----
+    const int32 NodeIndex = BreakthroughRule::FindNodeIndex(CurrentLevel);
+    if (NodeIndex == INDEX_NONE)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
+            FString::Printf(TEXT("突破点必须是 60/70/80/90/100/110 之一（角色需先升到当前上限），当前 %u"), CurrentLevel));
+        if (Callback)
+        {
+            Callback(Result, FBreakthroughResult());
+        }
+        return;
+    }
+
+    const uint32 ExpectedTarget = CurrentLevel + BreakthroughRule::LevelStep;
+    if (TargetLevel != ExpectedTarget)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
+            FString::Printf(TEXT("目标等级必须是 %u（每次突破 +%u），当前请求 %u"),
+                ExpectedTarget, BreakthroughRule::LevelStep, TargetLevel));
+        if (Callback)
+        {
+            Callback(Result, FBreakthroughResult());
+        }
+        return;
+    }
+
+    const uint32 RequiredCores = BreakthroughRule::NodeCoreCosts[NodeIndex];
+    if (MaterialItemIDs.Num() != static_cast<int32>(RequiredCores))
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
+            FString::Printf(TEXT("%u 级突破需要 %u 个塔之心核，当前提交 %d 个"),
+                CurrentLevel, RequiredCores, MaterialItemIDs.Num()));
+        if (Callback)
+        {
+            Callback(Result, FBreakthroughResult());
+        }
+        return;
+    }
+
+    for (int32 Index = 0; Index < MaterialItemIDs.Num(); ++Index)
+    {
+        if (MaterialItemIDs[Index] != BreakthroughRule::HeartCoreItemID)
+        {
+            const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
+                FString::Printf(TEXT("突破材料只能是塔之心核 %u，收到 %u"),
+                    BreakthroughRule::HeartCoreItemID, MaterialItemIDs[Index]));
+            if (Callback)
+            {
+                Callback(Result, FBreakthroughResult());
+            }
+            return;
+        }
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::CharacterGrowth)] : nullptr;
+    std::shared_ptr<CharacterGrowthService::CharacterGrowthService::Stub> Stub = Rpc ? Rpc->CharacterGrowthStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("CharacterGrowthService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FBreakthroughResult());
+        }
+        return;
+    }
+
+    CharacterGrowthService::BreakthroughRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_current_level(CurrentLevel);
+    GrpcRequest.set_target_level(TargetLevel);
+    for (int32 Index = 0; Index < MaterialItemIDs.Num(); ++Index)
+    {
+        GrpcRequest.add_material_item_ids(MaterialItemIDs[Index]);
+    }
+    // 幂等键由服务端按 (steam_id, breakthrough_point) 校验，客户端每次生成新键
+    GrpcRequest.set_idempotency_key(TCHAR_TO_UTF8(*NewIdempotencyKey()));
+
+    DispatchUnaryRpc<FBreakthroughResult>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FBreakthroughResult& Out)
+        {
+            CharacterGrowthService::BreakthroughResponse Response;
+            const grpc::Status Status = Stub->Breakthrough(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.NewLevel = Response.new_level();
+                Out.BreakthroughCount = Response.breakthrough_count();
+                Out.bReplayed = Response.replayed();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::UnlockVariant(uint64 SteamID, const FVariantUnlockRequest& Request,
+    TFunction<void(const FNetworkResult&, const FVariantUnlockResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("SkillSystemService.UnlockVariant");
+
+    if (Request.SkillID == 0 || Request.VariantID == 0)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
+            FString::Printf(TEXT("skill_id/variant_id 不能为 0（当前 %u/%u）"), Request.SkillID, Request.VariantID));
+        if (Callback)
+        {
+            Callback(Result, FVariantUnlockResult());
+        }
+        return;
+    }
+
+    // 材料数量按变体类型校验（proto 里不带材料，客户端只做“料是否够”的前置门）
+    if (Request.bSeasonVariant)
+    {
+        if (Request.OwnedSeasonMaterialCount < VariantUnlockRule::SeasonMaterialCost)
+        {
+            const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
+                FString::Printf(TEXT("赛季变体需要赛季材料 %u 个，当前持有 %u 个"),
+                    VariantUnlockRule::SeasonMaterialCost, Request.OwnedSeasonMaterialCount));
+            if (Callback)
+            {
+                Callback(Result, FVariantUnlockResult());
+            }
+            return;
+        }
+    }
+    else if (Request.OwnedTomeCount < VariantUnlockRule::TomeCost)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
+            FString::Printf(TEXT("常驻变体需要技能秘典 %u 本，当前持有 %u 本"),
+                VariantUnlockRule::TomeCost, Request.OwnedTomeCount));
+        if (Callback)
+        {
+            Callback(Result, FVariantUnlockResult());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::SkillSystem)] : nullptr;
+    std::shared_ptr<SkillSystemService::SkillSystemService::Stub> Stub = Rpc ? Rpc->SkillSystemStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("SkillSystemService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FVariantUnlockResult());
+        }
+        return;
+    }
+
+    SkillSystemService::UnlockVariantRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_skill_id(Request.SkillID);
+    GrpcRequest.set_variant_id(Request.VariantID);
+    GrpcRequest.set_idempotency_key(TCHAR_TO_UTF8(*NewIdempotencyKey()));
+
+    DispatchUnaryRpc<FVariantUnlockResult>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FVariantUnlockResult& Out)
+        {
+            SkillSystemService::UnlockVariantResponse Response;
+            const grpc::Status Status = Stub->UnlockVariant(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.bUnlocked = Response.unlocked();
+                Out.UnlockedVariantCount = Response.unlocked_variant_count();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::ValidateSession(uint64 SteamID, const FString& SessionToken,
+    TFunction<void(const FNetworkResult&, const FSteamSessionResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("SteamService.ValidateSession");
+
+    if (SessionToken.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("session_token 为空"));
+        if (Callback)
+        {
+            Callback(Result, FSteamSessionResult());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Steam)] : nullptr;
+    std::shared_ptr<SteamService::SteamService::Stub> Stub = Rpc ? Rpc->SteamStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("SteamService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FSteamSessionResult());
+        }
+        return;
+    }
+
+    SteamService::ValidateSessionRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_session_token(TCHAR_TO_UTF8(*SessionToken));
+
+    DispatchUnaryRpc<FSteamSessionResult>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FSteamSessionResult& Out)
+        {
+            SteamService::ValidateSessionResponse Response;
+            const grpc::Status Status = Stub->ValidateSession(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.bValid = Response.valid();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::UnlockAchievement(uint64 SteamID, const FString& AchievementID,
+    TFunction<void(const FNetworkResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("SteamService.UnlockAchievement");
+
+    if (AchievementID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("achievement_id 为空"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Steam)] : nullptr;
+    std::shared_ptr<SteamService::SteamService::Stub> Stub = Rpc ? Rpc->SteamStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("SteamService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    SteamService::UnlockAchievementRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_achievement_id(TCHAR_TO_UTF8(*AchievementID));
+
+    DispatchUnaryRpc<bool>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, bool&)
+        {
+            SteamService::UnlockAchievementResponse Response;
+            const grpc::Status Status = Stub->UnlockAchievement(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+        },
+        [Callback](const FNetworkResult& Result, const bool&)
+        {
+            if (Callback)
+            {
+                Callback(Result);
+            }
+        });
+}
+
+void UNetworkManager::UpdateLeaderboard(uint64 SteamID, const FString& LeaderboardName, int32 Score,
+    TFunction<void(const FNetworkResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("SteamService.UpdateLeaderboard");
+
+    if (LeaderboardName.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("leaderboard_name 为空"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Steam)] : nullptr;
+    std::shared_ptr<SteamService::SteamService::Stub> Stub = Rpc ? Rpc->SteamStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("SteamService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    SteamService::UpdateLeaderboardRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_leaderboard_name(TCHAR_TO_UTF8(*LeaderboardName));
+    GrpcRequest.set_score(Score);
+
+    DispatchUnaryRpc<bool>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, bool&)
+        {
+            SteamService::UpdateLeaderboardResponse Response;
+            const grpc::Status Status = Stub->UpdateLeaderboard(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+        },
+        [Callback](const FNetworkResult& Result, const bool&)
+        {
+            if (Callback)
+            {
+                Callback(Result);
+            }
+        });
+}
+
+void UNetworkManager::SyncCloudSave(uint64 SteamID, const FString& SaveData,
+    TFunction<void(const FNetworkResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("SteamService.SyncCloudSave");
+
+    if (SaveData.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("save_data 为空"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Steam)] : nullptr;
+    std::shared_ptr<SteamService::SteamService::Stub> Stub = Rpc ? Rpc->SteamStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("SteamService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    SteamService::SyncCloudSaveRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_save_data(TCHAR_TO_UTF8(*SaveData));
+
+    DispatchUnaryRpc<bool>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, bool&)
+        {
+            SteamService::SyncCloudSaveResponse Response;
+            const grpc::Status Status = Stub->SyncCloudSave(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+        },
+        [Callback](const FNetworkResult& Result, const bool&)
+        {
+            if (Callback)
+            {
+                Callback(Result);
+            }
+        });
+}
+
+void UNetworkManager::SubmitReport(const FReportSubmitRequest& Request,
+    TFunction<void(const FNetworkResult&, const FReportSubmitResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("AntiCheatService.SubmitReport");
+
+    if (Request.ReporterID == 0 || Request.SuspectID == 0)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("举报人与被举报人都不能为 0"));
+        if (Callback)
+        {
+            Callback(Result, FReportSubmitResult());
+        }
+        return;
+    }
+
+    if (Request.ReporterID == Request.SuspectID)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("不能举报自己"));
+        if (Callback)
+        {
+            Callback(Result, FReportSubmitResult());
+        }
+        return;
+    }
+
+    if (!IsValidViolationType(Request.ViolationType))
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName,
+            FString::Printf(TEXT("违规类型必须是 1–4，当前 %d"), static_cast<int32>(Request.ViolationType)));
+        if (Callback)
+        {
+            Callback(Result, FReportSubmitResult());
+        }
+        return;
+    }
+
+    if (Request.Reason.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("举报原因不能为空"));
+        if (Callback)
+        {
+            Callback(Result, FReportSubmitResult());
+        }
+        return;
+    }
+
+    const FString EvidenceError = ValidateEvidence(Request.Evidence);
+    if (!EvidenceError.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, EvidenceError);
+        if (Callback)
+        {
+            Callback(Result, FReportSubmitResult());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::AntiCheat)] : nullptr;
+    std::shared_ptr<AntiCheatService::AntiCheatService::Stub> Stub = Rpc ? Rpc->AntiCheatStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("AntiCheatService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FReportSubmitResult());
+        }
+        return;
+    }
+
+    AntiCheatService::SubmitReportRequest GrpcRequest;
+    GrpcRequest.set_reporter_id(Request.ReporterID);
+    GrpcRequest.set_suspect_id(Request.SuspectID);
+    GrpcRequest.set_violation_type(static_cast<uint32>(Request.ViolationType));
+    GrpcRequest.set_reason(TCHAR_TO_UTF8(*Request.Reason));
+    GrpcRequest.set_run_id(TCHAR_TO_UTF8(*Request.RunID));
+    for (int32 Index = 0; Index < Request.Evidence.Num(); ++Index)
+    {
+        ConvertEvidenceToProto(Request.Evidence[Index], GrpcRequest.add_evidence());
+    }
+    // 服务端按 (reporter, run, suspect) 做同局去重，幂等键每次新生成
+    GrpcRequest.set_idempotency_key(TCHAR_TO_UTF8(*NewIdempotencyKey()));
+
+    DispatchUnaryRpc<FReportSubmitResult>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FReportSubmitResult& Out)
+        {
+            AntiCheatService::SubmitReportResponse Response;
+            const grpc::Status Status = Stub->SubmitReport(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok() && Response.has_ticket())
+            {
+                ConvertReportTicket(Response.ticket(), Out.Ticket);
+                Out.bHasTicket = true;
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::GetReportStatus(uint64 ReporterID, const FString& TicketID,
+    TFunction<void(const FNetworkResult&, const FReportTicket&, bool)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("AntiCheatService.GetReportStatus");
+
+    if (TicketID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("ticket_id 为空"));
+        if (Callback)
+        {
+            Callback(Result, FReportTicket(), false);
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::AntiCheat)] : nullptr;
+    std::shared_ptr<AntiCheatService::AntiCheatService::Stub> Stub = Rpc ? Rpc->AntiCheatStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("AntiCheatService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FReportTicket(), false);
+        }
+        return;
+    }
+
+    AntiCheatService::GetReportStatusRequest GrpcRequest;
+    GrpcRequest.set_reporter_id(ReporterID);
+    GrpcRequest.set_ticket_id(TCHAR_TO_UTF8(*TicketID));
+
+    DispatchUnaryRpc<FReportSubmitResult>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FReportSubmitResult& Out)
+        {
+            AntiCheatService::GetReportStatusResponse Response;
+            const grpc::Status Status = Stub->GetReportStatus(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok() && Response.has_ticket())
+            {
+                ConvertReportTicket(Response.ticket(), Out.Ticket);
+                Out.bHasTicket = true;
+            }
+        },
+        [Callback](const FNetworkResult& Result, const FReportSubmitResult& Out)
+        {
+            if (Callback)
+            {
+                Callback(Result, Out.Ticket, Out.bHasTicket);
+            }
+        });
+}
+
+void UNetworkManager::SubmitAppeal(const FAppealRequest& Request,
+    TFunction<void(const FNetworkResult&, const FAppealResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("AntiCheatService.SubmitAppeal");
+
+    if (Request.SteamID == 0 || Request.TicketID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("steam_id 或 ticket_id 为空"));
+        if (Callback)
+        {
+            Callback(Result, FAppealResult());
+        }
+        return;
+    }
+
+    if (Request.Reason.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("申诉原因不能为空"));
+        if (Callback)
+        {
+            Callback(Result, FAppealResult());
+        }
+        return;
+    }
+
+    const FString EvidenceError = ValidateEvidence(Request.Evidence);
+    if (!EvidenceError.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, EvidenceError);
+        if (Callback)
+        {
+            Callback(Result, FAppealResult());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::AntiCheat)] : nullptr;
+    std::shared_ptr<AntiCheatService::AntiCheatService::Stub> Stub = Rpc ? Rpc->AntiCheatStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("AntiCheatService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FAppealResult());
+        }
+        return;
+    }
+
+    AntiCheatService::SubmitAppealRequest GrpcRequest;
+    GrpcRequest.set_steam_id(Request.SteamID);
+    GrpcRequest.set_ticket_id(TCHAR_TO_UTF8(*Request.TicketID));
+    GrpcRequest.set_reason(TCHAR_TO_UTF8(*Request.Reason));
+    for (int32 Index = 0; Index < Request.Evidence.Num(); ++Index)
+    {
+        ConvertEvidenceToProto(Request.Evidence[Index], GrpcRequest.add_evidence());
+    }
+    GrpcRequest.set_idempotency_key(TCHAR_TO_UTF8(*NewIdempotencyKey()));
+
+    DispatchUnaryRpc<FAppealResult>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, FAppealResult& Out)
+        {
+            AntiCheatService::SubmitAppealResponse Response;
+            const grpc::Status Status = Stub->SubmitAppeal(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.AppealID = UTF8_TO_TCHAR(Response.appeal_id().c_str());
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::UseItem(uint64 SteamID, const FString& InstanceID, uint32 Count,
+    TFunction<void(const FNetworkResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("ItemService.UseItem");
+
+    if (InstanceID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("instance_id 为空"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    if (Count == 0)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("使用数量必须 ≥ 1"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Item)] : nullptr;
+    std::shared_ptr<ItemService::ItemService::Stub> Stub = Rpc ? Rpc->ItemStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("ItemService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    ItemService::UseItemRequest GrpcRequest;
+    GrpcRequest.set_steam_id(SteamID);
+    GrpcRequest.set_instance_id(TCHAR_TO_UTF8(*InstanceID));
+    GrpcRequest.set_count(Count);
+    GrpcRequest.set_idempotency_key(TCHAR_TO_UTF8(*NewIdempotencyKey()));
+
+    // 服务端本阶段对 UseItem 返回 UNIMPLEMENTED，客户端不封装、不伪造成功
+    DispatchUnaryRpc<bool>(Channel,
+        [Stub, GrpcRequest](grpc::ClientContext& Context, FNetworkResult& Result, bool&)
+        {
+            ItemService::UseItemResponse Response;
+            const grpc::Status Status = Stub->UseItem(&Context, GrpcRequest, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+        },
+        [Callback](const FNetworkResult& Result, const bool&)
+        {
+            if (Callback)
+            {
+                Callback(Result);
+            }
+        });
+}
