@@ -1,13 +1,15 @@
 #pragma once
 
 #include "anti_cheat.grpc.pb.h"
+
+#include "IReportRepository.h"
+
 #include <memory>
-#include <string>
 
 class AntiCheatServiceImpl final : public ::AntiCheatService::AntiCheatService::Service
 {
 public:
-    AntiCheatServiceImpl();
+    explicit AntiCheatServiceImpl(std::shared_ptr<IReportRepository> report_repository);
     ~AntiCheatServiceImpl() override;
 
     grpc::Status ReportPlayerAction(
@@ -44,4 +46,7 @@ public:
         grpc::ServerContext* context,
         const ::AntiCheatService::SubmitAppealRequest* request,
         ::AntiCheatService::SubmitAppealResponse* response) override;
+
+private:
+    std::shared_ptr<IReportRepository> report_repository_;
 };

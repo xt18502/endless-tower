@@ -1,6 +1,10 @@
 #pragma once
 
 #include "character_growth.grpc.pb.h"
+
+#include "IBreakthroughRepository.h"
+#include "../../Common/include/IItemConsumer.h"
+
 #include <memory>
 #include <string>
 
@@ -8,6 +12,8 @@ class CharacterGrowthServiceImpl final : public ::CharacterGrowthService::Charac
 {
 public:
     CharacterGrowthServiceImpl();
+    CharacterGrowthServiceImpl(std::shared_ptr<IBreakthroughRepository> breakthrough_repository,
+                               std::shared_ptr<IItemConsumer> item_consumer);
     ~CharacterGrowthServiceImpl() override;
 
     grpc::Status GetPlayerInfo(
@@ -35,6 +41,11 @@ public:
         const ::CharacterGrowthService::GetSeasonInfoRequest* request,
         ::CharacterGrowthService::GetSeasonInfoResponse* response) override;
 
+    grpc::Status Breakthrough(
+        grpc::ServerContext* context,
+        const ::CharacterGrowthService::BreakthroughRequest* request,
+        ::CharacterGrowthService::BreakthroughResponse* response) override;
+
 private:
     bool ValidateRequest(uint64_t steam_id);
     bool SavePlayerData(uint64_t steam_id, const std::string& data);
@@ -42,8 +53,7 @@ private:
     std::string GetDatabaseKey(uint64_t steam_id);
     std::string GetCacheKey(uint64_t steam_id);
 
-    grpc::Status Breakthrough(
-        grpc::ServerContext* context,
-        const ::CharacterGrowthService::BreakthroughRequest* request,
-        ::CharacterGrowthService::BreakthroughResponse* response) override;
+private:
+    std::shared_ptr<IBreakthroughRepository> breakthrough_repository_;
+    std::shared_ptr<IItemConsumer> item_consumer_;
 };

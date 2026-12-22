@@ -79,6 +79,9 @@ mysql -u root -p endless_tower < DataLayer/MySQL/migrations/004_inventory_versio
 
 # 005：匹配日志表 match_ticket / match_found（8003 匹配，可重复执行）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/005_matchmaking.sql
+
+# 006：举报工单增列（反馈时限/自动处罚/申诉）与同局去重索引（8008，可重复执行）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/006_report_appeal.sql
 ```
 
 迁移脚本使用 `CREATE TABLE IF NOT EXISTS` 以及基于 `information_schema` 的
@@ -107,7 +110,10 @@ Server/Scripts/stop_all.sh
 | 8004 ItemService | `GetTowerGateStatus`/`UnlockTowerGate` | **已实现**（3 片解锁、版本核对、原子扣减、幂等） |
 | 8003 MatchmakingService | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound` | **已实现**（内存 + MySQL，60s 超时/10s 重试/30s 冷却、满员开、拉黑过滤） |
 | 8003 TowerClimbService | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | **已实现**（`player_blocklist`，双向拉黑不进同队） |
-| 8008 AntiCheatService | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | 已注册，返回 UNIMPLEMENTED（TODO） |
-| 8001 CharacterGrowthService | `Breakthrough` | 已注册，返回 UNIMPLEMENTED（TODO） |
-| 8002 SkillSystemService | `UnlockVariant` | 已注册，返回 UNIMPLEMENTED（TODO） |
-| 8004 ItemService | `UseItem` | P1 后置，返回 UNIMPLEMENTED |
+| 8008 AntiCheatService | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | **已实现**（内存 + MySQL；四类受理、只收 DS 事件流/战斗日志、同局同人幂等、72h 反馈时限、7 天申诉窗口、确认挂机才给匹配冷却） |
+| 8001 CharacterGrowthService | `Breakthrough` | **已实现**（内存 + MySQL；节点 10/20/30/40/50/60、材料 2/3/2/3/2/3、必成；材料经 8004 `ConsumeItems` reason=BREAKTHROUGH 扣减） |
+| 8002 SkillSystemService | `UnlockVariant` | **已实现**（内存 + MySQL；普通变体 1 本技能秘典、赛季变体 5 个赛季材料，经 8004 `ConsumeItems` reason=VARIANT_UNLOCK 扣减） |
+| 8004 ItemService | `UseItem` | **已实现**（仅消耗品可用，复用 Consume 原子链路，流水 reason=`consume:use_item`） |
+
+跨服务材料扣减统一走 `Common` 的 `IItemConsumer` / `GrpcItemConsumeClient`，调用 8004 时同时携带
+`x-endless-caller` 与 `x-endless-token`（取自 `security.internal_token`），8004 侧按 `reason` 做调用方绑定。

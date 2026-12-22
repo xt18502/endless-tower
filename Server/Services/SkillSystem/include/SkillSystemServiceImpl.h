@@ -1,6 +1,10 @@
 #pragma once
 
 #include "skill_system.grpc.pb.h"
+
+#include "ISkillVariantRepository.h"
+#include "../../Common/include/IItemConsumer.h"
+
 #include <string>
 #include <memory>
 
@@ -8,6 +12,8 @@ class SkillSystemServiceImpl final : public ::SkillSystemService::SkillSystemSer
 {
 public:
     SkillSystemServiceImpl();
+    SkillSystemServiceImpl(std::shared_ptr<ISkillVariantRepository> variant_repository,
+                           std::shared_ptr<IItemConsumer> item_consumer);
     ~SkillSystemServiceImpl() override;
 
     grpc::Status GetPlayerSkills(
@@ -39,4 +45,8 @@ public:
         grpc::ServerContext* context,
         const ::SkillSystemService::UnlockVariantRequest* request,
         ::SkillSystemService::UnlockVariantResponse* response) override;
+
+private:
+    std::shared_ptr<ISkillVariantRepository> variant_repository_;
+    std::shared_ptr<IItemConsumer> item_consumer_;
 };

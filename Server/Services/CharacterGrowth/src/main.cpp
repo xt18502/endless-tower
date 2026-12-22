@@ -1,7 +1,9 @@
 #include "CharacterGrowthServiceImpl.h"
 #include "CharacterGrowthHandler.h"
+#include "BreakthroughRepositoryFactory.h"
 #include "LevelManager.h"
 #include "AttributeManager.h"
+#include "../../../Common/include/GrpcItemConsumeClient.h"
 #include "../../../Common/include/ServiceRunner.h"
 
 int main(int argc, char** argv)
@@ -17,7 +19,11 @@ int main(int argc, char** argv)
     AttributeManager::Instance().Initialize();
     CharacterGrowthHandler::Instance().Initialize();
 
-    CharacterGrowthServiceImpl service;
+    auto breakthrough_repository = CreateBreakthroughRepository();
+    auto item_consumer = std::make_shared<GrpcItemConsumeClient>(
+        "127.0.0.1:8004", "CharacterGrowthService", runner.InternalToken());
+
+    CharacterGrowthServiceImpl service(breakthrough_repository, item_consumer);
     runner.RegisterService(&service);
 
     const int exit_code = runner.Run();

@@ -44,6 +44,15 @@ public:
     static constexpr int32_t MATCH_RETRY_TOO_SOON = -29;
     static constexpr int32_t MATCH_TICKET_NOT_FOUND = -30;
     static constexpr int32_t MATCH_INVALID_STATE = -31;
+    // 8008 举报 / 申诉
+    static constexpr int32_t REPORT_EVIDENCE_INVALID = -32;
+    static constexpr int32_t APPEAL_WINDOW_CLOSED = -33;
+    static constexpr int32_t APPEAL_ALREADY_SUBMITTED = -34;
+    // 8001 突破
+    static constexpr int32_t BREAKTHROUGH_LEVEL_MISMATCH = -35;
+    static constexpr int32_t BREAKTHROUGH_LIMIT_REACHED = -36;
+    // 8004 使用道具
+    static constexpr int32_t ITEM_NOT_USABLE = -37;
 
     static std::string GetErrorMessage(int32_t error_code);
     static int32_t FromGrpcStatus(grpc::StatusCode code);

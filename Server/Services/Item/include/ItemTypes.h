@@ -191,6 +191,8 @@ enum class FaultPoint
 inline constexpr int32_t CONSUME_REASON_BREAKTHROUGH = 1;
 inline constexpr int32_t CONSUME_REASON_VARIANT_UNLOCK = 2;
 inline constexpr int32_t CONSUME_REASON_OTHER = 3;
+// 内部专用：UseItem 走消耗链路但不经 ConsumeItems RPC，仅用于流水口径
+inline constexpr int32_t CONSUME_REASON_USE_ITEM = 4;
 
 struct ConsumeItemInput
 {

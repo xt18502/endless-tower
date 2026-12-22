@@ -4,7 +4,70 @@
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/ErrorCode.h"
 
-AntiCheatServiceImpl::AntiCheatServiceImpl()
+namespace
+{
+constexpr size_t kMaxIdLength = 96;
+
+bool ValidateId(const std::string& value)
+{
+    return !value.empty() && value.size() <= kMaxIdLength;
+}
+
+bool IsAcceptedEvidence(uint32_t evidence_type)
+{
+    return evidence_type == EVIDENCE_DS_EVENT_STREAM || evidence_type == EVIDENCE_BATTLE_LOG;
+}
+
+void FillTicket(const ReportRecord& record, ::AntiCheatService::ReportTicket* target)
+{
+    target->set_ticket_id(record.ticket_id);
+    target->set_reporter_id(record.reporter_id);
+    target->set_suspect_id(record.suspect_id);
+    target->set_violation_type(record.violation_type);
+    target->set_reason(record.reason);
+    target->set_run_id(record.run_id);
+    target->set_status(record.status);
+    target->set_created_at(record.created_at);
+    target->set_updated_at(record.updated_at);
+    for (const auto& evidence : record.evidence)
+    {
+        auto* ref = target->add_evidence();
+        ref->set_evidence_id(evidence.evidence_id);
+        ref->set_evidence_type(evidence.evidence_type);
+        ref->set_storage_uri(evidence.storage_uri);
+        ref->set_sha256(evidence.sha256);
+        ref->set_captured_at(evidence.captured_at);
+    }
+}
+
+bool ConvertEvidence(const google::protobuf::RepeatedPtrField<::AntiCheatService::ReportEvidenceRef>& inputs,
+                     std::vector<ReportEvidenceInput>* outputs)
+{
+    if (inputs.empty())
+    {
+        return false;
+    }
+    for (const auto& input : inputs)
+    {
+        // 只收 DS 事件流与战斗日志，不收玩家录像
+        if (!IsAcceptedEvidence(input.evidence_type()) || input.storage_uri().empty())
+        {
+            return false;
+        }
+        ReportEvidenceInput evidence;
+        evidence.evidence_id = input.evidence_id();
+        evidence.evidence_type = input.evidence_type();
+        evidence.storage_uri = input.storage_uri();
+        evidence.sha256 = input.sha256();
+        evidence.captured_at = input.captured_at();
+        outputs->push_back(evidence);
+    }
+    return true;
+}
+}
+
+AntiCheatServiceImpl::AntiCheatServiceImpl(std::shared_ptr<IReportRepository> report_repository)
+    : report_repository_(std::move(report_repository))
 {
 }
 
@@ -113,11 +176,39 @@ grpc::Status AntiCheatServiceImpl::SubmitReport(
     ::AntiCheatService::SubmitReportResponse* response)
 {
     (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 举报提交)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("AntiCheatService.SubmitReport is registered but not implemented yet (V2 举报提交)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: AntiCheatService.SubmitReport");
+    if (request->reporter_id() == 0 || request->suspect_id() == 0 ||
+        request->reporter_id() == request->suspect_id() || !ValidateId(request->idempotency_key()) ||
+        request->violation_type() < VIOLATION_CHEAT ||
+        request->violation_type() > VIOLATION_MALICIOUS_PARTY)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    SubmitReportInput input;
+    if (!ConvertEvidence(request->evidence(), &input.evidence))
+    {
+        response->set_error_code(ErrorCode::REPORT_EVIDENCE_INVALID);
+        return grpc::Status::OK;
+    }
+    input.reporter_id = request->reporter_id();
+    input.suspect_id = request->suspect_id();
+    input.violation_type = request->violation_type();
+    input.reason = request->reason();
+    input.run_id = request->run_id();
+    input.idempotency_key = request->idempotency_key();
+
+    const SubmitReportResult result = report_repository_->SubmitReport(input);
+    response->set_error_code(result.error_code);
+    if (result.error_code == 0)
+    {
+        FillTicket(result.ticket, response->mutable_ticket());
+    }
+
+    LOG_INFO("SubmitReport: reporter={}, suspect={}, type={}, run={}, error={}, replayed={}, ticket={}",
+             input.reporter_id, input.suspect_id, input.violation_type, input.run_id,
+             result.error_code, result.replayed, result.ticket.ticket_id);
+    return grpc::Status::OK;
 }
 
 grpc::Status AntiCheatServiceImpl::GetReportStatus(
@@ -126,11 +217,29 @@ grpc::Status AntiCheatServiceImpl::GetReportStatus(
     ::AntiCheatService::GetReportStatusResponse* response)
 {
     (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 举报状态)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("AntiCheatService.GetReportStatus is registered but not implemented yet (V2 举报状态)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: AntiCheatService.GetReportStatus");
+    if (request->reporter_id() == 0 || !ValidateId(request->ticket_id()))
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const auto ticket = report_repository_->GetReport(request->ticket_id());
+    if (!ticket)
+    {
+        response->set_error_code(ErrorCode::RESOURCE_NOT_FOUND);
+        return grpc::Status::OK;
+    }
+    if (ticket->reporter_id != request->reporter_id())
+    {
+        response->set_error_code(ErrorCode::INSUFFICIENT_PERMISSIONS);
+        return grpc::Status::OK;
+    }
+
+    response->set_error_code(ErrorCode::SUCCESS);
+    FillTicket(*ticket, response->mutable_ticket());
+    LOG_INFO("GetReportStatus: reporter={}, ticket={}, status={}", request->reporter_id(),
+             request->ticket_id(), ticket->status);
+    return grpc::Status::OK;
 }
 
 grpc::Status AntiCheatServiceImpl::SubmitAppeal(
@@ -139,9 +248,29 @@ grpc::Status AntiCheatServiceImpl::SubmitAppeal(
     ::AntiCheatService::SubmitAppealResponse* response)
 {
     (void)context;
-    (void)request;
-    (void)response;
-    // TODO(V2 申诉提交)：V2 契约已冻结，业务逻辑待实现
-    LOG_WARN("AntiCheatService.SubmitAppeal is registered but not implemented yet (V2 申诉提交)");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: AntiCheatService.SubmitAppeal");
+    if (request->steam_id() == 0 || !ValidateId(request->ticket_id()) ||
+        !ValidateId(request->idempotency_key()))
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    AppealInput input;
+    input.steam_id = request->steam_id();
+    input.ticket_id = request->ticket_id();
+    input.reason = request->reason();
+    input.idempotency_key = request->idempotency_key();
+    if (request->evidence_size() > 0 && !ConvertEvidence(request->evidence(), &input.evidence))
+    {
+        response->set_error_code(ErrorCode::REPORT_EVIDENCE_INVALID);
+        return grpc::Status::OK;
+    }
+
+    const AppealResult result = report_repository_->SubmitAppeal(input);
+    response->set_error_code(result.error_code);
+    response->set_appeal_id(result.appeal_id);
+
+    LOG_INFO("SubmitAppeal: steam_id={}, ticket={}, error={}, appeal_id={}", input.steam_id,
+             input.ticket_id, result.error_code, result.appeal_id);
+    return grpc::Status::OK;
 }

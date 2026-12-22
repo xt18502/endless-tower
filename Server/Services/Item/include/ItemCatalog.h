@@ -24,6 +24,10 @@ inline bool Find(uint32_t item_id, ItemDefinition& definition)
         {1003, "Frost Core", 3, 3, 20, true},
         {1004, "Season Token", 2, 4, 999, false},
         {1005, "Heart of the Tower", 4, 5, 1, false},
+        // V2：技能秘典 / 赛季材料 / 突破材料
+        {2001, "Skill Tome", 3, 6, 99, false},
+        {2002, "Season Essence", 3, 7, 999, false},
+        {3001, "Breakthrough Stone", 2, 3, 99, true},
     };
 
     if (item_id == 0)

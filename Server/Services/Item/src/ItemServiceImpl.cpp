@@ -5,6 +5,8 @@
 #include "../../../Common/include/ErrorCode.h"
 #include "../../../Common/include/Logger.h"
 
+#include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace
@@ -550,12 +552,52 @@ grpc::Status ItemServiceImpl::UseItem(grpc::ServerContext* context,
                                       const ::ItemService::UseItemRequest* request,
                                       ::ItemService::UseItemResponse* response)
 {
-    (void)context;
-    (void)request;
-    (void)response;
-    // P1 后置：使用道具涉及消耗与效果结算，本阶段不开放
-    LOG_WARN("UseItem is deferred to P1");
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "ItemService.UseItem is deferred to P1");
+    grpc::Status denied;
+    if (RejectIfNotInternal(context, "UseItem", &denied))
+    {
+        return denied;
+    }
+
+    if (request->steam_id() == 0 || request->instance_id().empty() || request->count() == 0 ||
+        !ValidateId(request->idempotency_key()))
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    const auto instance = repository_->GetInstance(request->steam_id(), request->instance_id());
+    if (!instance)
+    {
+        response->set_error_code(ErrorCode::RESOURCE_NOT_FOUND);
+        return grpc::Status::OK;
+    }
+
+    // 只有消耗品可使用；装备/材料/货币等一律拒绝
+    ItemDefinition definition;
+    ItemCatalog::Find(instance->item_id, definition);
+    if (definition.item_type != ::ItemService::ITEM_TYPE_CONSUMABLE)
+    {
+        LOG_WARN("UseItem rejected: steam_id={}, instance={}, item_id={}, item_type={} (ITEM_NOT_USABLE)",
+                 request->steam_id(), request->instance_id(), instance->item_id, definition.item_type);
+        response->set_error_code(ErrorCode::ITEM_NOT_USABLE);
+        return grpc::Status::OK;
+    }
+
+    ConsumeRequest repo_request;
+    repo_request.steam_id = request->steam_id();
+    repo_request.reason = CONSUME_REASON_USE_ITEM;
+    repo_request.idempotency_key = request->idempotency_key();
+    repo_request.items.push_back(
+        ConsumeItemInput{request->instance_id(), instance->item_id, request->count()});
+
+    const ConsumeResult result = repository_->Consume(repo_request);
+    response->set_error_code(result.error_code);
+
+    // TODO(消耗品效果)：buff/恢复等效果结算待战斗侧接入，当前只做扣除与流水
+    LOG_INFO("UseItem: steam_id={}, instance={}, item_id={}, count={}, error={}, replayed={}",
+             request->steam_id(), request->instance_id(), instance->item_id, request->count(),
+             result.error_code, result.replayed);
+    return grpc::Status::OK;
 }
 
 namespace
@@ -634,18 +676,86 @@ grpc::Status ItemServiceImpl::ConsumeItems(
     repo_request.idempotency_key = request->idempotency_key();
     repo_request.expected_inventory_version = request->inventory_version();
 
+    // 支持两种扣减口径：
+    // 1) 指定 instance_id（精确到实例）；
+    // 2) 只给 item_id（8001 突破 / 8002 变体解锁按材料道具扣），由服务层展开为
+    //    该道具的若干实例，展开后仍走同一条原子 Consume 链路。
+    // 多条请求行可能命中同一实例（例如突破材料写两次 3001），按实例合并为一行，
+    // 否则仓库会把重复 instance_id 判为非法参数。
+    std::vector<ItemInstanceRecord> inventory;
+    std::unordered_map<std::string, uint32_t> taken_by_instance;
+    std::unordered_map<std::string, size_t> merged_line_index;
+    auto add_consume_line = [&repo_request, &merged_line_index](const std::string& instance_id,
+                                                                uint32_t item_id, uint32_t count) {
+        auto it = merged_line_index.find(instance_id);
+        if (it != merged_line_index.end())
+        {
+            repo_request.items[it->second].count += count;
+            return;
+        }
+        merged_line_index.emplace(instance_id, repo_request.items.size());
+        ConsumeItemInput input;
+        input.instance_id = instance_id;
+        input.item_id = item_id;
+        input.count = count;
+        repo_request.items.push_back(input);
+    };
     for (const auto& item : request->items())
     {
-        if (item.instance_id().empty() || item.item_id() == 0 || item.count() == 0)
+        if (item.count() == 0 || (item.instance_id().empty() && item.item_id() == 0))
         {
             response->set_error_code(ErrorCode::INVALID_PARAMETER);
             return grpc::Status::OK;
         }
-        ConsumeItemInput input;
-        input.instance_id = item.instance_id();
-        input.item_id = item.item_id();
-        input.count = item.count();
-        repo_request.items.push_back(input);
+
+        if (!item.instance_id().empty())
+        {
+            if (item.item_id() == 0)
+            {
+                response->set_error_code(ErrorCode::INVALID_PARAMETER);
+                return grpc::Status::OK;
+            }
+            add_consume_line(item.instance_id(), item.item_id(), item.count());
+            continue;
+        }
+
+        if (inventory.empty())
+        {
+            inventory = repository_->GetInventory(request->steam_id());
+        }
+
+        uint32_t remaining = item.count();
+        for (const auto& instance : inventory)
+        {
+            if (remaining == 0)
+            {
+                break;
+            }
+            if (instance.item_id != item.item_id() || instance.slot_index >= 0)
+            {
+                continue;
+            }
+            uint32_t available = instance.count;
+            auto used = taken_by_instance.find(instance.instance_id);
+            if (used != taken_by_instance.end())
+            {
+                available = available > used->second ? available - used->second : 0;
+            }
+            if (available == 0)
+            {
+                continue;
+            }
+            const uint32_t take = std::min(available, remaining);
+            add_consume_line(instance.instance_id, instance.item_id, take);
+            taken_by_instance[instance.instance_id] += take;
+            remaining -= take;
+        }
+
+        if (remaining != 0)
+        {
+            response->set_error_code(ErrorCode::ITEMS_INSUFFICIENT);
+            return grpc::Status::OK;
+        }
     }
 
     const ConsumeResult result = repository_->Consume(repo_request);

@@ -33,7 +33,13 @@ std::map<int32_t, std::string> ErrorCode::error_messages_ = {
     {MATCH_COOLDOWN, "Matchmaking cancel cooldown"},
     {MATCH_RETRY_TOO_SOON, "Matchmaking retry too soon"},
     {MATCH_TICKET_NOT_FOUND, "Match ticket not found"},
-    {MATCH_INVALID_STATE, "Match ticket state invalid"}
+    {MATCH_INVALID_STATE, "Match ticket state invalid"},
+    {REPORT_EVIDENCE_INVALID, "Report evidence must be server-side DS event stream or battle log"},
+    {APPEAL_WINDOW_CLOSED, "Appeal window closed"},
+    {APPEAL_ALREADY_SUBMITTED, "Appeal already submitted"},
+    {BREAKTHROUGH_LEVEL_MISMATCH, "Breakthrough level mismatch"},
+    {BREAKTHROUGH_LIMIT_REACHED, "All breakthroughs completed"},
+    {ITEM_NOT_USABLE, "Item is not usable"}
 };
 
 std::string ErrorCode::GetErrorMessage(int32_t error_code)

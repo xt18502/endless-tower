@@ -3,6 +3,8 @@
 #include "SkillManager.h"
 #include "SkillProficiencyManager.h"
 #include "ResonanceManager.h"
+#include "SkillVariantRepositoryFactory.h"
+#include "../../../Common/include/GrpcItemConsumeClient.h"
 #include "../../../Common/include/ServiceRunner.h"
 
 // V2：技能共鸣并入技能体系，8002 进程同时提供 SkillSystemService 与 SkillResonanceService，
@@ -20,7 +22,11 @@ int main(int argc, char** argv)
     SkillProficiencyManager::Instance().Initialize();
     ResonanceManager::Instance().Initialize();
 
-    SkillSystemServiceImpl skill_system_service;
+    auto variant_repository = CreateSkillVariantRepository();
+    auto item_consumer = std::make_shared<GrpcItemConsumeClient>(
+        "127.0.0.1:8004", "SkillSystemService", runner.InternalToken());
+
+    SkillSystemServiceImpl skill_system_service(variant_repository, item_consumer);
     SkillResonanceServiceImpl skill_resonance_service;
     runner.RegisterService(&skill_system_service);
     runner.RegisterService(&skill_resonance_service);

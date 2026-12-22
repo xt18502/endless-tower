@@ -1,0 +1,120 @@
+#include <gtest/gtest.h>
+
+#include "InMemorySkillVariantRepository.h"
+#include "SkillSystemServiceImpl.h"
+#include "VariantTypes.h"
+#include "../../../Common/include/ErrorCode.h"
+#include "../../../Common/include/IItemConsumer.h"
+
+#include <grpcpp/grpcpp.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace
+{
+constexpr uint64_t kSteam = 76561198000005001ULL;
+constexpr uint32_t kSkillId = 101;
+
+class FakeItemConsumer final : public IItemConsumer
+{
+public:
+    int32_t Consume(uint64_t steam_id, const std::vector<ConsumeLine>& lines, int32_t reason,
+                    const std::string& idempotency_key, std::string* error_detail) override
+    {
+        (void)steam_id;
+        (void)error_detail;
+        ++calls;
+        last_lines = lines;
+        last_reason = reason;
+        last_key = idempotency_key;
+        return next_error;
+    }
+
+    int calls = 0;
+    int32_t next_error = 0;
+    std::vector<ConsumeLine> last_lines;
+    int32_t last_reason = 0;
+    std::string last_key;
+};
+
+class UnlockVariantTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        repository_ = std::make_shared<InMemorySkillVariantRepository>();
+        consumer_ = std::make_shared<FakeItemConsumer>();
+        service_ = std::make_unique<SkillSystemServiceImpl>(repository_, consumer_);
+    }
+
+    ::SkillSystemService::UnlockVariantResponse Unlock(uint32_t variant_id, const std::string& key)
+    {
+        ::SkillSystemService::UnlockVariantRequest request;
+        request.set_steam_id(kSteam);
+        request.set_skill_id(kSkillId);
+        request.set_variant_id(variant_id);
+        request.set_idempotency_key(key);
+
+        ::SkillSystemService::UnlockVariantResponse response;
+        grpc::ServerContext context;
+        service_->UnlockVariant(&context, &request, &response);
+        return response;
+    }
+
+    std::shared_ptr<InMemorySkillVariantRepository> repository_;
+    std::shared_ptr<FakeItemConsumer> consumer_;
+    std::unique_ptr<SkillSystemServiceImpl> service_;
+};
+
+TEST_F(UnlockVariantTest, NormalVariantConsumesOneSkillTome)
+{
+    const auto response = Unlock(5, "variant-1");
+    ASSERT_EQ(response.error_code(), ErrorCode::SUCCESS);
+    EXPECT_TRUE(response.unlocked());
+    EXPECT_EQ(response.unlocked_variant_count(), 1u);
+
+    ASSERT_EQ(consumer_->calls, 1);
+    EXPECT_EQ(consumer_->last_reason, 2 /*VARIANT_UNLOCK*/);
+    ASSERT_EQ(consumer_->last_lines.size(), 1u);
+    EXPECT_EQ(consumer_->last_lines[0].item_id, VARIANT_SKILL_TOME_ITEM_ID);
+    EXPECT_EQ(consumer_->last_lines[0].count, 1u);
+    EXPECT_EQ(consumer_->last_key, "variant:variant-1");
+}
+
+TEST_F(UnlockVariantTest, SeasonVariantConsumesFiveSeasonMaterials)
+{
+    const auto response = Unlock(1001, "variant-2");
+    ASSERT_EQ(response.error_code(), ErrorCode::SUCCESS);
+    ASSERT_EQ(consumer_->calls, 1);
+    ASSERT_EQ(consumer_->last_lines.size(), 1u);
+    EXPECT_EQ(consumer_->last_lines[0].item_id, VARIANT_SEASON_MATERIAL_ITEM_ID);
+    EXPECT_EQ(consumer_->last_lines[0].count, VARIANT_SEASON_MATERIAL_COST);
+}
+
+TEST_F(UnlockVariantTest, AlreadyUnlockedDoesNotConsumeAgain)
+{
+    ASSERT_EQ(Unlock(5, "variant-3").error_code(), ErrorCode::SUCCESS);
+    const auto replay = Unlock(5, "variant-4");
+    EXPECT_EQ(replay.error_code(), ErrorCode::SUCCESS);
+    EXPECT_TRUE(replay.unlocked());
+    EXPECT_EQ(consumer_->calls, 1);
+}
+
+TEST_F(UnlockVariantTest, ConsumeFailureLeavesVariantLocked)
+{
+    consumer_->next_error = ErrorCode::ITEMS_INSUFFICIENT;
+    const auto response = Unlock(5, "variant-5");
+    EXPECT_EQ(response.error_code(), ErrorCode::ITEMS_INSUFFICIENT);
+    EXPECT_FALSE(response.unlocked());
+    EXPECT_FALSE(repository_->IsUnlocked(kSteam, kSkillId, 5));
+}
+
+TEST_F(UnlockVariantTest, InvalidVariantIdIsRejected)
+{
+    const auto response = Unlock(0, "variant-6");
+    EXPECT_EQ(response.error_code(), ErrorCode::INVALID_PARAMETER);
+    EXPECT_EQ(consumer_->calls, 0);
+}
+}

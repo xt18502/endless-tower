@@ -666,20 +666,6 @@ TEST_F(ItemServiceTest, ConcurrentCommitsKeepTotalsConsistent)
     EXPECT_EQ(InventorySize(), static_cast<uint32_t>(kRuns * 2));
 }
 
-// P1 后置：UseItem 明确返回 UNIMPLEMENTED
-TEST_F(ItemServiceTest, UseItemIsDeferred)
-{
-    ::ItemService::UseItemRequest request;
-    request.set_steam_id(kSteamId);
-    request.set_instance_id("any");
-    request.set_count(1);
-    ::ItemService::UseItemResponse response;
-    grpc::ClientContext context;
-    AsInternal(context);
-    auto status = stub_->UseItem(&context, request, &response);
-    EXPECT_EQ(status.error_code(), grpc::StatusCode::UNIMPLEMENTED);
-}
-
 // ==================== V2 P0：ConsumeItems / 邮件 / 塔门 ====================
 
 namespace
@@ -1125,4 +1111,117 @@ TEST_F(ItemServiceTest, GetTowerGateStatusRejectsMissingTower)
     const auto status = stub_->GetTowerGateStatus(&context, request, &response);
     EXPECT_TRUE(status.ok());
     EXPECT_EQ(response.error_code(), ErrorCode::INVALID_PARAMETER);
+}
+
+// ---------------- UseItem（P1 已实现） ----------------
+
+namespace
+{
+std::string GrantItem(::ItemService::ItemService::Stub* stub, uint32_t item_id, uint32_t count,
+                      const std::string& key)
+{
+    ::ItemService::AdminGrantItemRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_item_id(item_id);
+    request.set_count(count);
+    request.set_reason("test");
+    request.set_idempotency_key(key);
+    ::ItemService::AdminGrantItemResponse response;
+    grpc::ClientContext context;
+    context.AddMetadata(ItemCallGuard::kCallerMetadata, "AdminTool");
+    context.AddMetadata(ItemCallGuard::kTokenMetadata, kInternalToken);
+    const auto status = stub->AdminGrantItem(&context, request, &response);
+    EXPECT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), ErrorCode::SUCCESS);
+    return response.instance_id();
+}
+}
+
+TEST_F(ItemServiceTest, UseItemConsumesConsumable)
+{
+    const std::string instance_id = GrantItem(stub_.get(), 1001, 3, "use-grant-1");
+    ASSERT_FALSE(instance_id.empty());
+
+    ::ItemService::UseItemRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_instance_id(instance_id);
+    request.set_count(2);
+    request.set_idempotency_key("use-key-1");
+    ::ItemService::UseItemResponse response;
+    grpc::ClientContext context;
+    AsInternal(context, "TowerClimbService");
+    const auto status = stub_->UseItem(&context, request, &response);
+    EXPECT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), ErrorCode::SUCCESS);
+
+    ::ItemService::GetItemInstanceRequest query;
+    query.set_steam_id(kSteamId);
+    query.set_instance_id(instance_id);
+    ::ItemService::GetItemInstanceResponse instance;
+    grpc::ClientContext query_context;
+    stub_->GetItemInstance(&query_context, query, &instance);
+    EXPECT_EQ(instance.item().count(), 1u);
+}
+
+TEST_F(ItemServiceTest, UseItemRejectsNonConsumable)
+{
+    const std::string instance_id = GrantItem(stub_.get(), 1002, 1, "use-grant-2");
+    ASSERT_FALSE(instance_id.empty());
+
+    ::ItemService::UseItemRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_instance_id(instance_id);
+    request.set_count(1);
+    request.set_idempotency_key("use-key-2");
+    ::ItemService::UseItemResponse response;
+    grpc::ClientContext context;
+    AsInternal(context, "TowerClimbService");
+    const auto status = stub_->UseItem(&context, request, &response);
+    EXPECT_TRUE(status.ok());
+    EXPECT_EQ(response.error_code(), ErrorCode::ITEM_NOT_USABLE);
+}
+
+TEST_F(ItemServiceTest, UseItemIsIdempotent)
+{
+    const std::string instance_id = GrantItem(stub_.get(), 1001, 2, "use-grant-3");
+    ASSERT_FALSE(instance_id.empty());
+
+    ::ItemService::UseItemRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_instance_id(instance_id);
+    request.set_count(1);
+    request.set_idempotency_key("use-key-3");
+
+    for (int i = 0; i < 2; ++i)
+    {
+        ::ItemService::UseItemResponse response;
+        grpc::ClientContext context;
+        AsInternal(context, "TowerClimbService");
+        stub_->UseItem(&context, request, &response);
+        EXPECT_EQ(response.error_code(), ErrorCode::SUCCESS);
+    }
+
+    ::ItemService::GetItemInstanceRequest query;
+    query.set_steam_id(kSteamId);
+    query.set_instance_id(instance_id);
+    ::ItemService::GetItemInstanceResponse instance;
+    grpc::ClientContext query_context;
+    stub_->GetItemInstance(&query_context, query, &instance);
+    EXPECT_EQ(instance.item().count(), 1u);
+}
+
+TEST_F(ItemServiceTest, UseItemRejectsClientCaller)
+{
+    const std::string instance_id = GrantItem(stub_.get(), 1001, 1, "use-grant-4");
+    ASSERT_FALSE(instance_id.empty());
+
+    ::ItemService::UseItemRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_instance_id(instance_id);
+    request.set_count(1);
+    request.set_idempotency_key("use-key-4");
+    ::ItemService::UseItemResponse response;
+    grpc::ClientContext context;  // 无内部调用方 metadata
+    const auto status = stub_->UseItem(&context, request, &response);
+    EXPECT_EQ(status.error_code(), grpc::StatusCode::PERMISSION_DENIED);
 }

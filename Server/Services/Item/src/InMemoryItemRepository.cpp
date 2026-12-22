@@ -697,6 +697,8 @@ const char* ConsumeReasonName(int32_t reason)
             return "consume:variant_unlock";
         case CONSUME_REASON_OTHER:
             return "consume:other";
+        case CONSUME_REASON_USE_ITEM:
+            return "consume:use_item";
         default:
             return "consume:unspecified";
     }

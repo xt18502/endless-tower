@@ -61,6 +61,7 @@ set(COMMON_SOURCES
     src/ServiceRunner.cpp
     src/ErrorCode.cpp
     src/JsonHelper.cpp
+    src/GrpcItemConsumeClient.cpp
 )
 
 set(COMMON_HEADERS
@@ -74,6 +75,8 @@ set(COMMON_HEADERS
     include/ErrorCode.h
     include/JsonHelper.h
     include/CommonDef.h
+    include/IItemConsumer.h
+    include/GrpcItemConsumeClient.h
 )
 
 add_library(Common STATIC ${COMMON_SOURCES} ${COMMON_HEADERS})
@@ -84,6 +87,7 @@ target_include_directories(Common PUBLIC
 )
 
 target_link_libraries(Common PUBLIC
+    Proto
     gRPC::grpc++
     gRPC::grpc++_reflection
     protobuf::libprotobuf
