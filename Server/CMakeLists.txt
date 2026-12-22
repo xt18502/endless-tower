@@ -77,7 +77,7 @@ include_directories(
 #   8003 TowerClimbService
 #   8004 ItemService（原 SkillResonanceService 端口，改为道具/背包服务）
 #   8005 SeasonService
-#   8006 TradingService（目标：CosmeticService，见 cosmetic.proto 与 M-V2-07/08）
+#   8006 CosmeticService（Steam 外观库存与市场；TradingService 已退役，仅保留源码不再构建）
 #   8007 SteamService
 #   8008 AntiCheatService
 add_subdirectory(Common)
@@ -86,7 +86,7 @@ add_subdirectory(Services/SkillSystem)
 add_subdirectory(Services/TowerClimb)
 add_subdirectory(Services/Item)
 add_subdirectory(Services/Season)
-add_subdirectory(Services/Trading)
+add_subdirectory(Services/Cosmetic)
 add_subdirectory(Services/Steam)
 add_subdirectory(Services/AntiCheat)
 

@@ -13,7 +13,7 @@ SERVICES=(
     "TowerClimb:TowerClimbService:8003"
     "Item:ItemService:8004"
     "Season:SeasonService:8005"
-    "Trading:TradingService:8006"
+    "Cosmetic:CosmeticService:8006"
     "Steam:SteamService:8007"
     "AntiCheat:AntiCheatService:8008"
 )

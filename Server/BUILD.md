@@ -39,7 +39,7 @@ cd build && ctest --output-on-failure
 | `anti_cheat.proto` | `SubmitReport`/`GetReportStatus`/`SubmitAppeal`；`ReportTicket`/`ReportEvidenceRef` |
 | `character_growth.proto` | `Breakthrough` |
 | `skill_system.proto` | `UnlockVariant` |
-| `cosmetic.proto`（新增） | 8006 `CosmeticService` 契约：`GetCosmeticCatalog`/`GetCosmeticInventory`/`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund` + `CosmeticState`；不含玩家交易。**实现仍是 `TradingService`**，按 M-V2-07/08 切换 |
+| `cosmetic.proto`（新增） | 8006 `CosmeticService` 契约：`GetCosmeticCatalog`/`GetCosmeticInventory`/`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund` + `CosmeticState`；不含玩家交易。8006 已切换为 `CosmeticService` 骨架（`Services/Cosmetic/`），7 个 RPC 在 Steam Inventory 接入前统一返回 `UNIMPLEMENTED`；旧的 `Services/Trading/` 与 `TradingService` 目标保留源码但不再构建、不再注册 |
 | `skill_resonance.proto`（已删除） | 8002 不再注册 `SkillResonanceService`；共鸣能力按 `skill_system.proto` 扩展方案回归，届时以新 RPC 提供 |
 
 材料堆叠语义（V2 定稿，与实现一致）：
@@ -131,7 +131,8 @@ Server/Scripts/stop_all.sh
 
 - 8 个进程固定端口 8001–8008；8002 只提供 `SkillSystemService`（`SkillResonanceService` 已退役，
   `skill_resonance.proto` 已删除）；
-  8003 的匹配与 Run 同进程不同 service，匹配不直连 DS。
+  8003 的匹配与 Run 同进程不同 service，匹配不直连 DS；
+  8006 只提供 `CosmeticService`（`TradingService` 已退役，不再注册）。
 - 健康检查：`ss -ltn | grep -E ':800[1-8]'`（或脚本输出的“就绪”行）。
 - 敏感配置通过环境变量注入：`ENDLESS_TOWER_MYSQL_PASSWORD`、`ENDLESS_TOWER_REDIS_PASSWORD`、
   `ENDLESS_TOWER_TCPLUS_*`、`ENDLESS_TOWER_INTERNAL_TOKEN`。
@@ -153,3 +154,18 @@ Server/Scripts/stop_all.sh
 
 跨服务材料扣减统一走 `Common` 的 `IItemConsumer` / `GrpcItemConsumeClient`，调用 8004 时同时携带
 `x-endless-caller` 与 `x-endless-token`（取自 `security.internal_token`），8004 侧按 `reason` 做调用方绑定。
+
+### 8006 CosmeticService 骨架状态
+
+`Services/Cosmetic/` 只含进程入口与 `CosmeticServiceImpl` 骨架：7 个 RPC 全部按 `cosmetic.proto`
+签名注册，但**未实现业务**，一律返回 gRPC `UNIMPLEMENTED`（不返回伪造目录/库存、不写假成功）。
+
+| RPC | 状态 |
+| --- | --- |
+| `GetCosmeticCatalog`/`GetCosmeticInventory` | 骨架，`UNIMPLEMENTED` |
+| `GrantCosmetic`/`RevokeCosmetic` | 骨架，`UNIMPLEMENTED` |
+| `SyncInventory`/`ReconcileMarket`/`ApplyRefund` | 骨架，`UNIMPLEMENTED` |
+
+旧 `Services/Trading/`（`TradingServiceImpl`/`TradingManager`/`TradingService` 目标）与
+`Common/proto/trading.proto` 保留在仓库中，但已从 `Server/CMakeLists.txt` 移除、不参与构建，
+也不在 8006 注册；是否删除待 M-V2-09 归档决策。

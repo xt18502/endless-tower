@@ -11,7 +11,7 @@ SERVICES=(
     "TowerClimbService"
     "ItemService"
     "SeasonService"
-    "TradingService"
+    "CosmeticService"
     "SteamService"
     "AntiCheatService"
 )

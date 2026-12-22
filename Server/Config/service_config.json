@@ -36,11 +36,11 @@
       "dependencies": ["MySQL", "Redis", "TcaplusDB"]
     },
     {
-      "name": "TradingService",
+      "name": "CosmeticService",
       "port": 8006,
       "host": "127.0.0.1",
-      "grpc_services": ["TradingService"],
-      "dependencies": ["MySQL", "Redis", "TcaplusDB"]
+      "grpc_services": ["CosmeticService"],
+      "dependencies": ["MySQL", "Redis"]
     },
     {
       "name": "SteamService",
