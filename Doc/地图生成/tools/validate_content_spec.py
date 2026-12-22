@@ -153,12 +153,17 @@ def indent_issues(text):
         prev_open = tail.endswith("{") or tail.endswith("[")
     return issues
 
+# 阶段 C 门禁所需的生成产物摘要；未提供时为 None，对应门禁按“缺产物”记为 SKIP（数据缺失，不是恒 SKIP）
+ARTIFACT = None
+
 def main():
     ap = argparse.ArgumentParser(description="内容规格自动校验器")
     ap.add_argument("spec")
     ap.add_argument("--gates", default=None)
     ap.add_argument("--theme", default=None)
     ap.add_argument("--registries", default=None)
+    ap.add_argument("--artifact", default=None,
+                    help="生成产物摘要（阶段 C 门禁所需，schema=mapgen.generated/1.0）")
     ap.add_argument("--report", default=None)
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
@@ -175,6 +180,12 @@ def main():
         spec["_file"] = a.spec
     theme = load(a.theme) if a.theme else None
     regs = load(a.registries) if a.registries else {}
+    global ARTIFACT
+    try:
+        ARTIFACT = load(a.artifact) if a.artifact else None
+    except Exception as e:
+        sys.stderr.write("产物摘要不可解析: %s\n" % e)
+        return 1
     pm = gates.get("path_map", {})
 
     results = []
@@ -528,7 +539,41 @@ def CHECKS():
             if v and not (mp.get("elite_rule") or "").strip(): out.append(_iss("elite_ratio>0 但 elite_rule 为空", f.get("branch_id")))
         return out
     reg("CS-B13", b13)
-    reg("CS-C01", lambda s,t,r,g: [{"message":"需要生成产物，尚未提供","subject":"","detail":{},"severity":"skip"}])
+    def c01(s,t,r,g):
+        if not ARTIFACT:
+            return [{"message":"未提供 --artifact（阶段 C 需生成产物摘要），本条记 SKIP 而非通过",
+                     "subject":"","detail":{},"severity":"skip"}]
+        spec_idx = {}
+        for f in floors(s):
+            spec_idx[(f.get("floor_index"), f.get("branch_id"))] = f
+        art_idx = {}
+        out = []
+        for fl in (ARTIFACT.get("floors") or []):
+            key = (fl.get("floor_index"), fl.get("branch_id"))
+            art_idx[key] = fl
+            sf = spec_idx.get(key)
+            if sf is None:
+                out.append(_iss("产物含内容规格未声明的层 F%s/%s" % (key[0], key[1]), str(key[1])))
+                continue
+            decl = (sf.get("monster_profile") or {}).get("elite_ratio")
+            total = fl.get("monster_total"); elite = fl.get("elite_total")
+            if decl is None or total in (None, 0) or elite is None:
+                out.append(_iss("层 F%s/%s 产物缺少 monster_total / elite_total，无法核对精英比例" % (key[0], key[1]), str(key[1])))
+                continue
+            actual = float(elite) / float(total)
+            if decl == 0:
+                if elite != 0:
+                    out.append(_iss("层 F%s/%s 声明精英比例 0，产物实际 %d/%d" % (key[0], key[1], elite, total), str(key[1])))
+            else:
+                dev = abs(actual - decl) / float(decl)
+                if dev > 0.15:
+                    out.append(_iss("层 F%s/%s 实际精英比例 %.3f 与声明 %.3f 偏差 %.1f%% > 15%%"
+                                    % (key[0], key[1], actual, decl, dev * 100), str(key[1])))
+        for key in spec_idx:
+            if key not in art_idx:
+                out.append(_iss("产物缺少层 F%s/%s 的生成记录" % (key[0], key[1]), str(key[1])))
+        return out
+    reg("CS-C01", c01)
     def b14(s,t,r,g):
         c=(s.get("reward_curve") or {}).get("curve") or {}
         k=c.get("kind")
@@ -682,7 +727,33 @@ def CHECKS():
     def b32(s,t,r,g):
         return [_iss("层 F%s 缺装饰母题" % f.get("floor_index"), f.get("branch_id")) for f in floors(s) if not (f.get("narrative") or {}).get("motif")]
     reg("CS-B32", b32)
-    reg("CS-C02", lambda s,t,r,g: [{"message":"需要生成产物，尚未提供","subject":"","detail":{},"severity":"skip"}])
+    def c02(s,t,r,g):
+        if not ARTIFACT:
+            return [{"message":"未提供 --artifact（阶段 C 需生成产物摘要），本条记 SKIP 而非通过",
+                     "subject":"","detail":{},"severity":"skip"}]
+        taboos = (s.get("narrative") or {}).get("taboos") or []
+        audit = ARTIFACT.get("taboo_audit")
+        if not isinstance(audit, list):
+            return [_iss("产物缺少 taboo_audit 清单，无法完成禁忌核对")]
+        by = {}
+        for a in audit:
+            if isinstance(a, dict) and a.get("taboo") is not None:
+                by[a.get("taboo")] = a
+        out = []
+        for tb in taboos:
+            a = by.get(tb)
+            if a is None:
+                out.append(_iss("产物未提供禁忌「%s」的核对记录" % tb))
+                continue
+            if a.get("checked") is not True:
+                out.append(_iss("禁忌「%s」标记为未核对" % tb))
+            for v in (a.get("violations") or []):
+                out.append(_iss("产物违反禁忌「%s」：%s" % (tb, v)))
+        for k in by:
+            if k not in taboos:
+                out.append(_iss("产物核对了内容规格未声明的禁忌「%s」" % k))
+        return out
+    reg("CS-C02", c02)
     def b33(s,t,r,g):
         out=[]
         for f in floors(s):

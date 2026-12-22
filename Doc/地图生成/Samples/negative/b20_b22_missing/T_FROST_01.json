@@ -1,0 +1,710 @@
+{
+  "schema": "mapgen.content/1.0",
+  "tower_id": "T_FROST_01",
+  "display_name": "霜噬之塔",
+  "epithet": "风止于此处",
+  "difficulty_band": "early",
+  "power_index": 1.1,
+  "monster_scale": 1.0,
+  "reward_scale": 1.2,
+  "theme_id": "frostbite",
+  "theme_version": 3,
+  "tower_seed": 91827364,
+  "floor_count": 10,
+  "world_anchor": {
+    "region_id": "KT_0127",
+    "x": 1200.0,
+    "y": 800.0
+  },
+  "narrative": {
+    "one_line": "越往上，风声越像有人在数呼吸。",
+    "taboos": [
+      "霜纹必须完整闭合",
+      "冰层内只出现冻结的鱼"
+    ]
+  },
+  "reward_curve": {
+    "curve": {
+      "kind": "linear",
+      "start": 1.0,
+      "end": 2.0
+    },
+    "base_value": 100
+  },
+  "pool_tags": [
+    "frost_common",
+    "frost_elite",
+    "boss_frost"
+  ],
+  "poi_drop_map": {
+    "shrine": [
+      {
+        "item_id": "frost_sigil",
+        "count": 1
+      }
+    ],
+    "landmark": [
+      {
+        "item_id": "ancient_ice_tablet",
+        "count": 1
+      }
+    ],
+    "cave": [
+      {
+        "item_id": "rime_shard",
+        "count": 2
+      }
+    ]
+  },
+  "branch_plan": [
+    {
+      "branch_id": "f4_vault",
+      "parent_floor": 4,
+      "kind": "treasure",
+      "depth_ratio": 0.333,
+      "area_scale": 0.147
+    }
+  ],
+  "floors": [
+    {
+      "floor_index": 1,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "entry",
+      "area_m2": 1800.0,
+      "depth_ratio": 0.0,
+      "morpheme_plan": {
+        "直廊": 2,
+        "折廊": 1
+      },
+      "_effective_morpheme_plan": {
+        "直廊": 2,
+        "折廊": 1
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "frost_hound"
+        ],
+        "strength_tier": "t2",
+        "tier_band": "t1~t2",
+        "elite_ratio": 0.0,
+        "elite_rule": "",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.3
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "budget": 100,
+        "tier": "common",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "forced": [
+          {
+            "type": "shrine"
+          }
+        ],
+        "count": [
+          2,
+          3
+        ]
+      },
+      "narrative": {
+        "display_name": "碎冰回廊",
+        "epigraph": "风从裂口吹来。",
+        "motif": "霜纹"
+      },
+      "assertions": [
+        {
+          "kind": "poi_present",
+          "type": "shrine"
+        },
+        {
+          "kind": "corridor_width_min",
+          "value": 3.0
+        }
+      ]
+    },
+    {
+      "floor_index": 2,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "transition",
+      "area_m2": 1750.0,
+      "depth_ratio": 0.111,
+      "morpheme_plan": {
+        "直廊": 1,
+        "折廊": 2
+      },
+      "_effective_morpheme_plan": {
+        "直廊": 1,
+        "折廊": 2
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "frost_hound"
+        ],
+        "strength_tier": "t2",
+        "tier_band": "t1~t2",
+        "elite_ratio": 0.0,
+        "elite_rule": "",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.32
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "budget": 111,
+        "tier": "common",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "landmark",
+        "forced": [
+          {
+            "type": "landmark"
+          }
+        ],
+        "count": [
+          1,
+          2
+        ]
+      },
+      "narrative": {
+        "display_name": "斜裂石阶",
+        "epigraph": "阶上有旧年的冰。",
+        "motif": "冰阶"
+      },
+      "assertions": [
+        {
+          "kind": "poi_present",
+          "type": "landmark"
+        },
+        {
+          "kind": "area_range",
+          "value": [
+            1500,
+            2000
+          ]
+        }
+      ]
+    },
+    {
+      "floor_index": 3,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "dense",
+      "area_m2": 1900.0,
+      "depth_ratio": 0.222,
+      "morpheme_plan": {
+        "圆厅": 1,
+        "直廊": 2
+      },
+      "_effective_morpheme_plan": {
+        "圆厅": 1,
+        "直廊": 2
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith"
+        ],
+        "strength_tier": "t3",
+        "tier_band": "t1~t3",
+        "elite_ratio": 0.1,
+        "elite_rule": "每 6 只怪替换 1 只为精英",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.34
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "budget": 122,
+        "tier": "uncommon",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "ruins",
+        "forced": [],
+        "count": [
+          2,
+          4
+        ]
+      },
+      "narrative": {
+        "display_name": "风蚀圆厅",
+        "epigraph": "柱上刻着同一句话。",
+        "motif": "蚀柱"
+      },
+      "assertions": [
+        {
+          "kind": "monster_count_range",
+          "value": [
+            8,
+            14
+          ]
+        }
+      ]
+    },
+    {
+      "floor_index": 4,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "pressure",
+      "area_m2": 1800.0,
+      "depth_ratio": 0.333,
+      "morpheme_plan": {
+        "直廊": 2,
+        "回环": 1
+      },
+      "_effective_morpheme_plan": {
+        "直廊": 2,
+        "回环": 1
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith"
+        ],
+        "strength_tier": "t3",
+        "tier_band": "t1~t3",
+        "elite_ratio": 0.0,
+        "elite_rule": "",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.36
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "budget": 133,
+        "tier": "uncommon",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "cave",
+        "forced": [
+          {
+            "type": "cave"
+          }
+        ],
+        "count": [
+          1,
+          3
+        ]
+      },
+      "narrative": {
+        "display_name": "垂冰长廊",
+        "epigraph": "头顶的冰在长。",
+        "motif": "垂冰"
+      },
+      "assertions": [
+        {
+          "kind": "poi_present",
+          "type": "cave"
+        }
+      ]
+    },
+    {
+      "floor_index": 4,
+      "branch_id": "f4_vault",
+      "layer_type": "branch",
+      "layer_role": "secret",
+      "area_m2": 265.0,
+      "depth_ratio": 0.333,
+      "morpheme_plan": {
+        "圆厅": 1
+      },
+      "_effective_morpheme_plan": {
+        "圆厅": 1
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "ice_wraith"
+        ],
+        "strength_tier": "t3",
+        "tier_band": "t1~t3",
+        "elite_ratio": 0.0,
+        "elite_rule": "",
+        "coverage_radius_m": 5.0,
+        "density_base": 0.3,
+        "count_override": 3
+      },
+      "reward_profile": {
+        "kind": "treasure",
+        "budget": 90,
+        "tier": "rare",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "cave",
+        "forced": [],
+        "count": [
+          1,
+          2
+        ]
+      },
+      "narrative": {
+        "display_name": "藏霜暗室",
+        "epigraph": "没有人来过。",
+        "motif": "暗霜"
+      },
+      "assertions": [
+        {
+          "kind": "monster_count_range",
+          "value": [
+            2,
+            4
+          ]
+        }
+      ]
+    },
+    {
+      "floor_index": 5,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "reward",
+      "area_m2": 1850.0,
+      "depth_ratio": 0.444,
+      "morpheme_plan": {
+        "圆厅": 1,
+        "折廊": 1
+      },
+      "_effective_morpheme_plan": {
+        "圆厅": 1,
+        "折廊": 1
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "rime_golem"
+        ],
+        "strength_tier": "t4",
+        "tier_band": "t1~t4",
+        "elite_ratio": 0.0,
+        "elite_rule": "",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.38
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "budget": 144,
+        "tier": "uncommon",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "forced": [
+          {
+            "type": "shrine"
+          }
+        ],
+        "count": [
+          2,
+          4
+        ]
+      },
+      "narrative": {
+        "display_name": "霜台残垣",
+        "epigraph": "供台空了很久。",
+        "motif": "残垣"
+      },
+      "assertions": [
+        {
+          "kind": "poi_present",
+          "type": "shrine"
+        }
+      ]
+    },
+    {
+      "floor_index": 6,
+      "branch_id": "main",
+      "layer_type": "shop",
+      "layer_role": "service",
+      "area_m2": 1600.0,
+      "depth_ratio": 0.556,
+      "morpheme_plan": {
+        "圆厅": 1,
+        "直廊": 1
+      },
+      "_effective_morpheme_plan": {
+        "圆厅": 1,
+        "直廊": 1
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "rime_golem"
+        ],
+        "strength_tier": "t4",
+        "tier_band": "t1~t4",
+        "elite_ratio": 0.0,
+        "elite_rule": "",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.4
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "budget": 156,
+        "tier": "rare",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "landmark",
+        "forced": [
+          {
+            "type": "landmark"
+          }
+        ],
+        "count": [
+          1,
+          2
+        ]
+      },
+      "narrative": {
+        "display_name": "霜市摊位",
+        "epigraph": "摊主不抬头。",
+        "motif": "市旗"
+      },
+      "assertions": [
+        {
+          "kind": "poi_present",
+          "type": "landmark"
+        }
+      ]
+    },
+    {
+      "floor_index": 7,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "transition",
+      "area_m2": 1750.0,
+      "depth_ratio": 0.667,
+      "morpheme_plan": {
+        "回环": 1,
+        "折廊": 2
+      },
+      "_effective_morpheme_plan": {
+        "回环": 1,
+        "折廊": 2
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "hoarfrost_knight"
+        ],
+        "strength_tier": "t5",
+        "tier_band": "t1~t5",
+        "elite_ratio": 0.0,
+        "elite_rule": "",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.42
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "budget": 167,
+        "tier": "rare",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "ruins",
+        "forced": [],
+        "count": [
+          2,
+          3
+        ]
+      },
+      "narrative": {
+        "display_name": "回风折道",
+        "epigraph": "风在这里折回。",
+        "motif": "折风"
+      },
+      "assertions": [
+        {
+          "kind": "area_range",
+          "value": [
+            1500,
+            2000
+          ]
+        }
+      ]
+    },
+    {
+      "floor_index": 8,
+      "branch_id": "main",
+      "layer_type": "normal",
+      "layer_role": "dense",
+      "area_m2": 1950.0,
+      "depth_ratio": 0.778,
+      "morpheme_plan": {
+        "圆厅": 2
+      },
+      "_effective_morpheme_plan": {
+        "圆厅": 2
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "hoarfrost_knight"
+        ],
+        "strength_tier": "t5",
+        "tier_band": "t1~t5",
+        "elite_ratio": 0.1,
+        "elite_rule": "每 5 只怪替换 1 只为精英",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.44
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "budget": 178,
+        "tier": "rare",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "cave",
+        "forced": [
+          {
+            "type": "cave"
+          }
+        ],
+        "count": [
+          1,
+          3
+        ]
+      },
+      "narrative": {
+        "display_name": "寒潮大厅",
+        "epigraph": "潮声从地底来。",
+        "motif": "寒潮"
+      },
+      "assertions": [
+        {
+          "kind": "poi_present",
+          "type": "cave"
+        },
+        {
+          "kind": "monster_count_range",
+          "value": [
+            12,
+            18
+          ]
+        }
+      ]
+    },
+    {
+      "floor_index": 9,
+      "branch_id": "main",
+      "layer_type": "mechanism",
+      "layer_role": "mechanism",
+      "area_m2": 1700.0,
+      "depth_ratio": 0.889,
+      "morpheme_plan": {
+        "直廊": 3
+      },
+      "_effective_morpheme_plan": {
+        "直廊": 3
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "glacier_tyrant"
+        ],
+        "strength_tier": "t6",
+        "tier_band": "t1~t6",
+        "elite_ratio": 0.1,
+        "elite_rule": "每 4 只怪替换 1 只为精英",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.46
+      },
+      "reward_profile": {
+        "kind": "standard",
+        "budget": 189,
+        "tier": "epic",
+        "pity_count": 1
+      },
+      "poi_profile": {
+        "bias": "landmark",
+        "forced": [
+          {
+            "type": "landmark"
+          }
+        ],
+        "count": [
+          1,
+          2
+        ]
+      },
+      "narrative": {
+        "display_name": "无声冰桥",
+        "epigraph": "脚下的冰不响。",
+        "motif": "冰桥"
+      },
+      "assertions": [
+        {
+          "kind": "poi_present",
+          "type": "landmark"
+        }
+      ]
+    },
+    {
+      "floor_index": 10,
+      "branch_id": "main",
+      "layer_type": "boss",
+      "layer_role": "boss",
+      "area_m2": 2200.0,
+      "depth_ratio": 1.0,
+      "morpheme_plan": {
+        "圆厅": 1,
+        "回环": 1
+      },
+      "_effective_morpheme_plan": {
+        "圆厅": 1,
+        "回环": 1
+      },
+      "monster_profile": {
+        "pool": [
+          "frost_shambler",
+          "glacier_tyrant"
+        ],
+        "strength_tier": "t6",
+        "tier_band": "t1~t6",
+        "elite_ratio": 0.0,
+        "elite_rule": "",
+        "coverage_radius_m": 6.0,
+        "density_base": 0.48
+      },
+      "reward_profile": {
+        "kind": "boss",
+        "budget": 200,
+        "tier": "epic",
+        "pity_count": 3
+      },
+      "poi_profile": {
+        "bias": "shrine",
+        "forced": [
+          {
+            "type": "shrine"
+          }
+        ],
+        "count": [
+          1,
+          1
+        ]
+      },
+      "narrative": {
+        "display_name": "霜王冰座",
+        "epigraph": "座上空着，风替他坐着。",
+        "motif": "冰座"
+      },
+      "assertions": [
+        {
+          "kind": "poi_present",
+          "type": "shrine"
+        },
+        {
+          "kind": "boss_present"
+        }
+      ]
+    }
+  ]
+}

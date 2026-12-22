@@ -2,7 +2,11 @@
   "schema": "mapgen.content_gates/1.0",
   "source": "Doc/工程规范/02-自动校验门禁清单.md v1.3",
   "gate_count": 56,
-  "gate_count_by_phase": { "A": 17, "B": 37, "C": 2 },
+  "gate_count_by_phase": {
+    "A": 17,
+    "B": 37,
+    "C": 2
+  },
   "length_rule": "汉字 1 字，ASCII 字母 0.5 字，其余字符不计（Q-04）",
   "case_id_rule": "CNT-<三位序号>，与门禁清单行序对应；CNT-056 为追加项，不重排既有 55 条",
   "skip_rule": "required_fields 任一未回填即 SKIP；空容器默认视为未回填；require_all_instances=false 时按已填实例判定",
@@ -60,233 +64,888 @@
     "floors[].narrative.motif": "$.floors[*].narrative.motif"
   },
   "gates": [
-    { "code": "CS-A01", "name": "文件可解析", "phase": "A", "level": "blocking", "c_items": ["—"],
+    {
+      "code": "CS-A01",
+      "name": "文件可解析",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
       "required_fields": [],
       "judge": "JSON 可解析；UTF-8 无 BOM；缩进 2 空格",
-      "case": "CNT-001", "counter_example": "写入截断的 JSON" },
-    { "code": "CS-A02", "name": "schema 正确", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["schema"],
+      "case": "CNT-001",
+      "counter_example": "写入截断的 JSON"
+    },
+    {
+      "code": "CS-A02",
+      "name": "schema 正确",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "schema"
+      ],
       "judge": "schema == \"mapgen.content/1.0\"",
-      "case": "CNT-002", "counter_example": "改成 mapgen.content/9.9" },
-    { "code": "CS-A03", "name": "主题引用可解析", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["theme_id", "theme_version"],
+      "case": "CNT-002",
+      "counter_example": "改成 mapgen.content/9.9"
+    },
+    {
+      "code": "CS-A03",
+      "name": "主题引用可解析",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "theme_id",
+        "theme_version"
+      ],
       "judge": "主题库中存在该 theme_id + theme_version",
-      "case": "CNT-003", "counter_example": "写一个不存在的 theme_id" },
-    { "code": "CS-A04", "name": "塔标识与文件名一致", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["tower_id"],
+      "case": "CNT-003",
+      "counter_example": "写一个不存在的 theme_id"
+    },
+    {
+      "code": "CS-A04",
+      "name": "塔标识与文件名一致",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "tower_id"
+      ],
       "judge": "匹配 ^T_[A-Za-z0-9]+_\\d{2}$ 且与文件名中的 tower_id 一致",
-      "case": "CNT-004", "counter_example": "tower_id 与文件名不一致" },
-    { "code": "CS-A05", "name": "必填结构字段非 null", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["tower_id", "theme_id", "theme_version", "tower_seed", "floor_count", "floors"],
+      "case": "CNT-004",
+      "counter_example": "tower_id 与文件名不一致"
+    },
+    {
+      "code": "CS-A05",
+      "name": "必填结构字段非 null",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "tower_id",
+        "theme_id",
+        "theme_version",
+        "tower_seed",
+        "floor_count",
+        "floors"
+      ],
       "judge": "上述字段均非 null，且 floors 非空数组",
-      "case": "CNT-005", "counter_example": "删掉 floor_count" },
-    { "code": "CS-A06", "name": "层数一致", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["floor_count", "branch_plan", "floors"],
+      "case": "CNT-005",
+      "counter_example": "删掉 floor_count"
+    },
+    {
+      "code": "CS-A06",
+      "name": "层数一致",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floor_count",
+        "branch_plan",
+        "floors"
+      ],
       "judge": "len(floors) == floor_count + len(branch_plan)",
-      "case": "CNT-006", "counter_example": "floor_count 写 10 但只给 11 层" },
-    { "code": "CS-A07", "name": "层类型合法", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["floors[].layer_type"],
+      "case": "CNT-006",
+      "counter_example": "floor_count 写 10 但只给 11 层"
+    },
+    {
+      "code": "CS-A07",
+      "name": "层类型合法",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[].layer_type"
+      ],
       "judge": "layer_type ∈ {normal, branch, shop, mechanism, boss, teleport}",
-      "case": "CNT-007", "counter_example": "layer_type 写成 boss_level" },
-    { "code": "CS-A08", "name": "层角色合法", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["floors[].layer_role"],
+      "case": "CNT-007",
+      "counter_example": "layer_type 写成 boss_level"
+    },
+    {
+      "code": "CS-A08",
+      "name": "层角色合法",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[].layer_role"
+      ],
       "judge": "layer_role ∈ {entry, transition, dense, pressure, reward, service, mechanism, secret, boss}",
-      "case": "CNT-008", "counter_example": "layer_role 写成 final" },
-    { "code": "CS-A09", "name": "角色完备性", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["floors[].layer_role"],
+      "case": "CNT-008",
+      "counter_example": "layer_role 写成 final"
+    },
+    {
+      "code": "CS-A09",
+      "name": "角色完备性",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[].layer_role"
+      ],
       "judge": "恰好 1 个 entry、恰好 1 个 boss、至少 1 个 transition",
-      "case": "CNT-009", "counter_example": "出现两个 boss 层" },
-    { "code": "CS-A10", "name": "支线结构自洽", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["branch_plan", "floors[].branch_id"],
+      "case": "CNT-009",
+      "counter_example": "出现两个 boss 层"
+    },
+    {
+      "code": "CS-A10",
+      "name": "支线结构自洽",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "branch_plan",
+        "floors[].branch_id"
+      ],
       "judge": "parent_floor 存在；branch_id 唯一；每个 branch_plan 项在 floors 中恰有一层且 branch_id 对应",
-      "case": "CNT-010", "counter_example": "branch_plan 声明 f9_x 但 floors 里没有" },
-    { "code": "CS-A11", "name": "语素子集", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["floors[]._effective_morpheme_plan"],
+      "case": "CNT-010",
+      "counter_example": "branch_plan 声明 f9_x 但 floors 里没有"
+    },
+    {
+      "code": "CS-A11",
+      "name": "语素子集",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[]._effective_morpheme_plan"
+      ],
       "judge": "各层 morpheme_plan 的键 ⊆ 主题 morpheme_weights 的支持集",
-      "case": "CNT-011", "counter_example": "写入不在语素库的 id" },
-    { "code": "CS-A12", "name": "断言 kind 合法", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["floors[].assertions[].kind"],
+      "case": "CNT-011",
+      "counter_example": "写入不在语素库的 id"
+    },
+    {
+      "code": "CS-A12",
+      "name": "断言 kind 合法",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[].assertions[].kind"
+      ],
       "judge": "kind ∈ 14 种封闭集合",
-      "case": "CNT-012", "counter_example": "kind 写成 poi_looks_nice" },
-    { "code": "CS-A13", "name": "POI 类型合法", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["floors[].poi_profile.bias", "floors[].poi_profile.forced[].type"],
+      "case": "CNT-012",
+      "counter_example": "kind 写成 poi_looks_nice"
+    },
+    {
+      "code": "CS-A13",
+      "name": "POI 类型合法",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[].poi_profile.bias",
+        "floors[].poi_profile.forced[].type"
+      ],
       "empty_is_skip": false,
       "judge": "bias 与 forced[].type ∈ 10 类地物符号",
-      "case": "CNT-013", "counter_example": "bias 写成 campfire" },
-    { "code": "CS-A14", "name": "覆盖半径合法", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["floors[].monster_profile.coverage_radius_m"],
+      "case": "CNT-013",
+      "counter_example": "bias 写成 campfire"
+    },
+    {
+      "code": "CS-A14",
+      "name": "覆盖半径合法",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[].monster_profile.coverage_radius_m"
+      ],
       "judge": "0 < coverage_radius_m ≤ 12",
-      "case": "CNT-014", "counter_example": "写成 50" },
-    { "code": "CS-A15", "name": "计数一致性", "phase": "A", "level": "warning", "c_items": ["—"],
-      "required_fields": ["floors[].monster_profile.count_override", "floors[].monster_profile.density_base", "floors[].area_m2"],
+      "case": "CNT-014",
+      "counter_example": "写成 50"
+    },
+    {
+      "code": "CS-A15",
+      "name": "计数一致性",
+      "phase": "A",
+      "level": "warning",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[].monster_profile.count_override",
+        "floors[].monster_profile.density_base",
+        "floors[].area_m2"
+      ],
       "require_all_instances": false,
       "judge": "支线层 count_override 不得超过其父层密度推算值的一半",
-      "case": "CNT-015", "counter_example": "把 F6s 的 count_override 改成 30" },
-    { "code": "CS-A16", "name": "断言可执行映射", "phase": "A", "level": "warning", "c_items": ["—"],
-      "required_fields": ["floors[].assertions[]"],
+      "case": "CNT-015",
+      "counter_example": "把 F6s 的 count_override 改成 30"
+    },
+    {
+      "code": "CS-A16",
+      "name": "断言可执行映射",
+      "phase": "A",
+      "level": "warning",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[].assertions[]"
+      ],
       "judge": "每条断言都能映射到《测试规范与用例规格》中的一条用例",
-      "case": "CNT-016", "counter_example": "加一条没有对应用例的断言" },
-    { "code": "CS-A17", "name": "层号自洽", "phase": "A", "level": "blocking", "c_items": ["—"],
-      "required_fields": ["floors[].floor_index", "floors[].branch_id"],
+      "case": "CNT-016",
+      "counter_example": "加一条没有对应用例的断言"
+    },
+    {
+      "code": "CS-A17",
+      "name": "层号自洽",
+      "phase": "A",
+      "level": "blocking",
+      "c_items": [
+        "—"
+      ],
+      "required_fields": [
+        "floors[].floor_index",
+        "floors[].branch_id"
+      ],
       "judge": "floor_index 为 ≥1 的整数；(floor_index, branch_id) 塔内唯一；主线 floor_index 恰为 1~floor_count 的连续集合；支线层 floor_index 等于其 parent_floor",
-      "case": "CNT-056", "counter_example": "主线缺 F7（1,2,3,5...）或同层同支线重复" },
-
-    { "code": "CS-B01", "name": "塔名规范", "phase": "B", "level": "blocking", "c_items": ["C-01"],
-      "required_fields": ["display_name"],
+      "case": "CNT-056",
+      "counter_example": "主线缺 F7（1,2,3,5...）或同层同支线重复"
+    },
+    {
+      "code": "CS-B01",
+      "name": "塔名规范",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-01"
+      ],
+      "required_fields": [
+        "display_name"
+      ],
       "judge": "非空；≤ 12 字；不得为纯类型词；塔内唯一",
-      "case": "CNT-017", "counter_example": "display_name 写 \"塔\"" },
-    { "code": "CS-B02", "name": "副标题长度", "phase": "B", "level": "warning", "c_items": ["C-01"],
-      "required_fields": ["epithet"],
+      "case": "CNT-017",
+      "counter_example": "display_name 写 \"塔\""
+    },
+    {
+      "code": "CS-B02",
+      "name": "副标题长度",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-01"
+      ],
+      "required_fields": [
+        "epithet"
+      ],
       "judge": "非 null 时 ≤ 16 字",
-      "case": "CNT-018", "counter_example": "epithet 写 30 字" },
-    { "code": "CS-B03", "name": "定位句长度", "phase": "B", "level": "warning", "c_items": ["C-01"],
-      "required_fields": ["narrative.one_line"],
+      "case": "CNT-018",
+      "counter_example": "epithet 写 30 字"
+    },
+    {
+      "code": "CS-B03",
+      "name": "定位句长度",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-01"
+      ],
+      "required_fields": [
+        "narrative.one_line"
+      ],
       "judge": "≤ 40 字",
-      "case": "CNT-019", "counter_example": "one_line 写 80 字" },
-    { "code": "CS-B04", "name": "难度带枚举", "phase": "B", "level": "blocking", "c_items": ["C-02"],
-      "required_fields": ["difficulty_band"],
+      "case": "CNT-019",
+      "counter_example": "one_line 写 80 字"
+    },
+    {
+      "code": "CS-B04",
+      "name": "难度带枚举",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-02"
+      ],
+      "required_fields": [
+        "difficulty_band"
+      ],
       "judge": "∈ {early, mid, late, endgame}",
-      "case": "CNT-020", "counter_example": "写成 medium" },
-    { "code": "CS-B05", "name": "倍率范围", "phase": "B", "level": "blocking", "c_items": ["C-02"],
-      "required_fields": ["power_index", "monster_scale", "reward_scale"],
+      "case": "CNT-020",
+      "counter_example": "写成 medium"
+    },
+    {
+      "code": "CS-B05",
+      "name": "倍率范围",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-02"
+      ],
+      "required_fields": [
+        "power_index",
+        "monster_scale",
+        "reward_scale"
+      ],
       "judge": "三者均 ∈ [0.5, 2.0]",
-      "case": "CNT-021", "counter_example": "power_index 写 5.0" },
-    { "code": "CS-B06", "name": "倍率分工", "phase": "B", "level": "warning", "c_items": ["C-02"],
-      "required_fields": ["power_index", "reward_scale"],
+      "case": "CNT-021",
+      "counter_example": "power_index 写 5.0"
+    },
+    {
+      "code": "CS-B06",
+      "name": "倍率分工",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-02"
+      ],
+      "required_fields": [
+        "power_index",
+        "reward_scale"
+      ],
       "judge": "不得同时 > 1.5",
-      "case": "CNT-022", "counter_example": "两个都写 2.0" },
-    { "code": "CS-B07", "name": "同区域难度分带", "phase": "B", "level": "warning", "c_items": ["C-02"],
-      "required_fields": ["world_anchor.region_id", "difficulty_band"],
+      "case": "CNT-022",
+      "counter_example": "两个都写 2.0"
+    },
+    {
+      "code": "CS-B07",
+      "name": "同区域难度分带",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-02"
+      ],
+      "required_fields": [
+        "world_anchor.region_id",
+        "difficulty_band"
+      ],
       "judge": "同一 region 内多塔的 difficulty_band 至少覆盖 2 个不同取值",
-      "case": "CNT-023", "counter_example": "同区域三座塔全写 mid" },
-    { "code": "CS-B08", "name": "怪物 tier 名册", "phase": "B", "level": "blocking", "c_items": ["C-03"],
-      "required_fields": ["floors[].monster_profile.pool"],
+      "case": "CNT-023",
+      "counter_example": "同区域三座塔全写 mid"
+    },
+    {
+      "code": "CS-B08",
+      "name": "怪物 tier 名册",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-03"
+      ],
+      "required_fields": [
+        "floors[].monster_profile.pool"
+      ],
       "judge": "塔内出现的每个 monster id 都在全局 tier 名册中有定义",
-      "case": "CNT-024", "counter_example": "池里放一个名册外的 id" },
-    { "code": "CS-B09", "name": "层强度带覆盖", "phase": "B", "level": "blocking", "c_items": ["C-03"],
-      "required_fields": ["floors[].monster_profile.strength_tier", "floors[].monster_profile.tier_band"],
+      "case": "CNT-024",
+      "counter_example": "池里放一个名册外的 id"
+    },
+    {
+      "code": "CS-B09",
+      "name": "层强度带覆盖",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-03"
+      ],
+      "required_fields": [
+        "floors[].monster_profile.strength_tier",
+        "floors[].monster_profile.tier_band"
+      ],
       "judge": "该层实际出现的每个怪的 tier ∈ 该层 tier_band",
-      "case": "CNT-025", "counter_example": "F9 出现 t5 但 band 是 t1~t3" },
-    { "code": "CS-B10", "name": "强度带单调", "phase": "B", "level": "warning", "c_items": ["C-03"],
-      "required_fields": ["floors[].monster_profile.tier_band"],
+      "case": "CNT-025",
+      "counter_example": "F9 出现 t5 但 band 是 t1~t3"
+    },
+    {
+      "code": "CS-B10",
+      "name": "强度带单调",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-03"
+      ],
+      "required_fields": [
+        "floors[].monster_profile.tier_band"
+      ],
       "judge": "随深度，tier_band 的上界不得下降",
-      "case": "CNT-026", "counter_example": "F8 band t1~t4，F9 band t1~t3" },
-    { "code": "CS-B11", "name": "底层怪恒在", "phase": "B", "level": "blocking", "c_items": ["C-03"],
-      "required_fields": ["floors[].monster_profile.pool"],
+      "case": "CNT-026",
+      "counter_example": "F8 band t1~t4，F9 band t1~t3"
+    },
+    {
+      "code": "CS-B11",
+      "name": "底层怪恒在",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-03"
+      ],
+      "required_fields": [
+        "floors[].monster_profile.pool"
+      ],
       "judge": "每层池均含主题身份不变量声明的底层怪",
-      "case": "CNT-027", "counter_example": "从 F5 的池里删掉底层怪" },
-    { "code": "CS-B12", "name": "精英占比范围", "phase": "B", "level": "blocking", "c_items": ["C-04"],
-      "required_fields": ["floors[].monster_profile.elite_ratio"],
+      "case": "CNT-027",
+      "counter_example": "从 F5 的池里删掉底层怪"
+    },
+    {
+      "code": "CS-B12",
+      "name": "精英占比范围",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-04"
+      ],
+      "required_fields": [
+        "floors[].monster_profile.elite_ratio"
+      ],
       "judge": "∈ [0, 0.20]",
-      "case": "CNT-028", "counter_example": "写 0.5" },
-    { "code": "CS-B13", "name": "精英规则存在", "phase": "B", "level": "blocking", "c_items": ["C-04"],
-      "required_fields": ["floors[].monster_profile.elite_ratio", "floors[].monster_profile.elite_rule"],
+      "case": "CNT-028",
+      "counter_example": "写 0.5"
+    },
+    {
+      "code": "CS-B13",
+      "name": "精英规则存在",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-04"
+      ],
+      "required_fields": [
+        "floors[].monster_profile.elite_ratio",
+        "floors[].monster_profile.elite_rule"
+      ],
       "judge": "elite_ratio > 0 的层必须给出非空 elite_rule",
-      "case": "CNT-029", "counter_example": "ratio 写 0.1 但 rule 为空" },
-    { "code": "CS-C01", "name": "实际精英比例", "phase": "C", "level": "warning", "c_items": ["C-04"],
-      "required_fields": ["floors[].monster_profile.elite_ratio"],
+      "case": "CNT-029",
+      "counter_example": "ratio 写 0.1 但 rule 为空"
+    },
+    {
+      "code": "CS-C01",
+      "name": "实际精英比例",
+      "phase": "C",
+      "level": "warning",
+      "c_items": [
+        "C-04"
+      ],
+      "required_fields": [
+        "floors[].monster_profile.elite_ratio"
+      ],
       "judge": "产物中实际精英数 / 总怪数 与声明偏差 ≤ 15%",
-      "case": "CNT-054", "counter_example": "注入 elite_ratio=0.2 但生成结果为 0" },
-    { "code": "CS-B14", "name": "奖励曲线结构合法", "phase": "B", "level": "blocking", "c_items": ["C-05"],
-      "required_fields": ["reward_curve.curve"],
+      "case": "CNT-054",
+      "counter_example": "注入 elite_ratio=0.2 但生成结果为 0",
+      "requires_artifact": true
+    },
+    {
+      "code": "CS-B14",
+      "name": "奖励曲线结构合法",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-05"
+      ],
+      "required_fields": [
+        "reward_curve.curve"
+      ],
       "judge": "kind ∈ {linear, smoothstep, stepped, custom}；linear/smoothstep 需 start/end，stepped 需 steps，custom 需 points",
-      "case": "CNT-030", "counter_example": "kind 写成 exponential" },
-    { "code": "CS-B15", "name": "奖励单调", "phase": "B", "level": "blocking", "c_items": ["C-05"],
-      "required_fields": ["floors[].reward_profile.budget", "floors[].floor_index"],
+      "case": "CNT-030",
+      "counter_example": "kind 写成 exponential"
+    },
+    {
+      "code": "CS-B15",
+      "name": "奖励单调",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-05"
+      ],
+      "required_fields": [
+        "floors[].reward_profile.budget",
+        "floors[].floor_index"
+      ],
       "judge": "逐层 budget 随深度单调不减",
-      "case": "CNT-031", "counter_example": "F8 的 budget 比 F7 低" },
-    { "code": "CS-B16", "name": "奖励与曲线一致", "phase": "B", "level": "blocking", "c_items": ["C-05"],
-      "required_fields": ["floors[].reward_profile.budget", "reward_curve.curve", "reward_curve.base_value"],
+      "case": "CNT-031",
+      "counter_example": "F8 的 budget 比 F7 低"
+    },
+    {
+      "code": "CS-B16",
+      "name": "奖励与曲线一致",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-05"
+      ],
+      "required_fields": [
+        "floors[].reward_profile.budget",
+        "reward_curve.curve",
+        "reward_curve.base_value"
+      ],
       "judge": "budget 与 curve 推算值偏差 ≤ 20%",
-      "case": "CNT-032", "counter_example": "base_value 改 3 倍但 budget 不动" },
-    { "code": "CS-B17", "name": "奖励层非空", "phase": "B", "level": "blocking", "c_items": ["C-05"],
-      "required_fields": ["floors[].reward_profile.kind", "floors[].reward_profile.budget"],
+      "case": "CNT-032",
+      "counter_example": "base_value 改 3 倍但 budget 不动"
+    },
+    {
+      "code": "CS-B17",
+      "name": "奖励层非空",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-05"
+      ],
+      "required_fields": [
+        "floors[].reward_profile.kind",
+        "floors[].reward_profile.budget"
+      ],
       "judge": "reward_profile.kind ≠ \"none\" 的层 budget > 0",
-      "case": "CNT-033", "counter_example": "kind 写 standard 而 budget 为 0" },
-    { "code": "CS-B18", "name": "难度—奖励同向", "phase": "B", "level": "warning", "c_items": ["C-05"],
-      "required_fields": ["floors[].reward_profile.budget", "floors[].monster_profile.density_base"],
+      "case": "CNT-033",
+      "counter_example": "kind 写 standard 而 budget 为 0"
+    },
+    {
+      "code": "CS-B18",
+      "name": "难度—奖励同向",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-05"
+      ],
+      "required_fields": [
+        "floors[].reward_profile.budget",
+        "floors[].monster_profile.density_base"
+      ],
       "judge": "更深的层 budget 不得低于更浅的层",
-      "case": "CNT-034", "counter_example": "F9 的 budget 低于 F8" },
-    { "code": "CS-B19", "name": "奖励档有效", "phase": "B", "level": "blocking", "c_items": ["C-05"],
-      "required_fields": ["floors[].reward_profile.tier", "pool_tags"],
+      "case": "CNT-034",
+      "counter_example": "F9 的 budget 低于 F8"
+    },
+    {
+      "code": "CS-B19",
+      "name": "奖励档有效",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-05"
+      ],
+      "required_fields": [
+        "floors[].reward_profile.tier",
+        "pool_tags"
+      ],
       "judge": "tier 非空，且属于全局奖励档位名册",
-      "case": "CNT-035", "counter_example": "tier 写 gold_plus" },
-    { "code": "CS-B20", "name": "商店层三件套", "phase": "B", "level": "blocking", "c_items": ["C-06"],
-      "required_fields": ["floors[].reward_profile.price_band", "floors[].reward_profile.stock_count", "floors[].reward_profile.restock"],
+      "case": "CNT-035",
+      "counter_example": "tier 写 gold_plus"
+    },
+    {
+      "code": "CS-B20",
+      "name": "商店层三件套",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-06"
+      ],
+      "required_fields": [
+        "floors[].layer_role"
+      ],
       "judge": "layer_role = service 的层：price_band > 0、stock_count ≥ 1、restock 为 bool",
-      "case": "CNT-036", "counter_example": "商店层 price_band 为 null" },
-    { "code": "CS-B21", "name": "同塔商店递增", "phase": "B", "level": "warning", "c_items": ["C-06"],
-      "required_fields": ["floors[].reward_profile.price_band"],
+      "case": "CNT-036",
+      "counter_example": "商店层 price_band 为 null"
+    },
+    {
+      "code": "CS-B21",
+      "name": "同塔商店递增",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-06"
+      ],
+      "required_fields": [
+        "floors[].layer_role"
+      ],
       "judge": "同一塔多个商店层的 price_band 随深度不下降",
-      "case": "CNT-037", "counter_example": "深层商店价格带更低" },
-    { "code": "CS-B22", "name": "首领掉落非空", "phase": "B", "level": "blocking", "c_items": ["C-07"],
-      "required_fields": ["floors[].reward_profile.boss_drop"],
+      "case": "CNT-037",
+      "counter_example": "深层商店价格带更低"
+    },
+    {
+      "code": "CS-B22",
+      "name": "首领掉落非空",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-07"
+      ],
+      "required_fields": [
+        "floors[].layer_type"
+      ],
       "judge": "layer_type = boss 的层 boss_drop 非空且含掉落物 id 与数量",
-      "case": "CNT-038", "counter_example": "boss_drop 为 null" },
-    { "code": "CS-B23", "name": "保底合法", "phase": "B", "level": "blocking", "c_items": ["C-07"],
-      "required_fields": ["floors[].reward_profile.pity_count"],
+      "case": "CNT-038",
+      "counter_example": "boss_drop 为 null"
+    },
+    {
+      "code": "CS-B23",
+      "name": "保底合法",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-07"
+      ],
+      "required_fields": [
+        "floors[].reward_profile.pity_count"
+      ],
       "judge": "为 ≥ 1 的整数",
-      "case": "CNT-039", "counter_example": "写 0" },
-    { "code": "CS-B24", "name": "池标签有效", "phase": "B", "level": "blocking", "c_items": ["C-07"],
-      "required_fields": ["pool_tags"],
+      "case": "CNT-039",
+      "counter_example": "写 0"
+    },
+    {
+      "code": "CS-B24",
+      "name": "池标签有效",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-07"
+      ],
+      "required_fields": [
+        "pool_tags"
+      ],
       "judge": "每个标签都在掉落池名册中存在",
-      "case": "CNT-040", "counter_example": "写一个不存在的标签" },
-    { "code": "CS-B25", "name": "层名唯一", "phase": "B", "level": "blocking", "c_items": ["C-08"],
-      "required_fields": ["floors[].narrative.display_name"],
+      "case": "CNT-040",
+      "counter_example": "写一个不存在的标签"
+    },
+    {
+      "code": "CS-B25",
+      "name": "层名唯一",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-08"
+      ],
+      "required_fields": [
+        "floors[].narrative.display_name"
+      ],
       "judge": "塔内所有非 null 层名互不相同",
-      "case": "CNT-041", "counter_example": "两层都叫 \"霜厅\"" },
-    { "code": "CS-B26", "name": "层名长度", "phase": "B", "level": "blocking", "c_items": ["C-08"],
-      "required_fields": ["floors[].narrative.display_name"],
+      "case": "CNT-041",
+      "counter_example": "两层都叫 \"霜厅\""
+    },
+    {
+      "code": "CS-B26",
+      "name": "层名长度",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-08"
+      ],
+      "required_fields": [
+        "floors[].narrative.display_name"
+      ],
       "judge": "≤ 8 字",
-      "case": "CNT-042", "counter_example": "写 12 个字" },
-    { "code": "CS-B27", "name": "层名不含序号", "phase": "B", "level": "blocking", "c_items": ["C-08"],
-      "required_fields": ["floors[].narrative.display_name"],
+      "case": "CNT-042",
+      "counter_example": "写 12 个字"
+    },
+    {
+      "code": "CS-B27",
+      "name": "层名不含序号",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-08"
+      ],
+      "required_fields": [
+        "floors[].narrative.display_name"
+      ],
       "judge": "不匹配 第[一二三四五六七八九十\\d]+[层阶层] / 下层 / 上层",
-      "case": "CNT-043", "counter_example": "叫 \"第三层\"" },
-    { "code": "CS-B28", "name": "层名不剧透", "phase": "B", "level": "warning", "c_items": ["C-08"],
-      "required_fields": ["floors[].narrative.display_name"],
+      "case": "CNT-043",
+      "counter_example": "叫 \"第三层\""
+    },
+    {
+      "code": "CS-B28",
+      "name": "层名不剧透",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-08"
+      ],
+      "required_fields": [
+        "floors[].narrative.display_name"
+      ],
       "judge": "不含 宝物 / 宝藏 / 宝箱 / 金库 / 商店 等词",
-      "case": "CNT-044", "counter_example": "叫 \"宝物库\"" },
-    { "code": "CS-B29", "name": "铭文长度", "phase": "B", "level": "warning", "c_items": ["C-08"],
-      "required_fields": ["floors[].narrative.epigraph"],
+      "case": "CNT-044",
+      "counter_example": "叫 \"宝物库\""
+    },
+    {
+      "code": "CS-B29",
+      "name": "铭文长度",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-08"
+      ],
+      "required_fields": [
+        "floors[].narrative.epigraph"
+      ],
       "judge": "铭文非 null 时 ≤ 24 字",
-      "case": "CNT-045", "counter_example": "写 40 字" },
-    { "code": "CS-B30", "name": "禁忌非空", "phase": "B", "level": "blocking", "c_items": ["C-09"],
-      "required_fields": ["narrative.taboos"],
+      "case": "CNT-045",
+      "counter_example": "写 40 字"
+    },
+    {
+      "code": "CS-B30",
+      "name": "禁忌非空",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-09"
+      ],
+      "required_fields": [
+        "narrative.taboos"
+      ],
       "judge": "至少 1 条",
-      "case": "CNT-046", "counter_example": "taboos 为空数组" },
-    { "code": "CS-B31", "name": "禁忌可检索", "phase": "B", "level": "blocking", "c_items": ["C-09"],
-      "required_fields": ["narrative.taboos"],
+      "case": "CNT-046",
+      "counter_example": "taboos 为空数组"
+    },
+    {
+      "code": "CS-B31",
+      "name": "禁忌可检索",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-09"
+      ],
+      "required_fields": [
+        "narrative.taboos"
+      ],
       "judge": "每条 ≥ 2 字，且不含否定词",
-      "case": "CNT-047", "counter_example": "写 \"不要很丑\"" },
-    { "code": "CS-B32", "name": "母题非空", "phase": "B", "level": "blocking", "c_items": ["C-09"],
-      "required_fields": ["floors[].narrative.motif"],
+      "case": "CNT-047",
+      "counter_example": "写 \"不要很丑\""
+    },
+    {
+      "code": "CS-B32",
+      "name": "母题非空",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-09"
+      ],
+      "required_fields": [
+        "floors[].narrative.motif"
+      ],
       "judge": "每层 motif 非空",
-      "case": "CNT-048", "counter_example": "某层 motif 为 null" },
-    { "code": "CS-C02", "name": "禁忌未被违反", "phase": "C", "level": "warning", "c_items": ["C-09"],
-      "required_fields": ["narrative.taboos"],
+      "case": "CNT-048",
+      "counter_example": "某层 motif 为 null"
+    },
+    {
+      "code": "CS-C02",
+      "name": "禁忌未被违反",
+      "phase": "C",
+      "level": "warning",
+      "c_items": [
+        "C-09"
+      ],
+      "required_fields": [
+        "narrative.taboos"
+      ],
       "judge": "产物中不出现 taboo 声明的元素",
-      "case": "CNT-055", "counter_example": "生成结果出现 \"活火\"" },
-    { "code": "CS-B33", "name": "POI 数量区间", "phase": "B", "level": "blocking", "c_items": ["C-10"],
-      "required_fields": ["floors[].poi_profile.count"],
+      "case": "CNT-055",
+      "counter_example": "生成结果出现 \"活火\"",
+      "requires_artifact": true
+    },
+    {
+      "code": "CS-B33",
+      "name": "POI 数量区间",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-10"
+      ],
+      "required_fields": [
+        "floors[].poi_profile.count"
+      ],
       "judge": "count[0] ≤ count[1] 且 count[0] ≥ 0",
-      "case": "CNT-049", "counter_example": "写成 [6, 3]" },
-    { "code": "CS-B34", "name": "强制 POI 可解析", "phase": "B", "level": "blocking", "c_items": ["C-10"],
-      "required_fields": ["floors[].poi_profile.forced[].type", "poi_drop_map"],
+      "case": "CNT-049",
+      "counter_example": "写成 [6, 3]"
+    },
+    {
+      "code": "CS-B34",
+      "name": "强制 POI 可解析",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-10"
+      ],
+      "required_fields": [
+        "floors[].poi_profile.forced[].type",
+        "poi_drop_map"
+      ],
       "empty_is_skip": false,
       "judge": "forced 中每个 type 都是 poi_drop_map 的键",
-      "case": "CNT-050", "counter_example": "forced 写 treasure 但 map 里没有该键" },
-    { "code": "CS-B35", "name": "POI 掉落非空", "phase": "B", "level": "blocking", "c_items": ["C-10"],
-      "required_fields": ["poi_drop_map"],
+      "case": "CNT-050",
+      "counter_example": "forced 写 treasure 但 map 里没有该键"
+    },
+    {
+      "code": "CS-B35",
+      "name": "POI 掉落非空",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-10"
+      ],
+      "required_fields": [
+        "poi_drop_map"
+      ],
       "judge": "每个映射值含非空掉落物 id 与正数量",
-      "case": "CNT-051", "counter_example": "映射值为空对象" },
-    { "code": "CS-B36", "name": "POI 区分度", "phase": "B", "level": "warning", "c_items": ["C-10"],
-      "required_fields": ["poi_drop_map"],
+      "case": "CNT-051",
+      "counter_example": "映射值为空对象"
+    },
+    {
+      "code": "CS-B36",
+      "name": "POI 区分度",
+      "phase": "B",
+      "level": "warning",
+      "c_items": [
+        "C-10"
+      ],
+      "required_fields": [
+        "poi_drop_map"
+      ],
       "judge": "不同 POI 类型的掉落物不完全相同",
-      "case": "CNT-052", "counter_example": "所有 POI 都给 gold" },
-    { "code": "CS-B37", "name": "断言可解析到掉落物", "phase": "B", "level": "blocking", "c_items": ["C-10"],
-      "required_fields": ["floors[].assertions[]", "poi_drop_map"],
+      "case": "CNT-052",
+      "counter_example": "所有 POI 都给 gold"
+    },
+    {
+      "code": "CS-B37",
+      "name": "断言可解析到掉落物",
+      "phase": "B",
+      "level": "blocking",
+      "c_items": [
+        "C-10"
+      ],
+      "required_fields": [
+        "floors[].assertions[]",
+        "poi_drop_map"
+      ],
       "judge": "每条 poi_present 断言的 type 都能在 poi_drop_map 中找到",
-      "case": "CNT-053", "counter_example": "断言 shrine 但 map 无 shrine 键" }
-  ]
+      "case": "CNT-053",
+      "counter_example": "断言 shrine 但 map 无 shrine 键"
+    }
+  ],
+  "artifact_contract": {
+    "schema": "mapgen.generated/1.0",
+    "note": "阶段 C 门禁输入：--artifact 指向生成产物摘要；缺省时 CS-C01/CS-C02 记 SKIP（数据缺失），不判通过",
+    "fields": {
+      "floors[].floor_index": "与内容规格层号一致",
+      "floors[].branch_id": "与内容规格支线 id 一致（主线为 main）",
+      "floors[].monster_total": "该层实际怪物总数",
+      "floors[].elite_total": "该层实际精英数",
+      "taboo_audit[].taboo": "逐字等于内容规格 tower.narrative.taboos 的条目",
+      "taboo_audit[].checked": "人工/工具是否已完成抽检（false 视为未核对）",
+      "taboo_audit[].violations": "抽检发现的违规元素列表，空数组即无违规"
+    }
+  }
 }
