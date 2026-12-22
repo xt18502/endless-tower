@@ -119,7 +119,7 @@
 | --- | --- | --- | --- | --- |
 | 8001 | CharacterGrowthService | 角色等级、属性、成长 | `player_character` | `character_growth.proto` |
 | 8002 | SkillSystemService | 技能体系 + **技能共鸣**（原 8004 职责） | `player_skills`、`player_proficiency`、`player_resonance` | `skill_system.proto`（扩展共鸣 RPC） |
-| 8003 | TowerClimbService | 塔目录、进度、队伍/运行编排、**塔前匹配池（`MatchmakingModule`）**、DS 控制面、结算编排、**拉黑名单** | `player_tower_progress`、`tower_run`、`player_blocklist` 等 | `tower_climb.proto`、`session.proto`（新增，含 `MatchmakingService`） |
+| 8003 | TowerClimbService | 塔目录、进度、队伍/运行编排、**塔前匹配池（`MatchmakingModule`）**、DS 控制面、结算编排、**拉黑名单** | `player_tower_progress`、`tower_run`、`player_blocklist` 等 | `tower_climb.proto`（含 `MatchmakingService` 与拉黑）、`session.proto`（新增，PartyService/RunControlService） |
 | 8004 | **ItemService** | 背包/装备、道具实例（塔之石/碎片/消耗品/塔门碎片/**三类材料**）、邮件/流水、掉落快照（含个人掉落）、结算入库 | `item_instance`、`item_ledger`、`item_drop_snapshot`、`item_mail`、`mail_attachment`、`tower_gate_unlock`（新增方案） | `item.proto`（新增） |
 | 8005 | SeasonService | 赛季、无限塔开关、主榜/周榜、归档、**赛季材料产出对账** | `season_*`、周榜表、`season_material_grant` | `season.proto` |
 | 8006 | **CosmeticService** | Steam 外观库存与市场：外观目录、Steam Inventory 发放/撤销、市场成交对账、退款同步；**不做玩家交易** | `cosmetic_catalog`、`cosmetic_inventory`、`cosmetic_grant`、`market_reconciliation`（新增方案） | `cosmetic.proto`（新增，替代 `trading.proto`） |
@@ -129,7 +129,7 @@
 **边界原则**：
 
 - 8003 是 Run 状态与层进度的唯一所有者；8004 是道具实例的唯一写入方；8005 是榜单的唯一写入方；8008 只做审计、资格与举报受理，不写战斗/道具事实，也不写匹配队列。
-- 匹配池在 8003 进程内，Redis 权威；8008 只写 `matchmaking_restriction`，8003 只读执行；拉黑名单归 8003。
+- 匹配池在 8003 进程内，Redis 权威；8008 只写 `matchmaking_restriction`，8003 只读执行；拉黑名单归 8003。**匹配 4 RPC 属 `MatchmakingService`，与 `TowerClimbService` 同进程同端口 8003**；不新增进程/端口。
 - 8006 是 Steam Inventory / MicroTxn / 退款回调的唯一调用方；8007 只管登录、好友、Lobby 与成就，不碰库存，也不代提交举报。
 - **不做聊天/公会/语音服务（D-COMM-01）**：不新增聊天进程与聊天 proto；不做世界频道、公会、内置语音与游戏内私聊；沟通只到当前 Run 的队伍文字通道 + 快捷标记与表情；队伍消息不落持久库（Redis 短存 30 分钟用于重连）。
 - **8004 与 8006 不互写对方物品**：游戏内道具归 8004（MySQL 权威），外观归 8006（Steam Inventory 权威）；跨域只能由 8003 编排。
@@ -147,8 +147,8 @@
 | `Server/Common/proto/skill_resonance.proto` | 8004 改名后不再由 8004 提供 | 归档；共鸣 RPC 迁入 `skill_system.proto`，旧调用方按版本兼容窗口切换 |
 | 新增 `item.proto` | 8004 新契约 | 由联机增补 §6.2 定义；`ItemService` 提供背包/装备/个人掉落快照/结算入库/回滚/邮件/塔门碎片/流水 |
 | `item.proto` 掉落表档位规则 | P-14：蓝 300bp、紫 120bp 整石；金/红整石=0 | `LootEntry` 加 `tier`/`whole_stone_rate_bp`/`whole_stone_allowed`/`pity_pool`；快照带 `tier_rules[]`；加法；金红整石为硬拒绝 |
-| `session.proto` 匹配 service | 塔前匹配归 8003 | 新增 `MatchmakingService`（`EnqueueMatch`/`CancelMatch`/`GetMatchStatus`/`ExtendMatch`）与 `MatchTicket`；同进程/端口 |
-| `session.proto` 拉黑 | 8003 持有拉黑名单 | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist`；加法 |
+| `tower_climb.proto` 匹配 service | 塔前匹配归 8003 | 新增 `MatchmakingService`（`CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound`）与 `MatchTicket`；**与 `TowerClimbService` 同进程同端口 8003** |
+| `tower_climb.proto` 拉黑 | 8003 持有拉黑名单 | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist`；加法 |
 | `anti_cheat.proto` 举报 | 8008 受理、证据、冷却 | `SubmitReport`/`GetReportStatus`/`SubmitAppeal`；`MatchmakingRestriction`；加法 |
 | `item.proto` 三类材料 | 独立材料页、赛季材料过期 | `ItemType` 加 3 值；`ItemStack` 加 `container`/`expires_at`/`season_id`；`ConsumeItems`；加枚举/字段/RPC |
 | `skill_system.proto` | 增加共鸣相关 RPC/字段 | 加法扩展；旧 `skill_resonance.proto` 调用方在窗口期内由 8002 兼容或网关转发 |
@@ -184,7 +184,7 @@
 | M-V2-08 | 8006 身份切换：配置/常量/CMake/部署名从 `TradingService` 改为 `CosmeticService`；端口保持 8006；Steam Inventory 沙箱联调 | 配置/常量/CMake/部署清单、Steamworks 配置 | M-V2-07 | 8006 健康检查为 CosmeticService；端口未变；沙箱外观发放幂等 | 回切旧配置与 8006=Trading 镜像；外观掉落暂停进 outbox |
 | M-V2-09 | 关闭旧 `trading.proto` 兼容窗口；外观掉落、市场对账、退款撤销上线；客服口径切换到 Steam 记录 | 网关、监控、运营文档 | M-V2-08 + 一个赛季 | 无旧交易调用；镜像一致率 100%；退款可追溯；无玩家交易入口 | 停外观掉落与对账；已发放外观保留，不回滚 |
 | M-V2-10 | 三类材料：`item_type` 加 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`；`item_instance` 加 `container`/`season_id`/`expires_at`；`ConsumeItems`；8001 突破、8002 变体、8005 赛季材料 | `item.proto`、8004/8001/8002/8005 | M-V2-06 | 材料页独立；堆叠 999；突破必成；秘典每层 ≤1；赛季材料 20/5 且到期 | 停材料发放；已发放保留 |
-| M-V2-11 | 塔前匹配：8003 `MatchmakingModule` + `MatchmakingService` + Redis 队列 + `player_blocklist`/`BlockPlayer` | `session.proto`、8003 | M-V2-10、M2/M3 | 满员才开；DLC/无限塔不入队；重启可恢复；不降人数 | 关闭匹配，回邀请制；队列只读 |
+| M-V2-11 | 塔前匹配：8003 `MatchmakingModule` + `MatchmakingService` + Redis 队列 + `player_blocklist`/`BlockPlayer` | `tower_climb.proto`、8003 | M-V2-10、M2/M3 | 满员才开；DLC/无限塔不入队；重启可恢复；不降人数 | 关闭匹配，回邀请制；队列只读 |
 | M-V2-12 | 举报与冷却：8008 `SubmitReport`/`GetReportStatus`/`SubmitAppeal` + `report_ticket`/`report_evidence`/`matchmaking_restriction`；8003 只读冷却 | `anti_cheat.proto`、8008、8003 | M-V2-11 | 三入口统一；证据取 DS 事件流；仅挂机/掉线自动冷却；7 天申诉 | 停自动冷却，保留人工受理 |
 
 **顺序理由**：

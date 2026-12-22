@@ -1504,8 +1504,8 @@ sequenceDiagram
 | `trading.proto` | 退役 | 不再提供挂单/成交/玩家交易 RPC | 冻结新增调用方；一个赛季兼容窗口后归档 |
 | `skill_system.proto` | 扩展 8002 技能/共鸣/组合技/战斗规则 | `GetSkillConfig`、`GetResonanceConfig`、`GetComboConfig`、`GetCombatRules`、`ValidateLoadout`、`ResolveCombatSettlement`；旧共鸣 RPC 保留兼容窗口 | 加法；8002 成为配置与赛后结算权威 |
 | `anti_cheat.proto` | 扩展 | `ReportRunSummary`、`CheckRunEligibility`、`ReportCombatMetrics`、`CombatReplay`（含 `combat_digest`/`combo_summary`/`events[]`） | 加法；仅 DS/8003 上报 |
-| `session.proto` | 塔前匹配（8003 内新 service） | `MatchmakingService`：`EnqueueMatch`、`CancelMatch`、`GetMatchStatus`、`ExtendMatch`；`MatchTicket{party_id, leader_steam_id, tower_id, mode, tier, party_size, start_floor, state, lease_expires_at}` | 同 8003 进程/端口；无限塔与 DLC 塔不入队 |
-| `session.proto` | 拉黑名单（8003） | `BlockPlayer`、`UnblockPlayer`、`GetBlocklist`；`BlockEntry{target_steam_id, created_at, source}` | 加法；上限 200 |
+| `tower_climb.proto` | 塔前匹配（8003 内新 service） | `MatchmakingService`：`CreateMatchTicket`、`CancelMatchTicket`、`GetMatchStatus`、`RespondMatchFound`；`MatchTicket{party_id, leader_steam_id, tower_id, mode, tier, party_size, start_floor, state, lease_expires_at}` | 同 8003 进程/端口；`MatchmakingService` 与 `TowerClimbService` 同进程同端口 8003；无限塔与 DLC 塔不入队 |
+| `tower_climb.proto` | 拉黑名单（8003） | `BlockPlayer`、`UnblockPlayer`、`GetBlocklist`；`BlockEntry{target_steam_id, created_at, source}` | 加法；上限 200 |
 | `tower_climb.proto` | 匹配结果下发 | `MatchFound{run_id, join_ticket, roster_hash, matched_at}` | 加法 |
 | `anti_cheat.proto` | 举报受理 | `SubmitReport{reporter_steam_id, target_steam_id, category, source_ui, run_id, floor_index, note}`、`GetReportStatus`、`SubmitAppeal` | 加法；证据服务端取，不接受客户端录像/文件 |
 | `anti_cheat.proto` | 匹配冷却 | `MatchmakingRestriction{steam_id, reason, expires_at, source_report_id}` | 加法；8008 写、8003 只读 |
