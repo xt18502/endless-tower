@@ -126,8 +126,12 @@ message SubmitAppealResponse {
     string appeal_id = 2;
 }
 // ===== 8008 管理面增量（2026-12-22，D-ADMIN-8008-01）=====
-// 管理面：只允许运营后台调用。gRPC metadata 必须带 x-admin-token 且来源 IP 命中白名单，
-// 二者缺一即拒：token 缺失/错误 → ADMIN_AUTH_FAILED(-38)，IP 未命中 → ADMIN_IP_NOT_ALLOWED(-39)，
+// 管理面：只允许运营后台调用。gRPC metadata 必须带 x-admin-token（token 校验）
+// 且来源 IP 命中白名单，二者缺一即拒：
+//   token 缺失/错误/过期/权限范围不符 → ADMIN_AUTH_FAILED(-38)
+//   来源 IP 未命中白名单              → ADMIN_IP_NOT_ALLOWED(-39)
+// 其余管理面错误码：TICKET_NOT_FOUND(-40)、TICKET_STATE_CONFLICT(-41)、
+// PUNISHMENT_CONFLICT(-42)、IDEMPOTENCY_CONFLICT(-43)。
 // 客户端与服务间调用一律拒绝（INSUFFICIENT_PERMISSIONS=-10）。
 service AntiCheatAdminService {
     rpc UpdateReportTicketStatus (UpdateReportTicketStatusRequest) returns (UpdateReportTicketStatusResponse);
