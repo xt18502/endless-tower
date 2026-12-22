@@ -1,4 +1,5 @@
 #include "SkillSystemServiceImpl.h"
+#include "VariantTypes.h"
 #include "SkillManager.h"
 #include "SkillProficiencyManager.h"
 #include "../../../Common/include/Logger.h"
@@ -8,14 +9,24 @@ SkillSystemServiceImpl::SkillSystemServiceImpl()
 {
 }
 
+SkillSystemServiceImpl::SkillSystemServiceImpl(
+    std::shared_ptr<ISkillVariantRepository> variant_repository,
+    std::shared_ptr<IItemConsumer> item_consumer,
+    std::shared_ptr<VariantCatalog> variant_catalog)
+    : variant_repository_(std::move(variant_repository)),
+      item_consumer_(std::move(item_consumer)),
+      variant_catalog_(std::move(variant_catalog))
+{
+}
+
 SkillSystemServiceImpl::~SkillSystemServiceImpl()
 {
 }
 
 grpc::Status SkillSystemServiceImpl::GetPlayerSkills(
     grpc::ServerContext* context,
-    const ::GetPlayerSkillsRequest* request,
-    ::GetPlayerSkillsResponse* response)
+    const ::SkillSystemService::GetPlayerSkillsRequest* request,
+    ::SkillSystemService::GetPlayerSkillsResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -39,8 +50,8 @@ grpc::Status SkillSystemServiceImpl::GetPlayerSkills(
 
 grpc::Status SkillSystemServiceImpl::EquipSkill(
     grpc::ServerContext* context,
-    const ::EquipSkillRequest* request,
-    ::EquipSkillResponse* response)
+    const ::SkillSystemService::EquipSkillRequest* request,
+    ::SkillSystemService::EquipSkillResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t skill_id = request->skill_id();
@@ -62,8 +73,8 @@ grpc::Status SkillSystemServiceImpl::EquipSkill(
 
 grpc::Status SkillSystemServiceImpl::UpgradeSkill(
     grpc::ServerContext* context,
-    const ::UpgradeSkillRequest* request,
-    ::UpgradeSkillResponse* response)
+    const ::SkillSystemService::UpgradeSkillRequest* request,
+    ::SkillSystemService::UpgradeSkillResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t skill_id = request->skill_id();
@@ -78,8 +89,8 @@ grpc::Status SkillSystemServiceImpl::UpgradeSkill(
 
 grpc::Status SkillSystemServiceImpl::UpdateProficiency(
     grpc::ServerContext* context,
-    const ::UpdateProficiencyRequest* request,
-    ::UpdateProficiencyResponse* response)
+    const ::SkillSystemService::UpdateProficiencyRequest* request,
+    ::SkillSystemService::UpdateProficiencyResponse* response)
 {
     uint64_t steam_id = request->steam_id();
     uint32_t skill_id = request->skill_id();
@@ -108,8 +119,8 @@ grpc::Status SkillSystemServiceImpl::UpdateProficiency(
 
 grpc::Status SkillSystemServiceImpl::GetSkillInfo(
     grpc::ServerContext* context,
-    const ::GetSkillInfoRequest* request,
-    ::GetSkillInfoResponse* response)
+    const ::SkillSystemService::GetSkillInfoRequest* request,
+    ::SkillSystemService::GetSkillInfoResponse* response)
 {
     uint32_t skill_id = request->skill_id();
 
@@ -128,5 +139,75 @@ grpc::Status SkillSystemServiceImpl::GetSkillInfo(
     response->set_rarity(static_cast<uint32_t>(skill_data->rarity));
     response->set_base_effect(skill_data->base_effect);
 
+    return grpc::Status::OK;
+}
+grpc::Status SkillSystemServiceImpl::UnlockVariant(
+    grpc::ServerContext* context,
+    const ::SkillSystemService::UnlockVariantRequest* request,
+    ::SkillSystemService::UnlockVariantResponse* response)
+{
+    (void)context;
+    if (!variant_repository_ || !item_consumer_)
+    {
+        LOG_ERROR("UnlockVariant unavailable: dependencies not wired");
+        response->set_error_code(ErrorCode::SERVICE_UNAVAILABLE);
+        return grpc::Status::OK;
+    }
+
+    if (request->steam_id() == 0 || request->skill_id() == 0 || request->variant_id() == 0 ||
+        request->idempotency_key().empty() || request->idempotency_key().size() > 96)
+    {
+        response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    // 已解锁直接返回（幂等，不重复扣材料）
+    if (variant_repository_->IsUnlocked(request->steam_id(), request->skill_id(),
+                                        request->variant_id()))
+    {
+        response->set_error_code(ErrorCode::SUCCESS);
+        response->set_unlocked(true);
+        response->set_unlocked_variant_count(variant_repository_->CountUnlocked(request->steam_id()));
+        return grpc::Status::OK;
+    }
+
+    // 赛季变体判定：优先读变体配置，配置缺失或未收录时回退 variant_id >= 1000
+    const bool season = variant_catalog_ ? variant_catalog_->IsSeasonVariant(request->variant_id())
+                                         : IsSeasonVariant(request->variant_id());
+    const ConsumeLine line = season
+                                 ? ConsumeLine{VARIANT_SEASON_MATERIAL_ITEM_ID,
+                                               VARIANT_SEASON_MATERIAL_COST}
+                                 : ConsumeLine{VARIANT_SKILL_TOME_ITEM_ID, VARIANT_SKILL_TOME_COST};
+
+    std::string detail;
+    const int32_t consume_error =
+        item_consumer_->Consume(request->steam_id(), {line}, 2 /*CONSUME_REASON_VARIANT_UNLOCK*/,
+                                "variant:" + request->idempotency_key(), &detail);
+    if (consume_error != 0)
+    {
+        response->set_error_code(consume_error);
+        response->set_unlocked(false);
+        LOG_WARN("UnlockVariant consume failed: steam_id={}, skill_id={}, variant_id={}, error={}, "
+                 "detail={}",
+                 request->steam_id(), request->skill_id(), request->variant_id(), consume_error,
+                 detail);
+        return grpc::Status::OK;
+    }
+
+    if (!variant_repository_->Unlock(request->steam_id(), request->skill_id(),
+                                     request->variant_id()))
+    {
+        response->set_error_code(ErrorCode::DATABASE_ERROR);
+        response->set_unlocked(false);
+        return grpc::Status::OK;
+    }
+
+    response->set_error_code(ErrorCode::SUCCESS);
+    response->set_unlocked(true);
+    response->set_unlocked_variant_count(variant_repository_->CountUnlocked(request->steam_id()));
+
+    LOG_INFO("UnlockVariant: steam_id={}, skill_id={}, variant_id={}, season={}, item={}x{}, count={}",
+             request->steam_id(), request->skill_id(), request->variant_id(), season, line.item_id,
+             line.count, response->unlocked_variant_count());
     return grpc::Status::OK;
 }

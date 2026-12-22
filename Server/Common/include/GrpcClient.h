@@ -1,6 +1,6 @@
 #pragma once
 
-#include <grpc++/grpc++.h>
+#include <grpcpp/grpcpp.h>
 #include <memory>
 #include <string>
 #include <functional>
@@ -11,11 +11,11 @@ public:
     GrpcClient(const std::string& target);
     ~GrpcClient();
 
-    std::unique_ptr<grpc::Channel> GetChannel();
+    std::shared_ptr<grpc::Channel> GetChannel();
     void Shutdown();
 
 private:
-    std::unique_ptr<grpc::Channel> channel_;
+    std::shared_ptr<grpc::Channel> channel_;
     std::string target_;
 };
 

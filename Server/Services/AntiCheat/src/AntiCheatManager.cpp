@@ -3,6 +3,7 @@
 #include "../../../Common/include/Logger.h"
 #include "../../../Common/include/DatabasePool.h"
 #include <sstream>
+#include "../../../Common/include/CommonDef.h"
 
 AntiCheatManager& AntiCheatManager::Instance()
 {

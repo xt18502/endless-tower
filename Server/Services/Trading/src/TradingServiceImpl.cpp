@@ -13,8 +13,8 @@ TradingServiceImpl::~TradingServiceImpl()
 
 grpc::Status TradingServiceImpl::CreateListing(
     grpc::ServerContext* context,
-    const ::CreateListingRequest* request,
-    ::CreateListingResponse* response)
+    const ::TradingService::CreateListingRequest* request,
+    ::TradingService::CreateListingResponse* response)
 {
     uint64_t seller_id = request->seller_id();
     uint32_t item_id = request->item_id();
@@ -38,8 +38,8 @@ grpc::Status TradingServiceImpl::CreateListing(
 
 grpc::Status TradingServiceImpl::CancelListing(
     grpc::ServerContext* context,
-    const ::CancelListingRequest* request,
-    ::CancelListingResponse* response)
+    const ::TradingService::CancelListingRequest* request,
+    ::TradingService::CancelListingResponse* response)
 {
     uint64_t listing_id = request->listing_id();
     uint64_t seller_id = request->seller_id();
@@ -60,8 +60,8 @@ grpc::Status TradingServiceImpl::CancelListing(
 
 grpc::Status TradingServiceImpl::GetListings(
     grpc::ServerContext* context,
-    const ::GetListingsRequest* request,
-    ::GetListingsResponse* response)
+    const ::TradingService::GetListingsRequest* request,
+    ::TradingService::GetListingsResponse* response)
 {
     LOG_INFO("GetListings request");
 
@@ -83,8 +83,8 @@ grpc::Status TradingServiceImpl::GetListings(
 
 grpc::Status TradingServiceImpl::PurchaseItem(
     grpc::ServerContext* context,
-    const ::PurchaseItemRequest* request,
-    ::PurchaseItemResponse* response)
+    const ::TradingService::PurchaseItemRequest* request,
+    ::TradingService::PurchaseItemResponse* response)
 {
     uint64_t listing_id = request->listing_id();
     uint64_t buyer_id = request->buyer_id();

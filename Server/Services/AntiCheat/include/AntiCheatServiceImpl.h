@@ -1,32 +1,52 @@
 #pragma once
 
-#include <grpc++/grpc++.h>
-#include <memory>
-#include <string>
+#include "anti_cheat.grpc.pb.h"
 
-class AntiCheatServiceImpl final : public ::AntiCheatService::Service
+#include "IReportRepository.h"
+
+#include <memory>
+
+class AntiCheatServiceImpl final : public ::AntiCheatService::AntiCheatService::Service
 {
 public:
-    AntiCheatServiceImpl();
+    explicit AntiCheatServiceImpl(std::shared_ptr<IReportRepository> report_repository);
     ~AntiCheatServiceImpl() override;
 
     grpc::Status ReportPlayerAction(
         grpc::ServerContext* context,
-        const ::ReportPlayerActionRequest* request,
-        ::ReportPlayerActionResponse* response) override;
+        const ::AntiCheatService::ReportPlayerActionRequest* request,
+        ::AntiCheatService::ReportPlayerActionResponse* response) override;
 
     grpc::Status CheckPlayerStatus(
         grpc::ServerContext* context,
-        const ::CheckPlayerStatusRequest* request,
-        ::CheckPlayerStatusResponse* response) override;
+        const ::AntiCheatService::CheckPlayerStatusRequest* request,
+        ::AntiCheatService::CheckPlayerStatusResponse* response) override;
 
     grpc::Status ReportCheater(
         grpc::ServerContext* context,
-        const ::ReportCheaterRequest* request,
-        ::ReportCheaterResponse* response) override;
+        const ::AntiCheatService::ReportCheaterRequest* request,
+        ::AntiCheatService::ReportCheaterResponse* response) override;
 
     grpc::Status GetViolationRecords(
         grpc::ServerContext* context,
-        const ::GetViolationRecordsRequest* request,
-        ::GetViolationRecordsResponse* response) override;
+        const ::AntiCheatService::GetViolationRecordsRequest* request,
+        ::AntiCheatService::GetViolationRecordsResponse* response) override;
+
+    grpc::Status SubmitReport(
+        grpc::ServerContext* context,
+        const ::AntiCheatService::SubmitReportRequest* request,
+        ::AntiCheatService::SubmitReportResponse* response) override;
+
+    grpc::Status GetReportStatus(
+        grpc::ServerContext* context,
+        const ::AntiCheatService::GetReportStatusRequest* request,
+        ::AntiCheatService::GetReportStatusResponse* response) override;
+
+    grpc::Status SubmitAppeal(
+        grpc::ServerContext* context,
+        const ::AntiCheatService::SubmitAppealRequest* request,
+        ::AntiCheatService::SubmitAppealResponse* response) override;
+
+private:
+    std::shared_ptr<IReportRepository> report_repository_;
 };

@@ -12,51 +12,63 @@ bool RedisPool::Initialize(const std::string& host, uint16_t port, const std::st
 {
     host_ = host;
     port_ = port;
+    pool_size_ = pool_size;
 
-    sw::redis::RedisPool::options options;
+    sw::redis::ConnectionOptions options;
     options.host = host;
     options.port = port;
+    options.db = db;
     if (!password.empty())
     {
         options.password = password;
     }
-    options.db = db;
-    options.pool_size = pool_size;
 
-    pool_ = new sw::redis::RedisPool(options);
+    std::lock_guard<std::mutex> lock(mutex_);
+    connections_.clear();
 
     try
     {
-        auto redis = pool_->get();
-        redis.ping();
-        LOG_INFO("Redis connection established");
-        return true;
+        for (uint32_t i = 0; i < pool_size_; ++i)
+        {
+            auto conn = std::make_shared<sw::redis::Redis>(options);
+            conn->ping();
+            connections_.push_back(conn);
+        }
+        LOG_INFO("Redis pool initialized with {} connections", connections_.size());
+        return !connections_.empty();
     }
     catch (const std::exception& e)
     {
-        LOG_ERROR("Failed to connect to Redis: {}", e.what());
+        connections_.clear();
+        LOG_WARN("Failed to connect to Redis {}:{}: {}", host, port, e.what());
         return false;
     }
 }
 
 void RedisPool::Shutdown()
 {
-    if (pool_)
-    {
-        delete pool_;
-        pool_ = nullptr;
-    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    connections_.clear();
     LOG_INFO("Redis pool shutdown");
 }
 
 std::shared_ptr<sw::redis::Redis> RedisPool::GetConnection()
 {
-    if (!pool_) return nullptr;
-    return std::make_shared<sw::redis::Redis>(pool_->get());
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (connections_.empty()) return nullptr;
+    auto conn = connections_.back();
+    connections_.pop_back();
+    return conn;
 }
 
 void RedisPool::ReturnConnection(std::shared_ptr<sw::redis::Redis> conn)
 {
+    if (!conn) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (connections_.size() < pool_size_)
+    {
+        connections_.push_back(std::move(conn));
+    }
 }
 
 bool RedisPool::Set(const std::string& key, const std::string& value)
@@ -238,5 +250,54 @@ long long RedisPool::IncrBy(const std::string& key, long long increment)
     {
         LOG_ERROR("Redis IncrBy error: {}", e.what());
         return 0;
+    }
+}
+
+bool RedisPool::ZAdd(const std::string& key, double score, const std::string& member)
+{
+    try
+    {
+        auto conn = GetConnection();
+        if (!conn) return false;
+        conn->zadd(key, member, score);
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        LOG_ERROR("Redis ZAdd error: {}", e.what());
+        return false;
+    }
+}
+
+std::vector<std::string> RedisPool::ZRange(const std::string& key, long long start, long long stop)
+{
+    std::vector<std::string> result;
+    try
+    {
+        auto conn = GetConnection();
+        if (!conn) return result;
+        conn->zrange(key, start, stop, std::back_inserter(result));
+    }
+    catch (const std::exception& e)
+    {
+        LOG_ERROR("Redis ZRange error: {}", e.what());
+    }
+    return result;
+}
+
+std::optional<long long> RedisPool::ZRank(const std::string& key, const std::string& member)
+{
+    try
+    {
+        auto conn = GetConnection();
+        if (!conn) return std::nullopt;
+        auto rank = conn->zrank(key, member);
+        if (rank) return *rank;
+        return std::nullopt;
+    }
+    catch (const std::exception& e)
+    {
+        LOG_ERROR("Redis ZRank error: {}", e.what());
+        return std::nullopt;
     }
 }

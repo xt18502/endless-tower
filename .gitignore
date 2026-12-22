@@ -22,3 +22,8 @@ $RECYCLE.BIN/
 
 # Windows shortcuts
 *.lnk
+
+# 服务器构建与运行产物
+Server/build/
+Server/logs/
+Server/run/

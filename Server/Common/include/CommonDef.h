@@ -2,31 +2,18 @@
 
 #include <string>
 #include <cstdint>
+#include <chrono>
 
 constexpr const char* SERVICE_NAME = "EndlessTowerServer";
 constexpr uint16_t SERVICE_VERSION = 100;
-
-namespace ErrorCode
-{
-    constexpr int32_t SUCCESS = 0;
-    constexpr int32_t FAILED = -1;
-    constexpr int32_t INVALID_PARAMETER = -2;
-    constexpr int32_t DATABASE_ERROR = -3;
-    constexpr int32_t REDIS_ERROR = -4;
-    constexpr int32_t RPC_ERROR = -5;
-    constexpr int32_t UNAUTHORIZED = -6;
-    constexpr int32_t SERVICE_UNAVAILABLE = -7;
-    constexpr int32_t INVALID_REQUEST = -8;
-    constexpr int32_t RESOURCE_NOT_FOUND = -9;
-    constexpr int32_t INSUFFICIENT_PERMISSIONS = -10;
-}
 
 namespace ServicePort
 {
     constexpr uint16_t CHARACTER_GROWTH = 8001;
     constexpr uint16_t SKILL_SYSTEM = 8002;
     constexpr uint16_t TOWER_CLIMB = 8003;
-    constexpr uint16_t SKILL_RESONANCE = 8004;
+    // V2：8004 由 SkillResonanceService 改为 ItemService，共鸣 RPC 由 8002 提供
+    constexpr uint16_t ITEM = 8004;
     constexpr uint16_t SEASON = 8005;
     constexpr uint16_t TRADING = 8006;
     constexpr uint16_t STEAM = 8007;
@@ -42,3 +29,10 @@ struct PlayerSession
     uint64_t login_time;
 };
 #pragma pack(pop)
+
+// 秒级 Unix 时间戳，供各服务的持久化逻辑复用
+inline uint64_t GetCurrentTimestamp()
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+}

@@ -1,0 +1,8 @@
+{
+  "variants": [
+    { "variant_id": 3, "season_id": null },
+    { "variant_id": 4, "season_id": null },
+    { "variant_id": 1001, "season_id": 1 },
+    { "variant_id": 1002, "season_id": 1 }
+  ]
+}

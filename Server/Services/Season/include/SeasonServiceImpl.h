@@ -1,10 +1,10 @@
 #pragma once
 
-#include <grpc++/grpc++.h>
+#include "season.grpc.pb.h"
 #include <memory>
 #include <string>
 
-class SeasonServiceImpl final : public ::SeasonService::Service
+class SeasonServiceImpl final : public ::SeasonService::SeasonService::Service
 {
 public:
     SeasonServiceImpl();
@@ -12,21 +12,21 @@ public:
 
     grpc::Status GetCurrentSeason(
         grpc::ServerContext* context,
-        const ::GetCurrentSeasonRequest* request,
-        ::GetCurrentSeasonResponse* response) override;
+        const ::SeasonService::GetCurrentSeasonRequest* request,
+        ::SeasonService::GetCurrentSeasonResponse* response) override;
 
     grpc::Status GetSeasonTasks(
         grpc::ServerContext* context,
-        const ::GetSeasonTasksRequest* request,
-        ::GetSeasonTasksResponse* response) override;
+        const ::SeasonService::GetSeasonTasksRequest* request,
+        ::SeasonService::GetSeasonTasksResponse* response) override;
 
     grpc::Status CompleteTask(
         grpc::ServerContext* context,
-        const ::CompleteTaskRequest* request,
-        ::CompleteTaskResponse* response) override;
+        const ::SeasonService::CompleteTaskRequest* request,
+        ::SeasonService::CompleteTaskResponse* response) override;
 
     grpc::Status GetLeaderboard(
         grpc::ServerContext* context,
-        const ::GetLeaderboardRequest* request,
-        ::GetLeaderboardResponse* response) override;
+        const ::SeasonService::GetLeaderboardRequest* request,
+        ::SeasonService::GetLeaderboardResponse* response) override;
 };

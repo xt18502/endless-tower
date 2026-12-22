@@ -40,17 +40,18 @@
 │   │   └── Steamworks SDK/ # Steamworks SDK
 │   └── EndlessTower.uproject # UE5项目文件
 ├── Server/                 # 服务器代码
-│   ├── Services/           # 微服务
-│   │   ├── Character Growth/  # 角色成长服务
-│   │   ├── Skill System/      # 技能体系服务
-│   │   ├── Tower Climb/       # 爬塔玩法服务
-│   │   ├── Skill Resonance/   # 技能共鸣服务
-│   │   ├── Season/            # 赛季制服务
-│   │   ├── Trading/           # 自由交易服务
-│   │   ├── Steam/             # Steam平台适配服务
-│   │   └── AntiCheat/         # 反作弊服务
-│   ├── Common/             # 公共代码
-│   └── Config/             # 配置文件
+│   ├── Services/           # 微服务（8 个独立进程，端口 8001-8008）
+│   │   ├── CharacterGrowth/   # 8001 角色成长服务
+│   │   ├── SkillSystem/       # 8002 技能体系服务（V2 起同时提供技能共鸣）
+│   │   ├── TowerClimb/        # 8003 爬塔玩法服务
+│   │   ├── Item/              # 8004 道具/背包服务（V2 新增）
+│   │   ├── Season/            # 8005 赛季制服务
+│   │   ├── Trading/           # 8006 自由交易服务
+│   │   ├── Steam/             # 8007 Steam平台适配服务
+│   │   └── AntiCheat/         # 8008 反作弊服务
+│   ├── Common/             # 公共代码（日志/配置/数据层/启动骨架）与 proto 契约
+│   ├── Config/             # 配置文件
+│   └── Scripts/            # 启停脚本 start_all.sh / stop_all.sh
 ├── DataLayer/              # 数据层
 │   ├── MySQL/              # MySQL配置与脚本
 │   ├── Redis/              # Redis配置与脚本
@@ -73,10 +74,57 @@
 4. 打开 `Client/EndlessTower.uproject` 文件启动项目
 
 ### 服务器
-1. 安装C++编译器（MSVC 2022+）
-2. 安装CMake 3.20+
+1. 安装C++编译器（MSVC 2022+ / GCC 13+）、CMake 3.20+
+2. 安装 gRPC、Protobuf、spdlog、nlohmann_json、MySQL 客户端、redis++（含 hiredis）
 3. 安装MySQL 8.0+、Redis 6.0+
-4. 配置 `Server/Config/service_config.json` 文件
+4. 配置 `Server/Config/service_config.json` 文件；密码等敏感项通过环境变量注入：
+   `ENDLESS_TOWER_MYSQL_PASSWORD`、`ENDLESS_TOWER_REDIS_PASSWORD`、`ENDLESS_TOWER_TCPLUS_*`、
+   `ENDLESS_TOWER_INTERNAL_TOKEN`（8004 写接口的内部调用令牌）
+
+Linux 构建与启动：
+
+```bash
+# 1. 构建：protoc 按 Common/proto/*.proto 生成 gRPC 代码，8 个服务各产出独立可执行文件
+cmake -S Server -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+
+# 2. 运行 ItemService 契约/幂等/并发/故障注入测试（BUILD_TESTS=ON）
+cmake -S Server -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON
+cmake --build build -j"$(nproc)"
+cd build && ctest --output-on-failure
+
+# 3. 启动 8 个进程（8001-8008），PID 写入 Server/run，日志写入 Server/logs
+BUILD_DIR="$PWD/build" Server/Scripts/start_all.sh
+
+# 4. 停止（SIGTERM 优雅退出，超时 10 秒后 SIGKILL）
+Server/Scripts/stop_all.sh
+```
+
+| 端口 | 进程 | 提供的 gRPC 服务 |
+| --- | --- | --- |
+| 8001 | CharacterGrowthService | CharacterGrowthService |
+| 8002 | SkillSystemService | SkillSystemService、SkillResonanceService（V2 合并） |
+| 8003 | TowerClimbService | TowerClimbService |
+| 8004 | ItemService | ItemService（V2 由 SkillResonanceService 改为道具服务） |
+| 8005 | SeasonService | SeasonService |
+| 8006 | TradingService | TradingService |
+| 8007 | SteamService | SteamService |
+| 8008 | AntiCheatService | AntiCheatService |
+
+配置文件路径可用 `ENDLESS_TOWER_CONFIG` 覆盖；MySQL/Redis 未就绪时服务仍会启动并打印告警。
+
+### ItemService（8004）契约要点
+
+- **冻结契约**：`Server/Common/proto/item.proto`，P0 共 11 个 RPC——`GetInventory`、`GetItemInfo`、
+  `GetItemInstance`、`GetLoadout`、`EquipItem`、`UnequipItem`、`GetLootSnapshot`、`CommitRunDrops`、
+  `RollbackRunDrops`、`GrantByMail`、`GetItemLedger`；运维接口 `AdminGrantItem`/`AdminRemoveItem`，
+  道具使用 `UseItem` 为 P1 后置（返回 UNIMPLEMENTED）。
+- **写接口调用方限制**：写接口必须携带 `x-endless-caller`（内部服务名）与 `x-endless-token`
+  （`ENDLESS_TOWER_INTERNAL_TOKEN`），客户端直连返回 `CALLER_NOT_ALLOWED`。
+- **掉落结算硬门槛**：`snapshot_sha` 必须与服务端按 `(steam_id, run_id, 排序后的 drops)` 重算一致；
+  同一 `drop_uid` 只入库一次；`idempotency_key` 重放返回首次结果（`replayed=true`）。
+- **持久化**：`IItemRepository` 抽象，MySQL 可用时用 MySQL 实现，否则降级内存实现（不持久）。
+  MySQL 表由独立迁移 `DataLayer/MySQL/migrations/001_item_service_v2.sql` 创建，**不改动 `schema.sql`**。
 
 ## 开发流程
 

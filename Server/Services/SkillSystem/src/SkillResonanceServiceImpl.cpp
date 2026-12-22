@@ -13,8 +13,8 @@ SkillResonanceServiceImpl::~SkillResonanceServiceImpl()
 
 grpc::Status SkillResonanceServiceImpl::CheckResonance(
     grpc::ServerContext* context,
-    const ::CheckResonanceRequest* request,
-    ::CheckResonanceResponse* response)
+    const ::SkillResonanceService::CheckResonanceRequest* request,
+    ::SkillResonanceService::CheckResonanceResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -38,8 +38,8 @@ grpc::Status SkillResonanceServiceImpl::CheckResonance(
 
 grpc::Status SkillResonanceServiceImpl::GetResonanceList(
     grpc::ServerContext* context,
-    const ::GetResonanceListRequest* request,
-    ::GetResonanceListResponse* response)
+    const ::SkillResonanceService::GetResonanceListRequest* request,
+    ::SkillResonanceService::GetResonanceListResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
@@ -61,8 +61,8 @@ grpc::Status SkillResonanceServiceImpl::GetResonanceList(
 
 grpc::Status SkillResonanceServiceImpl::GetResonanceBonus(
     grpc::ServerContext* context,
-    const ::GetResonanceBonusRequest* request,
-    ::GetResonanceBonusResponse* response)
+    const ::SkillResonanceService::GetResonanceBonusRequest* request,
+    ::SkillResonanceService::GetResonanceBonusResponse* response)
 {
     uint64_t steam_id = request->steam_id();
 
