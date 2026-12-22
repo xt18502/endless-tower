@@ -181,3 +181,15 @@ std::string CharacterGrowthServiceImpl::GetCacheKey(uint64_t steam_id)
 {
     return "cache:player_character:" + std::to_string(steam_id);
 }
+grpc::Status CharacterGrowthServiceImpl::Breakthrough(
+    grpc::ServerContext* context,
+    const ::CharacterGrowthService::BreakthroughRequest* request,
+    ::CharacterGrowthService::BreakthroughResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 突破)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("CharacterGrowthService.Breakthrough is registered but not implemented yet (V2 突破)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: CharacterGrowthService.Breakthrough");
+}

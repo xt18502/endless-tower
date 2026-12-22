@@ -41,4 +41,9 @@ private:
 
     std::string GetDatabaseKey(uint64_t steam_id);
     std::string GetCacheKey(uint64_t steam_id);
+
+    grpc::Status Breakthrough(
+        grpc::ServerContext* context,
+        const ::CharacterGrowthService::BreakthroughRequest* request,
+        ::CharacterGrowthService::BreakthroughResponse* response) override;
 };

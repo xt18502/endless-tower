@@ -552,3 +552,16 @@ grpc::Status ItemServiceImpl::UseItem(grpc::ServerContext* context,
     LOG_WARN("UseItem is deferred to P1");
     return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "ItemService.UseItem is deferred to P1");
 }
+
+grpc::Status ItemServiceImpl::ConsumeItems(
+    grpc::ServerContext* context,
+    const ::ItemService::ConsumeItemsRequest* request,
+    ::ItemService::ConsumeItemsResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 消耗道具（P0 第 17 个）)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("ItemService.ConsumeItems is registered but not implemented yet (V2 消耗道具（P0 第 17 个）)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: ItemService.ConsumeItems");
+}

@@ -1,0 +1,91 @@
+# 服务端构建说明（Linux 已验证 / MSVC 2022 未验证）
+
+## 1. 依赖
+
+| 依赖 | 用途 |
+| --- | --- |
+| CMake ≥ 3.20、GCC 13+（或 MSVC 2022） | 构建 |
+| protobuf + protoc + grpc_cpp_plugin | proto 代码生成 |
+| gRPC（含 reflection） | 服务框架 |
+| spdlog、nlohmann_json | 日志、配置解析 |
+| MySQL/MariaDB 客户端 | DatabasePool |
+| redis++（+ hiredis） | RedisPool |
+| OpenSSL | ItemService 快照/结果签名 |
+| GTest | `BUILD_TESTS=ON` 时启用 |
+
+## 2. 构建
+
+```bash
+# 全量构建（8 个服务）
+cmake -S Server -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+
+# 带测试
+cmake -S Server -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON
+cmake --build build -j"$(nproc)"
+cd build && ctest --output-on-failure
+```
+
+### proto 增量（V2）
+
+`Common/proto/*.proto` 由 CMake 中的 `protoc` 规则全量生成到
+`build/Common/generated/`（`*.pb.cc`、`*.grpc.pb.cc`），无需手工执行。
+新增/改动后的契约文件：
+
+| 文件 | V2 增量 |
+| --- | --- |
+| `item.proto` | `ItemType` 增 `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL`；`ItemContainer`；`ItemStack`（`container`/`season_id`/`expires_at`）；`GetInventoryRequest.category/container`；`GetInventoryResponse.stacks`；`ConsumeItems`（P0 第 17 个） |
+| `tower_climb.proto` | `LootEntry.floor_cap` + `GenerateFloorResponse.loot_table`；匹配 4 个 RPC（`CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`ConfirmMatchFound`）；拉黑 3 个 RPC（`BlockPlayer`/`UnblockPlayer`/`GetBlocklist`）；`MatchTicket`/`MatchFound`/`MatchmakingRestriction`/`BlockEntry` |
+| `anti_cheat.proto` | `SubmitReport`/`GetReportStatus`/`SubmitAppeal`；`ReportTicket`/`ReportEvidenceRef` |
+| `character_growth.proto` | `Breakthrough` |
+| `skill_system.proto` | `UnlockVariant` |
+
+单独校验 proto（不构建全部目标）：
+
+```bash
+cmake --build build --target Proto -j"$(nproc)"
+# 或手工全量生成
+protoc -I Server/Common/proto --cpp_out=/tmp/proto_check --grpc_out=/tmp/proto_check \
+  --plugin=protoc-gen-grpc="$(which grpc_cpp_plugin)" Server/Common/proto/*.proto
+```
+
+## 3. 数据库迁移
+
+`schema.sql` 为共享契约基线，不在本文件范围内改动；V2 增量全部落在独立迁移：
+
+```bash
+# 001：ItemService 道具域四张表（可重复执行）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/001_item_service_v2.sql
+
+# 002：item_instance 增列/索引 + 7 张 V2 新表（可重复执行）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/002_v2_contract_increment.sql
+```
+
+迁移脚本使用 `CREATE TABLE IF NOT EXISTS` 以及基于 `information_schema` 的
+`et_add_column_if_missing` / `et_add_index_if_missing` 存储过程，重复执行安全；
+执行完毕会删除临时存储过程。
+
+## 4. 启动与验证
+
+```bash
+BUILD_DIR="$PWD/build" Server/Scripts/start_all.sh
+Server/Scripts/stop_all.sh
+```
+
+- 8 个进程固定端口 8001–8008；8002 同时提供 `SkillSystemService` 与 `SkillResonanceService`；
+  8003 的匹配与 Run 同进程不同 service，匹配不直连 DS。
+- 健康检查：`ss -ltn | grep -E ':800[1-8]'`（或脚本输出的“就绪”行）。
+- 敏感配置通过环境变量注入：`ENDLESS_TOWER_MYSQL_PASSWORD`、`ENDLESS_TOWER_REDIS_PASSWORD`、
+  `ENDLESS_TOWER_TCPLUS_*`、`ENDLESS_TOWER_INTERNAL_TOKEN`。
+
+## 5. V2 增量 RPC 实现状态
+
+| 服务 | RPC | 状态 |
+| --- | --- | --- |
+| 8004 ItemService | `ConsumeItems` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8003 TowerClimbService | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`ConfirmMatchFound` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8003 TowerClimbService | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8008 AntiCheatService | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8001 CharacterGrowthService | `Breakthrough` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8002 SkillSystemService | `UnlockVariant` | 已注册，返回 UNIMPLEMENTED（TODO） |
+| 8004 ItemService | `UseItem` | P1 后置，返回 UNIMPLEMENTED |

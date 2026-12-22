@@ -130,3 +130,15 @@ grpc::Status SkillSystemServiceImpl::GetSkillInfo(
 
     return grpc::Status::OK;
 }
+grpc::Status SkillSystemServiceImpl::UnlockVariant(
+    grpc::ServerContext* context,
+    const ::SkillSystemService::UnlockVariantRequest* request,
+    ::SkillSystemService::UnlockVariantResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 技能变体解锁)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("SkillSystemService.UnlockVariant is registered but not implemented yet (V2 技能变体解锁)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: SkillSystemService.UnlockVariant");
+}

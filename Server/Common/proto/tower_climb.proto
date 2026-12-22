@@ -8,6 +8,17 @@ service TowerClimbService {
     rpc CompleteFloor (CompleteFloorRequest) returns (CompleteFloorResponse);
     rpc SaveProgress (SaveProgressRequest) returns (SaveProgressResponse);
     rpc GetFloorReward (GetFloorRewardRequest) returns (GetFloorRewardResponse);
+
+    // ---------- V2 增量：4 人匹配（与 Run 同进程不同 service，匹配不直连 DS） ----------
+    rpc CreateMatchTicket (CreateMatchTicketRequest) returns (CreateMatchTicketResponse);
+    rpc CancelMatchTicket (CancelMatchTicketRequest) returns (CancelMatchTicketResponse);
+    rpc GetMatchStatus (GetMatchStatusRequest) returns (GetMatchStatusResponse);
+    rpc ConfirmMatchFound (ConfirmMatchFoundRequest) returns (ConfirmMatchFoundResponse);
+
+    // ---------- V2 增量：拉黑 ----------
+    rpc BlockPlayer (BlockPlayerRequest) returns (BlockPlayerResponse);
+    rpc UnblockPlayer (UnblockPlayerRequest) returns (UnblockPlayerResponse);
+    rpc GetBlocklist (GetBlocklistRequest) returns (GetBlocklistResponse);
 }
 
 message GetTowerProgressRequest {
@@ -38,6 +49,17 @@ message GenerateFloorResponse {
     uint32 recommended_power = 6;
     repeated uint32 monster_ids = 7;
     repeated uint32 item_ids = 8;
+    // V2 增量：掉落表（含 floor_cap 限制单层产出上限）
+    repeated LootEntry loot_table = 9;
+}
+
+// 掉落表条目。floor_cap 表示该条目在本层的产出上限，超出部分不发放。
+message LootEntry {
+    uint32 item_id = 1;
+    uint32 weight = 2;
+    uint32 min_count = 3;
+    uint32 max_count = 4;
+    uint32 floor_cap = 5;
 }
 
 message CompleteFloorRequest {
@@ -73,4 +95,119 @@ message GetFloorRewardResponse {
     uint32 exp_reward = 3;
     uint32 gold_reward = 4;
     uint32 item_drop_chance = 5;
+}
+
+// ==================== V2 契约增量：4 人匹配 + 拉黑 ====================
+
+message MatchTicket {
+    string ticket_id = 1;
+    uint64 steam_id = 2;
+    uint32 tower_floor = 3;
+    uint32 party_size = 4;      // 目标人数，V2 固定 4
+    uint32 power_score = 5;
+    repeated uint32 selected_tags = 6;
+    uint64 created_at = 7;
+    uint64 expires_at = 8;
+    uint32 status = 9;          // 0=排队中 1=已匹配 2=已取消 3=已过期
+}
+
+message MatchFound {
+    string match_id = 1;
+    string ticket_id = 2;
+    uint32 tower_floor = 3;
+    repeated uint64 steam_ids = 4;
+    // 与 Run 同进程不同 service；匹配结果不直连 DS，由 Run 侧消费
+    string assigned_region = 5;
+    uint64 confirm_deadline = 6;
+    string result_sig = 7;
+}
+
+message MatchmakingRestriction {
+    uint64 steam_id = 1;
+    string restriction_id = 2;
+    uint32 reason_code = 3;     // 举报/掉线惩罚等
+    uint64 start_at = 4;
+    uint64 end_at = 5;
+    bool matchmaking_banned = 6;
+}
+
+message CreateMatchTicketRequest {
+    uint64 steam_id = 1;
+    uint32 tower_floor = 2;
+    uint32 party_size = 3;
+    uint32 power_score = 4;
+    repeated uint32 selected_tags = 5;
+}
+
+message CreateMatchTicketResponse {
+    int32 error_code = 1;
+    MatchTicket ticket = 2;
+    MatchmakingRestriction restriction = 3;
+}
+
+message CancelMatchTicketRequest {
+    uint64 steam_id = 1;
+    string ticket_id = 2;
+}
+
+message CancelMatchTicketResponse {
+    int32 error_code = 1;
+}
+
+message GetMatchStatusRequest {
+    uint64 steam_id = 1;
+    string ticket_id = 2;
+}
+
+message GetMatchStatusResponse {
+    int32 error_code = 1;
+    MatchTicket ticket = 2;
+    MatchFound match = 3;
+}
+
+message ConfirmMatchFoundRequest {
+    uint64 steam_id = 1;
+    string match_id = 2;
+    bool accepted = 3;
+}
+
+message ConfirmMatchFoundResponse {
+    int32 error_code = 1;
+    string run_id = 2;
+}
+
+message BlockEntry {
+    uint64 owner_steam_id = 1;
+    uint64 blocked_steam_id = 2;
+    string reason = 3;
+    uint64 created_at = 4;
+}
+
+message BlockPlayerRequest {
+    uint64 steam_id = 1;
+    uint64 target_steam_id = 2;
+    string reason = 3;
+}
+
+message BlockPlayerResponse {
+    int32 error_code = 1;
+    BlockEntry entry = 2;
+}
+
+message UnblockPlayerRequest {
+    uint64 steam_id = 1;
+    uint64 target_steam_id = 2;
+}
+
+message UnblockPlayerResponse {
+    int32 error_code = 1;
+}
+
+message GetBlocklistRequest {
+    uint64 steam_id = 1;
+}
+
+message GetBlocklistResponse {
+    int32 error_code = 1;
+    repeated BlockEntry entries = 2;
 }

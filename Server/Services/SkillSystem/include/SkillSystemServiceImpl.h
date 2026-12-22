@@ -34,4 +34,9 @@ public:
         grpc::ServerContext* context,
         const ::SkillSystemService::GetSkillInfoRequest* request,
         ::SkillSystemService::GetSkillInfoResponse* response) override;
+
+    grpc::Status UnlockVariant(
+        grpc::ServerContext* context,
+        const ::SkillSystemService::UnlockVariantRequest* request,
+        ::SkillSystemService::UnlockVariantResponse* response) override;
 };

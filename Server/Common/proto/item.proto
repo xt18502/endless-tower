@@ -29,6 +29,9 @@ service ItemService {
     rpc AdminGrantItem (AdminGrantItemRequest) returns (AdminGrantItemResponse);
     rpc AdminRemoveItem (AdminRemoveItemRequest) returns (AdminRemoveItemResponse);
 
+    // ---------- P0 第 17 个：消耗道具（V2 增量，业务待实现） ----------
+    rpc ConsumeItems (ConsumeItemsRequest) returns (ConsumeItemsResponse);
+
     // ---------- P1 后置：使用道具（本阶段返回 UNIMPLEMENTED） ----------
     rpc UseItem (UseItemRequest) returns (UseItemResponse);
 }
@@ -52,6 +55,9 @@ message GetInventoryRequest {
     uint64 steam_id = 1;
     uint32 offset = 2;
     uint32 limit = 3;
+    // V2 增量：按道具大类与容器过滤，UNSPECIFIED 表示不过滤
+    ItemType category = 4;
+    ItemContainer container = 5;
 }
 
 message GetInventoryResponse {
@@ -60,6 +66,8 @@ message GetInventoryResponse {
     uint32 used_slots = 3;
     uint32 capacity = 4;
     uint32 total = 5;
+    // V2 增量：堆叠视图（含 container/season_id/expires_at），items 保持原语义
+    repeated ItemStack stacks = 6;
 }
 
 message GetItemInfoRequest {
@@ -271,4 +279,62 @@ message UseItemRequest {
 
 message UseItemResponse {
     int32 error_code = 1;
+}
+
+// ==================== V2 契约增量（只增不改） ====================
+// 说明：以下枚举/消息为 V2 服务边界 v1.5 与 ItemService 契约核对清单 v1.3 的增量，
+// 既有 16 个 RPC 的 service 名、字段编号与语义保持不变。
+
+// 道具大类。新增 HEART_CORE / SKILL_TOME / SEASON_MATERIAL 三值。
+enum ItemType {
+    ITEM_TYPE_UNSPECIFIED = 0;
+    ITEM_TYPE_CONSUMABLE = 1;
+    ITEM_TYPE_EQUIPMENT = 2;
+    ITEM_TYPE_MATERIAL = 3;
+    ITEM_TYPE_CURRENCY = 4;
+    ITEM_TYPE_HEART_CORE = 5;       // 心核
+    ITEM_TYPE_SKILL_TOME = 6;       // 技能书
+    ITEM_TYPE_SEASON_MATERIAL = 7;  // 赛季材料
+}
+
+// 道具容器。材料走独立容器，不占用消耗品 20 格与仓库 100 格。
+enum ItemContainer {
+    CONTAINER_UNSPECIFIED = 0;
+    CONTAINER_CONSUMABLE = 1;  // 消耗品格位（20）
+    CONTAINER_WAREHOUSE = 2;   // 仓库格位（100）
+    CONTAINER_MATERIAL = 3;    // 材料独立容器，不计入上面两类格位
+}
+
+// 背包/仓库中的道具堆叠视图（与 ItemInstance 并存，ItemInstance 表示可装备实例）
+message ItemStack {
+    string instance_id = 1;
+    uint32 item_id = 2;
+    ItemType item_type = 3;
+    uint32 count = 4;
+    bool bound = 5;
+    ItemContainer container = 6;
+    // 赛季绑定与过期：SEASON_MATERIAL_EXPIRED 与 MAIL_EXPIRED 相互独立，不折算
+    string season_id = 7;
+    uint64 expires_at = 8;
+    uint64 acquired_at = 9;
+}
+
+// 消耗道具（P0 第 17 个 RPC 的请求/响应，业务待实现）
+message ConsumeItemEntry {
+    string instance_id = 1;
+    uint32 item_id = 2;
+    uint32 count = 3;
+}
+
+message ConsumeItemsRequest {
+    uint64 steam_id = 1;
+    repeated ConsumeItemEntry items = 2;
+    string reason = 3;
+    string idempotency_key = 4;
+}
+
+message ConsumeItemsResponse {
+    int32 error_code = 1;
+    string result_sig = 2;
+    bool replayed = 3;
 }

@@ -8,6 +8,9 @@ service SkillSystemService {
     rpc UpgradeSkill (UpgradeSkillRequest) returns (UpgradeSkillResponse);
     rpc UpdateProficiency (UpdateProficiencyRequest) returns (UpdateProficiencyResponse);
     rpc GetSkillInfo (GetSkillInfoRequest) returns (GetSkillInfoResponse);
+
+    // ---------- V2 增量：技能变体解锁 ----------
+    rpc UnlockVariant (UnlockVariantRequest) returns (UnlockVariantResponse);
 }
 
 message GetPlayerSkillsRequest {
@@ -71,4 +74,19 @@ message GetSkillInfoResponse {
     string skill_name = 3;
     uint32 rarity = 4;
     float base_effect = 5;
+}
+
+// ==================== V2 契约增量：技能变体解锁 ====================
+
+message UnlockVariantRequest {
+    uint64 steam_id = 1;
+    uint32 skill_id = 2;
+    uint32 variant_id = 3;
+    string idempotency_key = 4;
+}
+
+message UnlockVariantResponse {
+    int32 error_code = 1;
+    bool unlocked = 2;
+    uint32 unlocked_variant_count = 3;
 }

@@ -107,3 +107,41 @@ grpc::Status AntiCheatServiceImpl::GetViolationRecords(
 
     return grpc::Status::OK;
 }
+grpc::Status AntiCheatServiceImpl::SubmitReport(
+    grpc::ServerContext* context,
+    const ::AntiCheatService::SubmitReportRequest* request,
+    ::AntiCheatService::SubmitReportResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 举报提交)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("AntiCheatService.SubmitReport is registered but not implemented yet (V2 举报提交)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: AntiCheatService.SubmitReport");
+}
+
+grpc::Status AntiCheatServiceImpl::GetReportStatus(
+    grpc::ServerContext* context,
+    const ::AntiCheatService::GetReportStatusRequest* request,
+    ::AntiCheatService::GetReportStatusResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 举报状态)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("AntiCheatService.GetReportStatus is registered but not implemented yet (V2 举报状态)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: AntiCheatService.GetReportStatus");
+}
+
+grpc::Status AntiCheatServiceImpl::SubmitAppeal(
+    grpc::ServerContext* context,
+    const ::AntiCheatService::SubmitAppealRequest* request,
+    ::AntiCheatService::SubmitAppealResponse* response)
+{
+    (void)context;
+    (void)request;
+    (void)response;
+    // TODO(V2 申诉提交)：V2 契约已冻结，业务逻辑待实现
+    LOG_WARN("AntiCheatService.SubmitAppeal is registered but not implemented yet (V2 申诉提交)");
+    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "TODO: AntiCheatService.SubmitAppeal");
+}

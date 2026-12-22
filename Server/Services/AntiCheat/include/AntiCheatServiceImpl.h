@@ -29,4 +29,19 @@ public:
         grpc::ServerContext* context,
         const ::AntiCheatService::GetViolationRecordsRequest* request,
         ::AntiCheatService::GetViolationRecordsResponse* response) override;
+
+    grpc::Status SubmitReport(
+        grpc::ServerContext* context,
+        const ::AntiCheatService::SubmitReportRequest* request,
+        ::AntiCheatService::SubmitReportResponse* response) override;
+
+    grpc::Status GetReportStatus(
+        grpc::ServerContext* context,
+        const ::AntiCheatService::GetReportStatusRequest* request,
+        ::AntiCheatService::GetReportStatusResponse* response) override;
+
+    grpc::Status SubmitAppeal(
+        grpc::ServerContext* context,
+        const ::AntiCheatService::SubmitAppealRequest* request,
+        ::AntiCheatService::SubmitAppealResponse* response) override;
 };

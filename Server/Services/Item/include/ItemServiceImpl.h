@@ -82,4 +82,9 @@ private:
 
     std::shared_ptr<IItemRepository> repository_;
     ItemCallGuard guard_;
+
+    grpc::Status ConsumeItems(
+        grpc::ServerContext* context,
+        const ::ItemService::ConsumeItemsRequest* request,
+        ::ItemService::ConsumeItemsResponse* response) override;
 };
