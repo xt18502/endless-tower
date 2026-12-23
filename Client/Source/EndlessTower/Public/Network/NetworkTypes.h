@@ -32,6 +32,7 @@ namespace NetworkError
     constexpr int32 GrpcFailure = -1006;      // gRPC 层失败且服务端未给出 error_code
     constexpr int32 InvalidParameter = -1007; // 客户端前置校验不通过（参数非法），请求不会发出
     constexpr int32 CooldownActive = -1008;   // 客户端本地冷却/重试间隔未到，请求不会发出
+    constexpr int32 ServiceUnimplemented = -1009; // 服务端未实现该 RPC（gRPC UNIMPLEMENTED），如当前 8006
 
     const TCHAR* ToString(int32 ErrorCode);
 }

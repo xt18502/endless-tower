@@ -352,6 +352,8 @@ const TCHAR* NetworkError::ToString(int32 ErrorCode)
         return TEXT("InvalidParameter");
     case CooldownActive:
         return TEXT("CooldownActive");
+    case ServiceUnimplemented:
+        return TEXT("ServiceUnimplemented");
     default:
         return TEXT("ServerErrorCode");
     }
@@ -434,22 +436,6 @@ void UNetworkManager::CompleteFloor(uint64 SteamID, int32 FloorNumber, bool Vict
     }
 }
 
-void UNetworkManager::GetCurrentSeason(TFunction<void(const FNetworkResult&, const FSeasonInfo&)> Callback)
-{
-    if (Callback)
-    {
-        Callback(MakePendingResult(TEXT("SeasonService.GetCurrentSeason")), FSeasonInfo());
-    }
-}
-
-void UNetworkManager::GetLeaderboard(TFunction<void(const FNetworkResult&, const TArray<FLeaderboardEntry>&)> Callback)
-{
-    if (Callback)
-    {
-        Callback(MakePendingResult(TEXT("SeasonService.GetLeaderboard")), TArray<FLeaderboardEntry>());
-    }
-}
-
 void UNetworkManager::GetListings(TFunction<void(const FNetworkResult&, const TArray<FListingInfo>&)> Callback)
 {
     if (Callback)
@@ -517,6 +503,10 @@ namespace
                 break;
             case grpc::StatusCode::UNAVAILABLE:
                 Code = NetworkError::ChannelNotReady;
+                break;
+            case grpc::StatusCode::UNIMPLEMENTED:
+                // 服务端未实现（当前 8006 全部如此）：单独一码，调用方才能如实显示“未开放”
+                Code = NetworkError::ServiceUnimplemented;
                 break;
             default:
                 break;
@@ -2047,4 +2037,571 @@ void UNetworkManager::UseItem(uint64 SteamID, const FString& InstanceID, uint32 
                 Callback(Result);
             }
         });
+}
+
+// ---------------------------------------------------------------------------
+// Season（8005）：pb → SeasonTypes.h
+// ---------------------------------------------------------------------------
+
+namespace
+{
+    void ConvertSeasonTask(const SeasonService::SeasonTaskInfo& In, FSeasonTaskInfo& Out)
+    {
+        Out.TaskID = In.task_id();
+        Out.TaskName = UTF8_TO_TCHAR(In.task_name().c_str());
+        Out.TaskType = In.task_type();
+        Out.TargetValue = In.target_value();
+        Out.Progress = In.progress();
+        Out.bCompleted = In.completed();
+    }
+
+    void ConvertLeaderboardEntry(const SeasonService::LeaderboardEntry& In, FLeaderboardEntry& Out)
+    {
+        Out.SteamID = In.steam_id();
+        Out.PlayerName = UTF8_TO_TCHAR(In.player_name().c_str());
+        Out.Rank = In.rank();
+        Out.FloorReached = In.floor_reached();
+        Out.Score = In.score();
+    }
+
+    void ConvertCatalogEntry(const CosmeticService::CosmeticCatalogEntry& In, FCosmeticCatalogEntry& Out)
+    {
+        Out.CosmeticID = UTF8_TO_TCHAR(In.cosmetic_id().c_str());
+        Out.ItemDefID = In.itemdefid();
+        Out.NameKey = UTF8_TO_TCHAR(In.name_key().c_str());
+        Out.SetID = UTF8_TO_TCHAR(In.set_id().c_str());
+        Out.Rarity = In.rarity();
+        Out.bTradable = In.tradable();
+        Out.bMarketable = In.marketable();
+        Out.ContentVersion = In.content_version();
+    }
+
+    void ConvertCosmeticItem(const CosmeticService::CosmeticItem& In, FCosmeticItem& Out)
+    {
+        Out.CosmeticID = UTF8_TO_TCHAR(In.cosmetic_id().c_str());
+        Out.SteamItemID = In.steam_item_id();
+        Out.State = static_cast<ECosmeticState>(In.state());
+        Out.GrantID = UTF8_TO_TCHAR(In.grant_id().c_str());
+        Out.AcquiredAt = In.acquired_at();
+    }
+
+    void ConvertMarketChange(const CosmeticService::MarketChange& In, FMarketChange& Out)
+    {
+        Out.CosmeticID = UTF8_TO_TCHAR(In.cosmetic_id().c_str());
+        Out.SteamItemID = In.steam_item_id();
+        Out.OwnerSteamID = In.owner_steam_id();
+        Out.ChangedAt = In.changed_at();
+    }
+}
+
+void UNetworkManager::GetCurrentSeason(TFunction<void(const FNetworkResult&, const FSeasonInfo&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("SeasonService.GetCurrentSeason");
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Season)] : nullptr;
+    std::shared_ptr<SeasonService::SeasonService::Stub> Stub = Rpc ? Rpc->SeasonStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("SeasonService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FSeasonInfo());
+        }
+        return;
+    }
+
+    SeasonService::GetCurrentSeasonRequest Request;
+
+    DispatchUnaryRpc<FSeasonInfo>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FSeasonInfo& Out)
+        {
+            SeasonService::GetCurrentSeasonResponse Response;
+            const grpc::Status Status = Stub->GetCurrentSeason(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.SeasonID = Response.season_id();
+                Out.SeasonName = UTF8_TO_TCHAR(Response.season_name().c_str());
+                Out.StartTime = Response.start_time();
+                Out.EndTime = Response.end_time();
+                Out.bActive = Response.is_active();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::GetSeasonTasks(uint64 SteamID, uint32 SeasonID,
+    TFunction<void(const FNetworkResult&, const TArray<FSeasonTaskInfo>&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("SeasonService.GetSeasonTasks");
+
+    if (SteamID == 0)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("steam_id 为 0"));
+        if (Callback)
+        {
+            Callback(Result, TArray<FSeasonTaskInfo>());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Season)] : nullptr;
+    std::shared_ptr<SeasonService::SeasonService::Stub> Stub = Rpc ? Rpc->SeasonStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("SeasonService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, TArray<FSeasonTaskInfo>());
+        }
+        return;
+    }
+
+    SeasonService::GetSeasonTasksRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_season_id(SeasonID); // 0 = 服务端按当前赛季处理
+
+    DispatchUnaryRpc<TArray<FSeasonTaskInfo>>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, TArray<FSeasonTaskInfo>& Tasks)
+        {
+            SeasonService::GetSeasonTasksResponse Response;
+            const grpc::Status Status = Stub->GetSeasonTasks(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Tasks.Reserve(Response.tasks_size());
+                for (int32 Index = 0; Index < Response.tasks_size(); ++Index)
+                {
+                    FSeasonTaskInfo Task;
+                    ConvertSeasonTask(Response.tasks(Index), Task);
+                    Tasks.Add(MoveTemp(Task));
+                }
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::CompleteTask(uint64 SteamID, uint32 TaskID, TFunction<void(const FNetworkResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("SeasonService.CompleteTask");
+
+    if (SteamID == 0 || TaskID == 0)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("steam_id 或 task_id 为 0"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Season)] : nullptr;
+    std::shared_ptr<SeasonService::SeasonService::Stub> Stub = Rpc ? Rpc->SeasonStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("SeasonService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result);
+        }
+        return;
+    }
+
+    // 契约没有 idempotency_key：不私自加字段，重复领取由服务端按 task_id 判定，
+    // 服务端返回的“已领取”类错误码原样透传
+    SeasonService::CompleteTaskRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_task_id(TaskID);
+
+    DispatchUnaryRpc<bool>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, bool&)
+        {
+            SeasonService::CompleteTaskResponse Response;
+            const grpc::Status Status = Stub->CompleteTask(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+        },
+        [Callback](const FNetworkResult& Result, const bool&)
+        {
+            if (Callback)
+            {
+                Callback(Result);
+            }
+        });
+}
+
+void UNetworkManager::GetLeaderboard(TFunction<void(const FNetworkResult&, const TArray<FLeaderboardEntry>&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("SeasonService.GetLeaderboard");
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Season)] : nullptr;
+    std::shared_ptr<SeasonService::SeasonService::Stub> Stub = Rpc ? Rpc->SeasonStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("SeasonService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, TArray<FLeaderboardEntry>());
+        }
+        return;
+    }
+
+    SeasonService::GetLeaderboardRequest Request;
+
+    DispatchUnaryRpc<TArray<FLeaderboardEntry>>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, TArray<FLeaderboardEntry>& Entries)
+        {
+            SeasonService::GetLeaderboardResponse Response;
+            const grpc::Status Status = Stub->GetLeaderboard(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Entries.Reserve(Response.entries_size());
+                for (int32 Index = 0; Index < Response.entries_size(); ++Index)
+                {
+                    FLeaderboardEntry Entry;
+                    ConvertLeaderboardEntry(Response.entries(Index), Entry);
+                    Entries.Add(MoveTemp(Entry));
+                }
+            }
+        },
+        Callback);
+}
+
+// ---------------------------------------------------------------------------
+// Cosmetic（8006）：7 个 RPC。服务端当前一律 UNIMPLEMENTED，
+// 客户端经 MapUnaryResult 透传成 ServiceUnimplemented(-1009)，不产出任何外观数据。
+// ---------------------------------------------------------------------------
+
+void UNetworkManager::GetCosmeticCatalog(uint32 ContentVersion,
+    TFunction<void(const FNetworkResult&, const FCosmeticCatalog&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("CosmeticService.GetCosmeticCatalog");
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Cosmetic)] : nullptr;
+    std::shared_ptr<CosmeticService::CosmeticService::Stub> Stub = Rpc ? Rpc->CosmeticStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("CosmeticService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticCatalog());
+        }
+        return;
+    }
+
+    CosmeticService::GetCosmeticCatalogRequest Request;
+    Request.set_content_version(ContentVersion);
+
+    DispatchUnaryRpc<FCosmeticCatalog>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FCosmeticCatalog& Out)
+        {
+            CosmeticService::GetCosmeticCatalogResponse Response;
+            const grpc::Status Status = Stub->GetCosmeticCatalog(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.Entries.Reserve(Response.entries_size());
+                for (int32 Index = 0; Index < Response.entries_size(); ++Index)
+                {
+                    FCosmeticCatalogEntry Entry;
+                    ConvertCatalogEntry(Response.entries(Index), Entry);
+                    Out.Entries.Add(MoveTemp(Entry));
+                }
+                Out.ContentVersion = Response.content_version();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::GetCosmeticInventory(uint64 SteamID, uint32 Offset, uint32 Limit,
+    TFunction<void(const FNetworkResult&, const FCosmeticInventoryPage&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("CosmeticService.GetCosmeticInventory");
+
+    if (SteamID == 0)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("steam_id 为 0"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticInventoryPage());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Cosmetic)] : nullptr;
+    std::shared_ptr<CosmeticService::CosmeticService::Stub> Stub = Rpc ? Rpc->CosmeticStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("CosmeticService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticInventoryPage());
+        }
+        return;
+    }
+
+    CosmeticService::GetCosmeticInventoryRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_offset(Offset);
+    Request.set_limit(Limit);
+
+    DispatchUnaryRpc<FCosmeticInventoryPage>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FCosmeticInventoryPage& Out)
+        {
+            CosmeticService::GetCosmeticInventoryResponse Response;
+            const grpc::Status Status = Stub->GetCosmeticInventory(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.Items.Reserve(Response.items_size());
+                for (int32 Index = 0; Index < Response.items_size(); ++Index)
+                {
+                    FCosmeticItem Item;
+                    ConvertCosmeticItem(Response.items(Index), Item);
+                    Out.Items.Add(MoveTemp(Item));
+                }
+                Out.Total = Response.total();
+                Out.LastSyncedAt = Response.last_synced_at();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::GrantCosmetic(uint64 SteamID, const FString& CosmeticID, const FString& RunID, const FString& DropUID,
+    const FString& IdempotencyKey, TFunction<void(const FNetworkResult&, const FCosmeticGrantResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("CosmeticService.GrantCosmetic");
+
+    if (SteamID == 0 || CosmeticID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("steam_id 或 cosmetic_id 为空"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticGrantResult());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Cosmetic)] : nullptr;
+    std::shared_ptr<CosmeticService::CosmeticService::Stub> Stub = Rpc ? Rpc->CosmeticStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("CosmeticService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticGrantResult());
+        }
+        return;
+    }
+
+    CosmeticService::GrantCosmeticRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_cosmetic_id(TCHAR_TO_UTF8(*CosmeticID));
+    Request.set_run_id(TCHAR_TO_UTF8(*RunID));
+    Request.set_drop_uid(TCHAR_TO_UTF8(*DropUID));
+    Request.set_idempotency_key(TCHAR_TO_UTF8(*(IdempotencyKey.IsEmpty() ? NewIdempotencyKey() : IdempotencyKey)));
+
+    DispatchUnaryRpc<FCosmeticGrantResult>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FCosmeticGrantResult& Out)
+        {
+            CosmeticService::GrantCosmeticResponse Response;
+            const grpc::Status Status = Stub->GrantCosmetic(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.GrantID = UTF8_TO_TCHAR(Response.grant_id().c_str());
+                Out.SteamItemID = Response.steam_item_id();
+                Out.State = static_cast<ECosmeticState>(Response.state());
+                Out.bReplayed = Response.replayed();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::RevokeCosmetic(uint64 SteamID, const FString& GrantID, const FString& Reason,
+    const FString& IdempotencyKey, TFunction<void(const FNetworkResult&, const FCosmeticRevokeResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("CosmeticService.RevokeCosmetic");
+
+    if (SteamID == 0 || GrantID.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("steam_id 或 grant_id 为空"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticRevokeResult());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Cosmetic)] : nullptr;
+    std::shared_ptr<CosmeticService::CosmeticService::Stub> Stub = Rpc ? Rpc->CosmeticStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("CosmeticService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticRevokeResult());
+        }
+        return;
+    }
+
+    CosmeticService::RevokeCosmeticRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_grant_id(TCHAR_TO_UTF8(*GrantID));
+    Request.set_reason(TCHAR_TO_UTF8(*Reason));
+    Request.set_idempotency_key(TCHAR_TO_UTF8(*(IdempotencyKey.IsEmpty() ? NewIdempotencyKey() : IdempotencyKey)));
+
+    DispatchUnaryRpc<FCosmeticRevokeResult>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FCosmeticRevokeResult& Out)
+        {
+            CosmeticService::RevokeCosmeticResponse Response;
+            const grpc::Status Status = Stub->RevokeCosmetic(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.bRevoked = Response.revoked();
+                Out.bReplayed = Response.replayed();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::SyncInventory(uint64 SteamID, uint32 BatchSize,
+    TFunction<void(const FNetworkResult&, const FCosmeticSyncResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("CosmeticService.SyncInventory");
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Cosmetic)] : nullptr;
+    std::shared_ptr<CosmeticService::CosmeticService::Stub> Stub = Rpc ? Rpc->CosmeticStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("CosmeticService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticSyncResult());
+        }
+        return;
+    }
+
+    CosmeticService::SyncInventoryRequest Request;
+    Request.set_steam_id(SteamID);   // 0 = 批量模式（契约允许）
+    Request.set_batch_size(BatchSize);
+
+    DispatchUnaryRpc<FCosmeticSyncResult>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FCosmeticSyncResult& Out)
+        {
+            CosmeticService::SyncInventoryResponse Response;
+            const grpc::Status Status = Stub->SyncInventory(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.SyncedCount = Response.synced_count();
+                Out.AddedCount = Response.added_count();
+                Out.RemovedCount = Response.removed_count();
+                Out.DriftedCount = Response.drifted_count();
+                Out.LastSyncedAt = Response.last_synced_at();
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::ReconcileMarket(uint64 SteamID, uint64 WindowStart, uint64 WindowEnd,
+    TFunction<void(const FNetworkResult&, const FCosmeticReconcileResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("CosmeticService.ReconcileMarket");
+
+    if (WindowEnd <= WindowStart)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("对账窗口非法：window_end 必须大于 window_start"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticReconcileResult());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Cosmetic)] : nullptr;
+    std::shared_ptr<CosmeticService::CosmeticService::Stub> Stub = Rpc ? Rpc->CosmeticStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("CosmeticService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticReconcileResult());
+        }
+        return;
+    }
+
+    CosmeticService::ReconcileMarketRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_window_start(WindowStart);
+    Request.set_window_end(WindowEnd);
+
+    DispatchUnaryRpc<FCosmeticReconcileResult>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FCosmeticReconcileResult& Out)
+        {
+            CosmeticService::ReconcileMarketResponse Response;
+            const grpc::Status Status = Stub->ReconcileMarket(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.ChangedCount = Response.changed_count();
+                Out.Changes.Reserve(Response.changes_size());
+                for (int32 Index = 0; Index < Response.changes_size(); ++Index)
+                {
+                    FMarketChange Change;
+                    ConvertMarketChange(Response.changes(Index), Change);
+                    Out.Changes.Add(MoveTemp(Change));
+                }
+            }
+        },
+        Callback);
+}
+
+void UNetworkManager::ApplyRefund(uint64 SteamID, const FString& ExternalRef, const FString& IdempotencyKey,
+    TFunction<void(const FNetworkResult&, const FCosmeticRefundResult&)> Callback)
+{
+    static const TCHAR* RpcName = TEXT("CosmeticService.ApplyRefund");
+
+    if (ExternalRef.IsEmpty())
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::InvalidParameter, RpcName, TEXT("external_ref 为空"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticRefundResult());
+        }
+        return;
+    }
+
+    std::shared_ptr<GRPCChannel> Channel = Rpc ? Rpc->Channels[static_cast<int32>(ENetworkService::Cosmetic)] : nullptr;
+    std::shared_ptr<CosmeticService::CosmeticService::Stub> Stub = Rpc ? Rpc->CosmeticStub : nullptr;
+    if (!Channel || !Stub)
+    {
+        const FNetworkResult Result = MakeRpcError(NetworkError::NotConnected, RpcName, TEXT("CosmeticService 通道未建立"));
+        if (Callback)
+        {
+            Callback(Result, FCosmeticRefundResult());
+        }
+        return;
+    }
+
+    CosmeticService::ApplyRefundRequest Request;
+    Request.set_steam_id(SteamID);
+    Request.set_external_ref(TCHAR_TO_UTF8(*ExternalRef));
+    Request.set_idempotency_key(TCHAR_TO_UTF8(*(IdempotencyKey.IsEmpty() ? NewIdempotencyKey() : IdempotencyKey)));
+
+    DispatchUnaryRpc<FCosmeticRefundResult>(Channel,
+        [Stub, Request](grpc::ClientContext& Context, FNetworkResult& Result, FCosmeticRefundResult& Out)
+        {
+            CosmeticService::ApplyRefundResponse Response;
+            const grpc::Status Status = Stub->ApplyRefund(&Context, Request, &Response);
+            Result = MapUnaryResult(Status, Response.error_code(), RpcName);
+            if (Status.ok())
+            {
+                Out.GrantID = UTF8_TO_TCHAR(Response.grant_id().c_str());
+                Out.State = static_cast<ECosmeticState>(Response.state());
+                Out.bReplayed = Response.replayed();
+            }
+        },
+        Callback);
 }

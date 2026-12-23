@@ -5,6 +5,8 @@
 #include "Network/NetworkTypes.h"
 #include "Network/ItemTypes.h"
 #include "Network/MatchTypes.h"
+#include "Network/SeasonTypes.h"
+#include "Network/CosmeticTypes.h"
 #include "Network/ProgressionTypes.h"
 #include "Network/ReportTypes.h"
 #include "Network/SteamTypes.h"
@@ -32,24 +34,6 @@ struct FFloorInfo
     int32 RecommendedPower = 0;
     TArray<uint32> MonsterIDs;
     TArray<uint32> ItemIDs;
-};
-
-struct FSeasonInfo
-{
-    int32 SeasonID = 0;
-    FString SeasonName;
-    int64 StartTime = 0;
-    int64 EndTime = 0;
-    bool bIsActive = false;
-};
-
-struct FLeaderboardEntry
-{
-    uint64 SteamID = 0;
-    FString PlayerName;
-    int32 Rank = 0;
-    int32 FloorReached = 0;
-    int32 Score = 0;
 };
 
 struct FListingInfo
@@ -110,8 +94,6 @@ public:
     void CompleteFloor(uint64 SteamID, int32 FloorNumber, bool Victory, TFunction<void(const FNetworkResult&, int32, int32)> Callback);
 
     // Season（8005）
-    void GetCurrentSeason(TFunction<void(const FNetworkResult&, const FSeasonInfo&)> Callback);
-    void GetLeaderboard(TFunction<void(const FNetworkResult&, const TArray<FLeaderboardEntry>&)> Callback);
 
     // 交易相关：服务端 8006 已由 TradingService 换成 CosmeticService，
     // trading.proto 仅保留契约定义，这里的方法先留签名，等与架构师确认去留。
@@ -172,6 +154,40 @@ public:
         TFunction<void(const FNetworkResult&)> Callback);
     void GetBlocklist(uint64 SteamID,
         TFunction<void(const FNetworkResult&, const TArray<FBlockEntry>&)> Callback);
+
+    // -----------------------------------------------------------------------
+    // Season（8005）：season.proto 的 4 个 RPC，pb 映射到 SeasonTypes.h，error_code 原样透传。
+    // 说明：CompleteTask 的契约里没有 idempotency_key 字段（不私自加字段、不改协议），
+    // 重复领取是否生效由服务端按 task_id 判定，客户端只做 task_id 非 0 的校验。
+    // -----------------------------------------------------------------------
+    void GetCurrentSeason(TFunction<void(const FNetworkResult&, const FSeasonInfo&)> Callback);
+    void GetSeasonTasks(uint64 SteamID, uint32 SeasonID,
+        TFunction<void(const FNetworkResult&, const TArray<FSeasonTaskInfo>&)> Callback);
+    void CompleteTask(uint64 SteamID, uint32 TaskID, TFunction<void(const FNetworkResult&)> Callback);
+    void GetLeaderboard(TFunction<void(const FNetworkResult&, const TArray<FLeaderboardEntry>&)> Callback);
+
+    // -----------------------------------------------------------------------
+    // Cosmetic（8006）：cosmetic.proto 的 7 个 RPC 全部接上。
+    // 服务端目前一律返回 gRPC UNIMPLEMENTED，客户端原样透传成
+    // NetworkError::ServiceUnimplemented(-1009)，不返回任何伪造外观数据；
+    // 外观页在 8006 上线前仍显示“未开放”。
+    // 契约备注：Grant/Revoke/Sync/Reconcile/Refund 在 proto 里标注为仅内部服务与 Steam 回调，
+    // 客户端直连会被拒绝，这里接上只是为了如实反映服务端状态，不作为玩法入口。
+    // -----------------------------------------------------------------------
+    void GetCosmeticCatalog(uint32 ContentVersion,
+        TFunction<void(const FNetworkResult&, const FCosmeticCatalog&)> Callback);
+    void GetCosmeticInventory(uint64 SteamID, uint32 Offset, uint32 Limit,
+        TFunction<void(const FNetworkResult&, const FCosmeticInventoryPage&)> Callback);
+    void GrantCosmetic(uint64 SteamID, const FString& CosmeticID, const FString& RunID, const FString& DropUID,
+        const FString& IdempotencyKey, TFunction<void(const FNetworkResult&, const FCosmeticGrantResult&)> Callback);
+    void RevokeCosmetic(uint64 SteamID, const FString& GrantID, const FString& Reason,
+        const FString& IdempotencyKey, TFunction<void(const FNetworkResult&, const FCosmeticRevokeResult&)> Callback);
+    void SyncInventory(uint64 SteamID, uint32 BatchSize,
+        TFunction<void(const FNetworkResult&, const FCosmeticSyncResult&)> Callback);
+    void ReconcileMarket(uint64 SteamID, uint64 WindowStart, uint64 WindowEnd,
+        TFunction<void(const FNetworkResult&, const FCosmeticReconcileResult&)> Callback);
+    void ApplyRefund(uint64 SteamID, const FString& ExternalRef, const FString& IdempotencyKey,
+        TFunction<void(const FNetworkResult&, const FCosmeticRefundResult&)> Callback);
 
     // -----------------------------------------------------------------------
     // 8001 突破 / 8002 变体解锁：真实 RPC。
