@@ -1,14 +1,26 @@
 #pragma once
 
+#include "CosmeticCatalog.h"
+#include "CosmeticCallGuard.h"
+#include "ICosmeticRepository.h"
+#include "ISteamInventoryGateway.h"
+
 #include "cosmetic.grpc.pb.h"
 
-// 8006 CosmeticService 骨架：7 个 RPC 已按 cosmetic.proto 契约注册，
-// 业务实现（Steam Inventory / 对账 / 退款）未接入前统一返回 UNIMPLEMENTED，
-// 不返回任何“成功”或伪造的目录/库存数据。
+#include <memory>
+#include <string>
+
+// 8006 CosmeticService：外观目录 + 本地库存镜像 + Steam 发放/撤销/对账/退款。
+// - 目录来自 Config/cosmetic_catalog.json；
+// - 库存/发放/撤销落 MySQL（无库降级为内存实现）；
+// - 依赖 Steam Inventory 的对账类 RPC 在未接入 SDK 时返回 SERVICE_UNAVAILABLE，不伪造结果。
 class CosmeticServiceImpl final : public ::CosmeticService::CosmeticService::Service
 {
 public:
-    CosmeticServiceImpl() = default;
+    CosmeticServiceImpl(std::shared_ptr<ICosmeticRepository> repository,
+                        std::shared_ptr<const CosmeticCatalog> catalog,
+                        std::shared_ptr<ISteamInventoryGateway> steam_gateway,
+                        std::string internal_token);
     ~CosmeticServiceImpl() override = default;
 
     // ---------- 只读（客户端/8003） ----------
@@ -48,4 +60,21 @@ public:
         grpc::ServerContext* context,
         const ::CosmeticService::ApplyRefundRequest* request,
         ::CosmeticService::ApplyRefundResponse* response) override;
+
+private:
+    bool RejectIfNotAllowed(grpc::ServerContext* context, const char* method,
+                            grpc::Status* status) const;
+
+    // 同步单个玩家；返回业务错误码（0 = 成功）
+    int32_t SyncPlayer(uint64_t steam_id, ::CosmeticService::SyncInventoryResponse* response);
+    // 批量模式：按本地已知玩家取批次
+    int32_t SyncBatch(uint32_t batch_size, ::CosmeticService::SyncInventoryResponse* response);
+
+    static void FillInventory(const CosmeticInventoryRecord& record,
+                              ::CosmeticService::CosmeticItem* target);
+
+    std::shared_ptr<ICosmeticRepository> repository_;
+    std::shared_ptr<const CosmeticCatalog> catalog_;
+    std::shared_ptr<ISteamInventoryGateway> steam_gateway_;
+    CosmeticCallGuard guard_;
 };

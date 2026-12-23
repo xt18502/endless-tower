@@ -39,7 +39,7 @@ cd build && ctest --output-on-failure
 | `anti_cheat.proto` | `SubmitReport`/`GetReportStatus`/`SubmitAppeal`；`ReportTicket`/`ReportEvidenceRef` |
 | `character_growth.proto` | `Breakthrough` |
 | `skill_system.proto` | `UnlockVariant` |
-| `cosmetic.proto`（新增） | 8006 `CosmeticService` 契约：`GetCosmeticCatalog`/`GetCosmeticInventory`/`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund` + `CosmeticState`；不含玩家交易。8006 已切换为 `CosmeticService` 骨架（`Services/Cosmetic/`），7 个 RPC 在 Steam Inventory 接入前统一返回 `UNIMPLEMENTED`；旧的 `Services/Trading/` 与 `TradingService` 目标保留源码但不再构建、不再注册 |
+| `cosmetic.proto`（新增） | 8006 `CosmeticService` 契约：`GetCosmeticCatalog`/`GetCosmeticInventory`/`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund` + `CosmeticState`；不含玩家交易。8006 已按契约实现（`Services/Cosmetic/`）：目录读配置文件，库存/发放/撤销落 MySQL（无库降级内存），依赖 Steam 的对账类 RPC 在未接入 SDK 时明确返回 `SERVICE_UNAVAILABLE`；旧的 `Services/Trading/` 与 `TradingService` 目标保留源码但不再构建、不再注册 |
 | `skill_resonance.proto`（已删除） | 8002 不再注册 `SkillResonanceService`；共鸣能力按 `skill_system.proto` 扩展方案回归，届时以新 RPC 提供 |
 
 材料堆叠语义（V2 定稿，与实现一致）：
@@ -116,6 +116,9 @@ mysql -u root -p endless_tower < DataLayer/MySQL/migrations/006_report_appeal.sq
 
 # 007：8008 管理面幂等表 admin_idempotency + 数字工单号 report_id（可重复执行）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/007_anticheat_admin.sql
+
+# 008：8006 外观库存镜像 cosmetic_inventory / cosmetic_grant / market_reconciliation（可重复执行）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/008_cosmetic_service.sql
 ```
 
 迁移脚本使用 `CREATE TABLE IF NOT EXISTS` 以及基于 `information_schema` 的
@@ -151,20 +154,61 @@ Server/Scripts/stop_all.sh
 | 8001 CharacterGrowthService | `Breakthrough` | **已实现**（内存 + MySQL；节点 60/70/80/90/100/110（升到当前上限才能突破）、材料 2/3/2/3/2/3、必成；等级上限 60 + 10n、封顶 120；材料经 8004 `ConsumeItems` reason=BREAKTHROUGH 扣减） |
 | 8002 SkillSystemService | `UnlockVariant` | **已实现**（内存 + MySQL；普通变体 1 本技能秘典、赛季变体 5 个赛季材料，经 8004 `ConsumeItems` reason=VARIANT_UNLOCK 扣减） |
 | 8004 ItemService | `UseItem` | **已实现**（仅消耗品可用，复用 Consume 原子链路，流水 reason=`consume:use_item`） |
+| 8006 CosmeticService | `GetCosmeticCatalog`/`GetCosmeticInventory` | **已实现**（目录读 `Config/cosmetic_catalog.json`，缺失告警并返回空目录；库存走 MySQL/内存镜像，分页 + `last_synced_at`） |
+| 8006 CosmeticService | `GrantCosmetic`/`RevokeCosmetic` | **已实现**（`cosmetic_grant` 幂等键唯一，重放 `replayed=true`；状态 OWNED/REVOKED；不写 `item_instance`） |
+| 8006 CosmeticService | `SyncInventory`/`ReconcileMarket` | **已实现**（按 Steam 快照/市场窗口对账并落 `cosmetic_inventory`/`market_reconciliation`；Steam 端口未配置时 `SERVICE_UNAVAILABLE`，不伪造 0 差异） |
+| 8006 CosmeticService | `ApplyRefund` | **已实现**（按 `(steam_id, external_ref)` 幂等，最近一笔 OWNED 置 REVOKED，写审计） |
 
 跨服务材料扣减统一走 `Common` 的 `IItemConsumer` / `GrpcItemConsumeClient`，调用 8004 时同时携带
 `x-endless-caller` 与 `x-endless-token`（取自 `security.internal_token`），8004 侧按 `reason` 做调用方绑定。
 
-### 8006 CosmeticService 骨架状态
+### 8006 CosmeticService 实现说明
 
-`Services/Cosmetic/` 只含进程入口与 `CosmeticServiceImpl` 骨架：7 个 RPC 全部按 `cosmetic.proto`
-签名注册，但**未实现业务**，一律返回 gRPC `UNIMPLEMENTED`（不返回伪造目录/库存、不写假成功）。
+外观目录是唯一不落库的数据：读 `Config/cosmetic_catalog.json`（与 `skill_variants.json` 同目录，
+可用 `ENDLESS_TOWER_COSMETIC_CATALOG` 覆盖路径）。文件缺失、解析失败或条目非法只告警并跳过，
+不内置任何条目；目录为空时 `GetCosmeticCatalog` 返回空列表，`GrantCosmetic` 一律
+`RESOURCE_NOT_FOUND(-9)`。
 
-| RPC | 状态 |
+```json
+{
+  "content_version": 1,
+  "cosmetics": [
+    {
+      "cosmetic_id": "skin_knight_01",
+      "itemdefid": 1001,
+      "name_key": "cosmetic.skin_knight_01",
+      "set_id": "",
+      "rarity": 3,
+      "tradable": true,
+      "marketable": true
+    }
+  ]
+}
+```
+
+持久化（`008_cosmetic_service.sql`，可重复执行）：
+
+| 表 | 用途 |
 | --- | --- |
-| `GetCosmeticCatalog`/`GetCosmeticInventory` | 骨架，`UNIMPLEMENTED` |
-| `GrantCosmetic`/`RevokeCosmetic` | 骨架，`UNIMPLEMENTED` |
-| `SyncInventory`/`ReconcileMarket`/`ApplyRefund` | 骨架，`UNIMPLEMENTED` |
+| `cosmetic_inventory` | 库存镜像，主键 `(steam_id, grant_id)`；`steam_item_id=0` 表示 Steam 侧尚未回填；`state` 1=OWNED 2=REVOKED |
+| `cosmetic_grant` | 发放/撤销/退款审计与幂等，`idempotency_key` 唯一，`action` 取 `grant`/`revoke`/`refund` |
+| `market_reconciliation` | 市场归属变化，主键 `(steam_id, steam_item_id, changed_at)`，只记变化后的持有人 |
+
+- 写接口（`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund`）要求
+  `x-endless-caller` 属于 `TowerClimbService`/`SteamService`/`AdminTool`，并按 `security.internal_token`
+  校验 `x-endless-token`；客户端直连返回 `PERMISSION_DENIED("CALLER_NOT_ALLOWED")`。只读接口不校验。
+- 幂等：同一 `idempotency_key` 重放返回首次结果且 `replayed=true`；同 key 换请求体返回
+  `IDEMPOTENCY_CONFLICT(-43)`；撤销已撤销的发放返回 `revoked=true, replayed=true`，不重复写审计。
+- Steam 边界：仓库不含 Steamworks SDK，`ISteamInventoryGateway` 默认不可用。`SyncInventory`/
+  `ReconcileMarket` 在不可用时返回 `SERVICE_UNAVAILABLE(-7)`，不返回“0 差异”冒充成功；
+  `GrantCosmetic` 仍在本地落账，`steam_item_id=0` 表示待回填（对账任务在接入 SDK 后补齐）。
+- `ApplyRefund` 的 proto 未给 `grant_id`，最小口径为：按 `(steam_id, external_ref)` 幂等，
+  撤销该玩家最近一笔 OWNED 发放（`acquired_at` 最大、同秒按 `grant_id` 倒序），不改战力/榜单，
+  不回收已装备表现。
+- 8006 不写 `item_instance`/`item_ledger`，与 8004 不互写对方物品。
+
+单测：`CosmeticServiceTests`（`BUILD_TESTS=ON`），覆盖目录、幂等重放/冲突、越权（无元数据、
+非白名单调用方、错 token）、撤销/退款状态流转与失败保留、对账增删差异与市场去重。
 
 旧 `Services/Trading/`（`TradingServiceImpl`/`TradingManager`/`TradingService` 目标）与
 `Common/proto/trading.proto` 保留在仓库中，但已从 `Server/CMakeLists.txt` 移除、不参与构建，
