@@ -40,18 +40,22 @@ int32_t RowI32(MYSQL_ROW row, unsigned int index)
 }
 
 constexpr const char* kInventoryColumns =
-    "grant_id, cosmetic_id, steam_item_id, state, acquired_at, updated_at, last_synced_at";
+    "grant_id, cosmetic_id, steam_item_id, state, acquired_at, updated_at, last_synced_at, "
+    "backfill_attempts, last_backfill_at, last_backfill_error";
 
-CosmeticInventoryRecord ReadInventory(MYSQL_ROW row)
+CosmeticInventoryRecord ReadInventory(MYSQL_ROW row, unsigned int offset = 0)
 {
     CosmeticInventoryRecord record;
-    record.grant_id = RowString(row, 0);
-    record.cosmetic_id = RowString(row, 1);
-    record.steam_item_id = RowU64(row, 2);
-    record.state = RowI32(row, 3);
-    record.acquired_at = RowU64(row, 4);
-    record.updated_at = RowU64(row, 5);
-    record.last_synced_at = RowU64(row, 6);
+    record.grant_id = RowString(row, offset + 0);
+    record.cosmetic_id = RowString(row, offset + 1);
+    record.steam_item_id = RowU64(row, offset + 2);
+    record.state = RowI32(row, offset + 3);
+    record.acquired_at = RowU64(row, offset + 4);
+    record.updated_at = RowU64(row, offset + 5);
+    record.last_synced_at = RowU64(row, offset + 6);
+    record.backfill_attempts = static_cast<uint32_t>(RowU64(row, offset + 7));
+    record.last_backfill_at = RowU64(row, offset + 8);
+    record.last_backfill_error = RowString(row, offset + 9);
     return record;
 }
 
@@ -585,4 +589,85 @@ bool MySqlCosmeticRepository::RecordMarketChange(uint64_t steam_id, const Market
         std::to_string(change.changed_at) + ", " + std::to_string(window_start) + ", " +
         std::to_string(window_end) + ", " + std::to_string(now) + ")";
     return conn->Execute(sql) && conn->GetAffectedRows() > 0;
+}
+
+std::vector<CosmeticBackfillCandidate> MySqlCosmeticRepository::ListPendingBackfill(
+    uint32_t limit, uint64_t after_steam_id, const std::string& after_grant_id)
+{
+    std::vector<CosmeticBackfillCandidate> candidates;
+
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return candidates;
+    }
+
+    const std::string sql =
+        std::string("SELECT steam_id, ") + kInventoryColumns +
+        " FROM cosmetic_inventory WHERE state = " + std::to_string(COSMETIC_STATE_OWNED) +
+        " AND steam_item_id = 0 AND (steam_id > " + std::to_string(after_steam_id) +
+        " OR (steam_id = " + std::to_string(after_steam_id) + " AND grant_id > " +
+        Quote(*conn, after_grant_id) + ")) ORDER BY steam_id, grant_id LIMIT " +
+        std::to_string(limit);
+    if (!conn->Query(sql))
+    {
+        return candidates;
+    }
+
+    MYSQL_RES* result = conn->GetResult();
+    if (result == nullptr)
+    {
+        return candidates;
+    }
+    MYSQL_ROW row = nullptr;
+    while ((row = mysql_fetch_row(result)) != nullptr)
+    {
+        CosmeticBackfillCandidate candidate;
+        candidate.steam_id = RowU64(row, 0);
+        candidate.record = ReadInventory(row, 1);
+        candidates.push_back(std::move(candidate));
+    }
+    mysql_free_result(result);
+    return candidates;
+}
+
+bool MySqlCosmeticRepository::BackfillSteamItem(uint64_t steam_id, const std::string& grant_id,
+                                                uint64_t steam_item_id, uint64_t now)
+{
+    if (steam_item_id == 0)
+    {
+        return false;
+    }
+
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return false;
+    }
+
+    const std::string sql =
+        "UPDATE cosmetic_inventory SET steam_item_id = " + std::to_string(steam_item_id) +
+        ", backfill_attempts = backfill_attempts + 1, last_backfill_at = " +
+        std::to_string(now) + ", last_backfill_error = '', updated_at = " + std::to_string(now) +
+        " WHERE steam_id = " + std::to_string(steam_id) + " AND grant_id = " +
+        Quote(*conn, grant_id) + " AND state = " + std::to_string(COSMETIC_STATE_OWNED) +
+        " AND steam_item_id = 0";
+    return conn->Execute(sql) && conn->GetAffectedRows() > 0;
+}
+
+bool MySqlCosmeticRepository::RecordBackfillFailure(uint64_t steam_id, const std::string& grant_id,
+                                                    const std::string& error, uint64_t now)
+{
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return false;
+    }
+
+    const std::string sql =
+        "UPDATE cosmetic_inventory SET backfill_attempts = backfill_attempts + 1, "
+        "last_backfill_at = " + std::to_string(now) + ", last_backfill_error = " +
+        Quote(*conn, error.substr(0, 255)) + " WHERE steam_id = " + std::to_string(steam_id) +
+        " AND grant_id = " + Quote(*conn, grant_id);
+    return conn->Execute(sql);
 }

@@ -1,16 +1,19 @@
 #include <gtest/gtest.h>
 
+#include "CosmeticBackfill.h"
 #include "CosmeticCallGuard.h"
 #include "CosmeticCatalog.h"
 #include "CosmeticServiceImpl.h"
 #include "InMemoryCosmeticRepository.h"
 #include "ISteamInventoryGateway.h"
+#include "../../../Common/include/CommonDef.h"
 #include "../../../Common/include/ErrorCode.h"
 
 #include <grpcpp/grpcpp.h>
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -45,6 +48,10 @@ public:
     bool snapshot_fails = false;
     bool market_fails = false;
     uint64_t next_item_id = 5001;
+    int add_attempts = 0;
+    int add_calls = 0;
+    std::set<std::string> fail_cosmetic_ids;
+    std::vector<uint64_t> removed_item_ids;
     std::map<uint64_t, std::vector<SteamInventorySnapshot>> snapshots;
     std::vector<MarketChangeRecord> market_changes;
 
@@ -54,9 +61,9 @@ public:
                      const std::string& idempotency_key, std::string* error) override
     {
         (void)steam_id;
-        (void)cosmetic_id;
         (void)idempotency_key;
-        if (!available || add_fails)
+        ++add_attempts;
+        if (!available || add_fails || fail_cosmetic_ids.count(cosmetic_id) > 0)
         {
             if (error != nullptr)
             {
@@ -64,13 +71,13 @@ public:
             }
             return 0;
         }
+        ++add_calls;
         return next_item_id++;
     }
 
     bool RemoveItem(uint64_t steam_id, uint64_t steam_item_id, std::string* error) override
     {
         (void)steam_id;
-        (void)steam_item_id;
         if (!available || remove_fails)
         {
             if (error != nullptr)
@@ -79,6 +86,7 @@ public:
             }
             return false;
         }
+        removed_item_ids.push_back(steam_item_id);
         return true;
     }
 
@@ -220,6 +228,30 @@ protected:
         grpc::ClientContext context;
         AsInternal(context, caller);
         return stub_->ApplyRefund(&context, request, response);
+    }
+
+    // 直接落一笔 pending 发放（steam_item_id=0），用于补发任务测试
+    std::string SeedPendingGrant(const std::string& cosmetic_id, const std::string& key)
+    {
+        CosmeticActionRecord action;
+        action.idempotency_key = key;
+        action.action = COSMETIC_ACTION_GRANT;
+        action.grant_id = "cg-" + key;
+        action.steam_id = kSteamId;
+        action.cosmetic_id = cosmetic_id;
+        action.state = COSMETIC_STATE_OWNED;
+        action.created_at = GetCurrentTimestamp();
+
+        CosmeticInventoryRecord record;
+        record.grant_id = action.grant_id;
+        record.cosmetic_id = cosmetic_id;
+        record.steam_item_id = 0;
+        record.state = COSMETIC_STATE_OWNED;
+        record.acquired_at = action.created_at;
+        record.updated_at = action.created_at;
+
+        EXPECT_TRUE(repository_->CreateGrant(action, record));
+        return action.grant_id;
     }
 
     ::CosmeticService::GetCosmeticInventoryResponse Inventory(uint64_t steam_id)
@@ -820,4 +852,107 @@ TEST_F(CosmeticServiceTest, EmptyInternalTokenRejectsWriteCalls)
 
     strict_server->Shutdown();
 }
+
+// 补发任务：网关未配置时返回 -7，不扫描、不写任何回填
+TEST_F(CosmeticServiceTest, BackfillRequiresSteamGateway)
+{
+    const std::string grant_id = SeedPendingGrant("skin_knight", "bg-1");
+
+    const auto report = RunSteamItemBackfill(*repository_, *gateway_);
+    EXPECT_EQ(report.error_code, ErrorCode::SERVICE_UNAVAILABLE);
+    EXPECT_EQ(report.scanned, 0U);
+    EXPECT_EQ(gateway_->add_attempts, 0);
+
+    const auto row = repository_->FindInventory(kSteamId, grant_id);
+    ASSERT_TRUE(row.has_value());
+    EXPECT_EQ(row->steam_item_id, 0U);
+    EXPECT_EQ(row->backfill_attempts, 0U);
+    EXPECT_TRUE(row->last_backfill_error.empty());
+}
+
+// 补发成功：回填 steam_item_id 并持久化，重复执行不重复补发
+TEST_F(CosmeticServiceTest, BackfillFillsSteamItemIdOnce)
+{
+    gateway_->available = true;
+    gateway_->next_item_id = 9001;
+    const std::string grant_id = SeedPendingGrant("skin_knight", "bg-2");
+
+    const auto first = RunSteamItemBackfill(*repository_, *gateway_);
+    EXPECT_EQ(first.error_code, ErrorCode::SUCCESS);
+    EXPECT_EQ(first.scanned, 1U);
+    EXPECT_EQ(first.backfilled, 1U);
+    EXPECT_EQ(first.failed, 0U);
+    EXPECT_EQ(gateway_->add_calls, 1);
+
+    const auto row = repository_->FindInventory(kSteamId, grant_id);
+    ASSERT_TRUE(row.has_value());
+    EXPECT_EQ(row->steam_item_id, 9001U);
+    EXPECT_EQ(row->backfill_attempts, 1U);
+    EXPECT_GT(row->last_backfill_at, 0U);
+    EXPECT_TRUE(row->last_backfill_error.empty());
+
+    // 第二次执行：该行不再是 pending，不会再次调 Steam
+    const auto second = RunSteamItemBackfill(*repository_, *gateway_);
+    EXPECT_EQ(second.error_code, ErrorCode::SUCCESS);
+    EXPECT_EQ(second.scanned, 0U);
+    EXPECT_EQ(second.backfilled, 0U);
+    EXPECT_EQ(gateway_->add_calls, 1);
+}
+
+// 单条失败不中断整批，失败原因留在库存行上可查
+TEST_F(CosmeticServiceTest, BackfillContinuesAfterSingleFailure)
+{
+    gateway_->available = true;
+    gateway_->next_item_id = 9002;
+    const std::string failed_grant = SeedPendingGrant("skin_knight", "bg-3a");
+    const std::string ok_grant = SeedPendingGrant("pet_cat", "bg-3b");
+    gateway_->fail_cosmetic_ids.insert("skin_knight");
+
+    const auto report = RunSteamItemBackfill(*repository_, *gateway_);
+    EXPECT_EQ(report.error_code, ErrorCode::SUCCESS);
+    EXPECT_EQ(report.scanned, 2U);
+    EXPECT_EQ(report.failed, 1U);
+    EXPECT_EQ(report.backfilled, 1U);
+
+    const auto failed_row = repository_->FindInventory(kSteamId, failed_grant);
+    ASSERT_TRUE(failed_row.has_value());
+    EXPECT_EQ(failed_row->steam_item_id, 0U);
+    EXPECT_EQ(failed_row->backfill_attempts, 1U);
+    EXPECT_FALSE(failed_row->last_backfill_error.empty());
+
+    const auto ok_row = repository_->FindInventory(kSteamId, ok_grant);
+    ASSERT_TRUE(ok_row.has_value());
+    EXPECT_EQ(ok_row->steam_item_id, 9002U);
+}
+
+// 补发后回填的 steam_item_id 能真正参与撤物：退款会调用 Steam RemoveItem
+TEST_F(CosmeticServiceTest, RefundAfterBackfillRemovesSteamItem)
+{
+    ::CosmeticService::GrantCosmeticResponse granted;
+    ASSERT_TRUE(Grant(kSteamId, "skin_knight", "grant-backfill", &granted).ok());
+    ASSERT_EQ(granted.error_code(), ErrorCode::SUCCESS);
+    ASSERT_EQ(granted.steam_item_id(), 0U);  // 发放时网关不可用
+
+    gateway_->available = true;
+    gateway_->next_item_id = 9003;
+    const auto report = RunSteamItemBackfill(*repository_, *gateway_);
+    ASSERT_EQ(report.error_code, ErrorCode::SUCCESS);
+    ASSERT_EQ(report.backfilled, 1U);
+
+    const auto backed = repository_->FindInventory(kSteamId, granted.grant_id());
+    ASSERT_TRUE(backed.has_value());
+    ASSERT_EQ(backed->steam_item_id, 9003U);
+
+    ::CosmeticService::ApplyRefundResponse refund;
+    ASSERT_TRUE(Refund(kSteamId, "refund-after-backfill", "refund-key", &refund).ok());
+    EXPECT_EQ(refund.error_code(), ErrorCode::SUCCESS);
+    EXPECT_EQ(refund.state(), ::CosmeticService::COSMETIC_STATE_REVOKED);
+    ASSERT_EQ(gateway_->removed_item_ids.size(), 1U);
+    EXPECT_EQ(gateway_->removed_item_ids[0], 9003U);
+
+    const auto inventory = Inventory(kSteamId);
+    ASSERT_EQ(inventory.items_size(), 1);
+    EXPECT_EQ(inventory.items(0).state(), ::CosmeticService::COSMETIC_STATE_REVOKED);
+}
+
 

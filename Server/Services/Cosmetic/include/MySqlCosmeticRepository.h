@@ -35,4 +35,11 @@ public:
 
     bool RecordMarketChange(uint64_t steam_id, const MarketChangeRecord& change,
                             uint64_t window_start, uint64_t window_end, uint64_t now) override;
+
+    std::vector<CosmeticBackfillCandidate> ListPendingBackfill(
+        uint32_t limit, uint64_t after_steam_id, const std::string& after_grant_id) override;
+    bool BackfillSteamItem(uint64_t steam_id, const std::string& grant_id,
+                           uint64_t steam_item_id, uint64_t now) override;
+    bool RecordBackfillFailure(uint64_t steam_id, const std::string& grant_id,
+                               const std::string& error, uint64_t now) override;
 };

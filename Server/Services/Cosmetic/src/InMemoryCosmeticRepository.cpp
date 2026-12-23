@@ -276,3 +276,75 @@ bool InMemoryCosmeticRepository::RecordMarketChange(uint64_t steam_id,
     std::lock_guard<std::mutex> lock(mutex_);
     return market_changes_.insert({steam_id, change.steam_item_id, change.changed_at}).second;
 }
+
+std::vector<CosmeticBackfillCandidate> InMemoryCosmeticRepository::ListPendingBackfill(
+    uint32_t limit, uint64_t after_steam_id, const std::string& after_grant_id)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    std::vector<CosmeticBackfillCandidate> pending;
+    for (const auto& [key, record] : inventory_)
+    {
+        if (record.state != COSMETIC_STATE_OWNED || record.steam_item_id != 0)
+        {
+            continue;
+        }
+        // keyset 分页：严格大于上一批最后一个 (steam_id, grant_id)
+        if (key.first < after_steam_id ||
+            (key.first == after_steam_id && key.second <= after_grant_id))
+        {
+            continue;
+        }
+
+        CosmeticBackfillCandidate candidate;
+        candidate.steam_id = key.first;
+        candidate.record = record;
+        pending.push_back(std::move(candidate));
+        if (pending.size() >= limit)
+        {
+            break;
+        }
+    }
+    return pending;
+}
+
+bool InMemoryCosmeticRepository::BackfillSteamItem(uint64_t steam_id, const std::string& grant_id,
+                                                   uint64_t steam_item_id, uint64_t now)
+{
+    if (steam_item_id == 0)
+    {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = inventory_.find({steam_id, grant_id});
+    if (it == inventory_.end() || it->second.state != COSMETIC_STATE_OWNED ||
+        it->second.steam_item_id != 0)
+    {
+        return false;
+    }
+
+    it->second.steam_item_id = steam_item_id;
+    it->second.backfill_attempts += 1;
+    it->second.last_backfill_at = now;
+    it->second.last_backfill_error.clear();
+    it->second.updated_at = now;
+    return true;
+}
+
+bool InMemoryCosmeticRepository::RecordBackfillFailure(uint64_t steam_id,
+                                                       const std::string& grant_id,
+                                                       const std::string& error, uint64_t now)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = inventory_.find({steam_id, grant_id});
+    if (it == inventory_.end())
+    {
+        return false;
+    }
+
+    it->second.backfill_attempts += 1;
+    it->second.last_backfill_at = now;
+    it->second.last_backfill_error = error.substr(0, 255);
+    return true;
+}
