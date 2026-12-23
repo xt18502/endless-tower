@@ -1,5 +1,5 @@
 {
-  "content_version": 1,
+  "content_version": 2,
   "cosmetics": [
     { "cosmetic_id": "cos_shop01_head", "itemdefid": 0, "name_key": "loc_cosmetic_shop01_head", "set_id": "set_shop_01", "rarity": 3, "tradable": true, "marketable": true },
     { "cosmetic_id": "cos_shop01_chest", "itemdefid": 0, "name_key": "loc_cosmetic_shop01_chest", "set_id": "set_shop_01", "rarity": 3, "tradable": true, "marketable": true },
@@ -28,6 +28,20 @@
     { "cosmetic_id": "cos_ach03_legs", "itemdefid": 0, "name_key": "loc_cosmetic_ach03_legs", "set_id": "set_ach_red_path", "rarity": 5, "tradable": true, "marketable": true },
     { "cosmetic_id": "cos_ach03_feet", "itemdefid": 0, "name_key": "loc_cosmetic_ach03_feet", "set_id": "set_ach_red_path", "rarity": 5, "tradable": true, "marketable": true },
     { "cosmetic_id": "cos_ach03_weapon", "itemdefid": 0, "name_key": "loc_cosmetic_ach03_weapon", "set_id": "set_ach_red_path", "rarity": 5, "tradable": true, "marketable": true },
+
+    { "cosmetic_id": "cos_ach04_head", "itemdefid": 0, "name_key": "loc_cosmetic_ach04_head", "set_id": "set_ach_codex_full", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach04_chest", "itemdefid": 0, "name_key": "loc_cosmetic_ach04_chest", "set_id": "set_ach_codex_full", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach04_hands", "itemdefid": 0, "name_key": "loc_cosmetic_ach04_hands", "set_id": "set_ach_codex_full", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach04_legs", "itemdefid": 0, "name_key": "loc_cosmetic_ach04_legs", "set_id": "set_ach_codex_full", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach04_feet", "itemdefid": 0, "name_key": "loc_cosmetic_ach04_feet", "set_id": "set_ach_codex_full", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach04_weapon", "itemdefid": 0, "name_key": "loc_cosmetic_ach04_weapon", "set_id": "set_ach_codex_full", "rarity": 5, "tradable": true, "marketable": true },
+
+    { "cosmetic_id": "cos_ach05_head", "itemdefid": 0, "name_key": "loc_cosmetic_ach05_head", "set_id": "set_ach_deep_water", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach05_chest", "itemdefid": 0, "name_key": "loc_cosmetic_ach05_chest", "set_id": "set_ach_deep_water", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach05_hands", "itemdefid": 0, "name_key": "loc_cosmetic_ach05_hands", "set_id": "set_ach_deep_water", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach05_legs", "itemdefid": 0, "name_key": "loc_cosmetic_ach05_legs", "set_id": "set_ach_deep_water", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach05_feet", "itemdefid": 0, "name_key": "loc_cosmetic_ach05_feet", "set_id": "set_ach_deep_water", "rarity": 5, "tradable": true, "marketable": true },
+    { "cosmetic_id": "cos_ach05_weapon", "itemdefid": 0, "name_key": "loc_cosmetic_ach05_weapon", "set_id": "set_ach_deep_water", "rarity": 5, "tradable": true, "marketable": true },
 
     { "cosmetic_id": "cos_season01_head", "itemdefid": 0, "name_key": "loc_cosmetic_season01_head", "set_id": "set_season_s01", "rarity": 4, "tradable": true, "marketable": true },
     { "cosmetic_id": "cos_season01_chest", "itemdefid": 0, "name_key": "loc_cosmetic_season01_chest", "set_id": "set_season_s01", "rarity": 4, "tradable": true, "marketable": true },
