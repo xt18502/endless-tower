@@ -2,12 +2,12 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.0 |
+| 文档版本 | v1.1 |
 | 日期 | 2026-12-23 |
-| 状态 | 契约已实现（`e7a49bd`）；本文把“proto 未写清、实现按最小口径先定”的语义正式收口，含 3 处建议修正 |
+| 状态 | 契约已实现（`e7a49bd`）；**C-1–C-4 已修复（`4196739`，见 §11）**，语义冻结 |
 | 文档类型 | 契约核对清单（实现口径固化 / 调用方限制 / 幂等 / 错误码 / 验收） |
 | 基线 | 《V2 服务边界文档》v1.7（D-V2-8006）、联机增补 v1.13 §3.8/§5.7/§6.2、`DataLayer/MySQL/migrations/008_cosmetic_service.sql`、`Server/Config/service_config.json` |
-| 实际实现 | `Server/Services/Cosmetic/`（`CosmeticServiceImpl`、`CosmeticCatalog`、`CosmeticCallGuard`、`SteamInventoryGateway`、`MySqlCosmeticRepository`、`InMemoryCosmeticRepository`），25 个单测 |
+| 实际实现 | `Server/Services/Cosmetic/`（`CosmeticServiceImpl`、`CosmeticCatalog`、`CosmeticCallGuard`、`SteamInventoryGateway`、`MySqlCosmeticRepository`、`InMemoryCosmeticRepository`），28 个单测 |
 | 覆盖范围 | `cosmetic.proto` 7 个 RPC 的实现语义、目录加载、幂等键、表职责、错误码、调用方矩阵、目录数据空缺 |
 | 不在范围 | Steamworks SDK 真实接入（当前为 `UnavailableSteamInventoryGateway`）、运营后台 UI、外观内容制作 |
 
@@ -17,13 +17,14 @@
 
 1. 8006 已从骨架变为真实现：`GetCosmeticCatalog`/`GetCosmeticInventory`/`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund` 七接口全部落地，旧的 `Services/Trading/` 保留源码但不构建、不注册。
 2. proto 只给了字段与注释，未定“边界语义”。实现先按最小口径定了 13 条，本文逐条固化（§3，编号 **S-01–S-13**），并追加 6 条从实现读出的补充口径（**S-14–S-19**）避免下一轮再猜。
-3. 三处建议修正（详见 §11）：
-   - **C-1（建议改实现）** `ApplyRefund` 的幂等实际只按 `idempotency_key`，`(steam_id, external_ref)` 没有唯一约束，同一退款单换 key 会再撤一笔；`BUILD.md` 里“按 `(steam_id, external_ref)` 幂等”的表述与实现不符。
-   - **C-2（建议改实现）** `ApplyRefund` 不调用 Steam 撤物，与 `RevokeCosmetic` 不对称，会留下“本地已 REVOKED、Steam 仍有物品”的漂移。
-   - **C-3（建议改配置/启动校验）** `internal_token` 为空时 `CosmeticCallGuard` 只校验调用方名字，等于任何知道 header 名的进程都能写；生产必须非空。
+3. 四处建议修正已全部修复（`4196739`，落法规格见 §11）：
+   - **C-1 已修** 退款单号唯一：迁移 `009` 加 `uk_cosmetic_refund_ticket (steam_id, external_ref)`，`ApplyRefund` 先按单号查重，命中即 `replayed=true`，换 `idempotency_key` 也不会再撤第二笔。
+   - **C-2 已修** 退款与撤销统一走 `RemoveSteamItemFor`：先 Steam `RemoveItem`，失败 `-7` 且不落状态。
+   - **C-3 已修** `internal_token` 为空时 fail closed：写 RPC 一律 `CALLER_NOT_ALLOWED`，只读 RPC 不受影响。
+   - **C-4 已修** 8006 `dependencies` 改为 `["MySQL"]`。
 4. 权限拒绝不走 `error_code`，走 gRPC `PERMISSION_DENIED` + message `CALLER_NOT_ALLOWED`（与 8004 同风格，与 8008 管理面的 `error_code=-38/-10` 不同）。两种风格并存已在 §6 登记，本轮不改。
 5. `Config/cosmetic_catalog.json` 仓库内不存在，目录数据尚未落地：目录为空时 `GetCosmeticCatalog` 返回 200 + 空 `entries`，`GrantCosmetic` 对所有 `cosmetic_id` 返回 `-9`。这是当前最大的功能空缺（§8）。
-6. 8006 声明的依赖是 `MySQL + Redis`（`service_config.json`），实现只用 MySQL，Redis 零引用；清单按实际登记，配置项待服务端二选一（§5.3）。
+6. 8006 依赖已收敛为只 `MySQL`（`service_config.json`，C-4 已修），实现与声明一致；Redis 零引用。
 
 ---
 
@@ -46,7 +47,7 @@
 
 ## 3. 实现先定的语义（逐条固化）
 
-> 每条给：现状口径 → 实现位置 → 判断。标 **【保留】** 的按现状写进契约；标 **【建议改】** 的同时登记在 §11。
+> 每条给：现状口径 → 实现位置 → 判断。**【保留】**= 按现状写进契约；**【已修 C-x】**= 原建议已按 §11 落地，本节写的是修复后的口径。
 
 ### S-01 `GetCosmeticCatalog.content_version` 只认 0 或当前版本 【保留】
 
@@ -96,15 +97,14 @@
 - Steam 撤物失败 → `-7`，**状态保持 OWNED**（不回滚本地，不静默成功）。
 - 实现：`RevokeCosmetic`（292–400）。
 
-### S-07 `ApplyRefund` 的定位规则 【保留，幂等口径建议改：C-1】
+### S-07 `ApplyRefund` 的定位与幂等 【已修 C-1/C-2】
 
 - proto 无 `grant_id`，退款按该玩家**最近一笔 OWNED** 执行：`ORDER BY acquired_at DESC, grant_id DESC LIMIT 1`；
 - 无 OWNED → `-9`；
 - 撤销结果：`state=REVOKED`、`reason="refund"`、响应 `grant_id` 为被撤的那笔；
-- 幂等：**只按 `idempotency_key`**；key 命中且 `(steam_id, external_ref)` 一致 → `replayed=true`；不一致 → `-43`；
-- **【建议改】C-1**：同一 `external_ref` 换 key 会再撤第二笔（`idempotency_key` 是唯一键，`external_ref` 没有唯一约束）。退款单号天然幂等，建议 `cosmetic_grant` 增唯一键 `(steam_id, external_ref)`（`external_ref != ''`）或退款前按 `external_ref` 查重，命中直接返回首次结果。
-- 实现：`ApplyRefund`（590–672）、`LatestOwned`（`MySqlCosmeticRepository.cpp` 309–321）。
-- **【建议改】C-2**：退款不调用 Steam `RemoveItem`，与 `RevokeCosmetic` 不对称；Steam 经济侧退款由 Valve 回收物品时本地状态会漂移，建议退款路径同样走 `RemoveItem`（失败则 `-7`）。
+- **幂等（C-1 已修）**：先按 `idempotency_key` 查 `cosmetic_grant`；再按 `(steam_id, external_ref)` 走 `FindRefund` —— **换 key、同一退款单号也返回首次结果**（`replayed=true`，`grant_id`/`state` 取首次）。DB 侧由迁移 `009` 的 `uk_cosmetic_refund_ticket (steam_id, external_ref)` 兜底并发，`ApplyStateChange` 冲突时读回首次结果，**绝不撤第二笔**；同 key 不同请求体 → `-43`。
+- **撤物（C-2 已修）**：与 `RevokeCosmetic` 统一走 `RemoveSteamItemFor`——先 Steam `RemoveItem`，失败 `-7` 且**不落状态**（仍是 OWNED）；`steam_item_id=0` 视为 Steam 侧尚无物品，仅改本地镜像并告警。
+- 实现：`ApplyRefund`、`RemoveSteamItemFor`、`FindRefund`、`LatestOwned`；迁移 `009_cosmetic_refund_ticket.sql`。
 
 ### S-08 `SyncInventory` 单人/批量口径 【保留】
 
@@ -128,16 +128,16 @@
 
 - `SyncInventory`、`ReconcileMarket` 在 gateway `Available()==false` 时直接 `-7`（`SERVICE_UNAVAILABLE`），**不返回 0 差异**、不落任何行；
 - 语义：没有快照就不可能算出真实差异，返回 0 会让调用方误以为“已对齐”。
-- `RevokeCosmetic` 在 gateway 可用且 `steam_item_id!=0` 时失败同样 `-7`；`steam_item_id==0` 的撤销不需要 Steam。
+- `RevokeCosmetic`/`ApplyRefund` 撤物失败同样 `-7`（统一走 `RemoveSteamItemFor`），且都不落状态；`steam_item_id==0` 时不需要 Steam，只改本地镜像。
 - 实现：`SyncInventory` 498–504、`ReconcileMarket` 544–549、`RevokeCosmetic` 351–362。
 
-### S-11 调用方限制（5 写 / 2 读） 【保留，token 空缺见 C-3】
+### S-11 调用方限制（5 写 / 2 读） 【已修 C-3】
 
 - 写 RPC 要求 metadata：`x-endless-caller` ∈ `{TowerClimbService, SteamService, AdminTool}`，且 `x-endless-token` 等于进程内部 token（`ServiceRunner::InternalToken()`）；
 - 两个只读 RPC **不鉴权**；
 - 失败统一返回 gRPC `PERMISSION_DENIED`，message 固定 `CALLER_NOT_ALLOWED`，**不写 `error_code`**；
-- **【建议改】C-3**：`internal_token` 为空时（开发模式）只校验调用方名字，任何进程只要填对 header 就能写。生产必须配置 token；建议 token 为空时拒绝注册写 RPC 或直接启动失败。
-- 实现：`CosmeticCallGuard::IsAllowedCall`（`CosmeticCallGuard.cpp` 37–72），metadata 常量 `x-endless-caller` / `x-endless-token`。
+- **fail closed（C-3 已修）**：`internal_token` 为空时，写 RPC **一律拒绝**（`CALLER_NOT_ALLOWED`），不再“只校验调用方名字”；启动时打 error 日志提示未配置 token；只读 RPC 不受影响。
+- 实现：`CosmeticCallGuard::IsAllowedCall`，metadata 常量 `x-endless-caller` / `x-endless-token`。
 
 ### S-12 目录不入库，只建 3 张表 【保留】
 
@@ -146,11 +146,11 @@
 - 外观**不写** `item_instance`（道具归 8004），8006 与 8004 无数据交叉。
 - 注：`schema.sql` 未合并这 3 张表，走 migration 增量，符合“不改共享 schema”的约定。
 
-### S-13 依赖声明与实际不符 【建议改配置】
+### S-13 依赖声明 【已修 C-4】
 
-- `service_config.json` 的 8006 `dependencies` 声明 `["MySQL","Redis"]`；
-- 实现只连 MySQL（`CosmeticCore` 只链 `Common`/`Proto`，`Cosmetic/` 下 Redis 零引用，无缓存、无分布式锁）；
-- 建议：`dependencies` 改为 `["MySQL"]`；若后续要给 `GetCosmeticInventory` 加缓存再补 Redis 并同步清单。**本清单按实际（MySQL）登记，配置项待服务端改一行**。
+- `service_config.json` 的 8006 `dependencies` 现为 `["MySQL"]`；
+- 实现只连 MySQL（`CosmeticCore` 只链 `Common`/`Proto`，`Cosmetic/` 下 Redis 零引用，无缓存、无分布式锁），声明与实际一致；
+- 若后续要给 `GetCosmeticInventory` 加缓存，需同时补 Redis 实现、`dependencies` 与本节登记。
 
 ### S-14 库存查询口径 【补充】
 
@@ -218,7 +218,7 @@
 | 表 | 职责 | 主键/唯一 | 谁写 | 说明 |
 | --- | --- | --- | --- | --- |
 | `cosmetic_inventory` | 玩家外观**本地镜像**（每笔发放一行） | PK `(steam_id, grant_id)` | 8006 | `state` 1=OWNED 2=REVOKED；`steam_item_id=0` 表示待回填；`last_synced_at` 由 Sync 刷新 |
-| `cosmetic_grant` | 写动作**审计 + 幂等** | PK `idempotency_key` | 8006 | `action ∈ {grant, revoke, refund}`；含 `run_id`/`drop_uid`/`reason`/`external_ref`；重放不写新行 |
+| `cosmetic_grant` | 写动作**审计 + 幂等** | PK `idempotency_key`；**UNIQUE `uk_cosmetic_refund_ticket (steam_id, external_ref)`**（迁移 009） | 8006 | `action ∈ {grant, revoke, refund}`；含 `run_id`/`drop_uid`/`reason`/`external_ref`；重放不写新行；**非退款动作 `external_ref` 为 `NULL`**（NULL 不参与唯一键判重），退款动作为单号字符串 |
 | `market_reconciliation` | 市场归属变化**流水** | PK `(steam_id, steam_item_id, changed_at)` | 8006 | 只记变化后的 `owner_steam_id` 与窗口，不记买卖双方、不定价、不改归属 |
 
 ### 5.2 非表资产
@@ -233,7 +233,7 @@
 | 项 | 声明 | 实际 | 处置 |
 | --- | --- | --- | --- |
 | MySQL | 有 | 有（`DatabasePool`） | 保留 |
-| Redis | 有（`dependencies`） | **无引用** | C-3/S-13：配置改为只声明 MySQL |
+| Redis | **无**（C-4 已改为只声明 MySQL） | 无引用 | 已收敛；加缓存时再补声明与实现 |
 | Steamworks SDK | 契约要求 | 未接入（`UnavailableSteamInventoryGateway`） | 对账类 RPC 返回 `-7`，发放/撤销本地可用 |
 
 ---
@@ -247,7 +247,7 @@
 | 0 | `SUCCESS` | 正常；`replayed=true` 也走 0 |
 | -2 | `INVALID_PARAMETER` | 目录版本非 0/当前；`steam_id=0`；字段超长；退款窗口非法 |
 | -3 | `DATABASE_ERROR` | 发放/撤销/退款落库失败 |
-| -7 | `SERVICE_UNAVAILABLE` | Steam gateway 未配置（`SyncInventory`/`ReconcileMarket`）；Steam 撤物失败；仓储未就绪；目录为空指针 |
+| -7 | `SERVICE_UNAVAILABLE` | Steam gateway 未配置（`SyncInventory`/`ReconcileMarket`）；**撤销/退款 `RemoveItem` 失败**（不落状态）；仓储未就绪；目录为空指针 |
 | -9 | `RESOURCE_NOT_FOUND` | 未知 `cosmetic_id`；未知/他人 `grant_id`；退款时无 OWNED |
 | -43 | `IDEMPOTENCY_CONFLICT` | 同 `idempotency_key` 不同请求体（发放/撤销/退款） |
 
@@ -265,8 +265,8 @@
 | 同 key 撤销已撤销项 | `replayed=true`，`revoked=true`，不重复审计 |
 | 换 key 撤销已撤销项 | 同上（状态已达成不报错） |
 | 同 key 退款 | `replayed=true`，返回原 `grant_id` |
-| 同 `external_ref` 换 key 退款 | **当前会再撤一笔（C-1）**，建议加唯一约束 |
-| 撤销/退款与 Steam 撤物 | 撤销失败 → `-7` 且本地保持 OWNED；退款不撤物（C-2） |
+| **同 `external_ref` 换 key 退款** | **`replayed=true`，返回首次 `grant_id`/`state`，不再撤第二笔**（C-1 已修：`FindRefund` + `uk_cosmetic_refund_ticket`；并发冲突时读回首次结果） |
+| 撤销/退款与 Steam 撤物 | 先 `RemoveItem`：失败 → `-7` 且本地保持 OWNED（撤销/退款一致，C-2 已修）；`steam_item_id=0` 时跳过 Steam、只改本地 |
 
 ---
 
@@ -277,6 +277,8 @@
 | 8-1 | `Config/cosmetic_catalog.json` 不存在 | 目录空、`content_version=0`；`GetCosmeticCatalog` 返回 200+空列表；`GrantCosmetic` 对任意 `cosmetic_id` 返回 `-9` | 外观发放全链路不可用；客户端拿到空目录 | 由内容侧提供目录文件（含 `content_version`），随内容包发版；仓库可不附带，但**部署包必须带** |
 | 8-2 | Steamworks SDK 未接入 | `SyncInventory`/`ReconcileMarket` 恒 `-7`；发放 `steam_item_id=0` | 外观只在游戏库内“记账”，Steam Inventory 无物品 | M-V2-07 接 SDK 后补 `Available()` 与真实 `AddItem/RemoveItem/GetAllItems/GetMarketChanges` |
 | 8-3 | `steam_item_id=0` 无补发路径 | 这些行被 Sync 跳过（S-08） | 接 SDK 后早期发放的物品不会自动补 | 增加“待回填发放”补偿任务：扫 `cosmetic_grant` 中 `steam_item_id=0 && action=grant`，逐笔 `AddItem` 回填（可作为 `SyncInventory` 的前置步骤） |
+
+> **8-3 风险（仍然存在，未随 C-1–C-4 修复）**：`steam_item_id=0` 是“本地已落账、Steam 侧无物品”的中间态，当前**只有写入、没有回收**——`SyncInventory` 明确跳过这些行（避免误判为 Steam 侧丢失），`RevokeCosmetic`/`ApplyRefund` 也会把它们当作“无 Steam 物品可撤”。因此**接上 SDK 之后，早期发放不会自动回填**，会长期停留在 `steam_item_id=0`；必须补 8-3 的补偿任务，否则这部分外观在 Steam Inventory 里永远不存在（玩家侧表现为“游戏内显示拥有、Steam 库存查不到”）。此外 `RemoveItem` 对这些行是空操作，一旦真实补发后又被退款，需要在补偿任务里记录回填结果，否则仍会漏撤。
 | 8-4 | 目录无版本历史 | 非当前版本请求 `-2` | 老客户端跨版本可能全部拿不到目录 | 客户端按“拿不到就本地兜底缓存”处理；内容侧变更目录时同步升 `content_version` |
 
 ---
@@ -300,7 +302,8 @@
 | A-13 | 退款外部引用冲突 | 同 key 不同 `external_ref` → `-43` | `ApplyRefundRejectsConflictingExternalRef` |
 | A-14 | 重新发放 | 换 key 再发 → 新行 OWNED | `RegrantAfterRevokeCreatesNewOwnedRow` |
 | A-15 | 不写道具表 | `Server/` 全量检索：8006 不出现 `item_instance` 写操作 | 代码评审 |
-| A-16 | C-1/C-2 修复后回归 | 同 `external_ref` 换 key 不重复撤销；退款会撤 Steam 物品 | **待补** |
+| A-16 | C-1/C-2 回归（已修复） | 同 `external_ref` 换 key → `replayed=true` 且只撤一笔；退款撤物失败 → `-7` 且仍 OWNED | `ApplyRefundIsIdempotentPerExternalRef`、`ApplyRefundKeepsOwnedWhenSteamRemoveFails` |
+| A-17 | C-3 空 token fail closed | `internal_token` 为空时 5 个写 RPC 全被 `PERMISSION_DENIED`，只读两接口照常 | `EmptyInternalTokenRejectsWriteCalls` |
 
 ---
 
@@ -318,16 +321,16 @@
 
 ---
 
-## 11. 建议修正（供服务端排期）
+## 11. 建议修正（C-1–C-4 已全部修复，`4196739`）
 
-| # | 类型 | 现状 | 建议 | 理由 |
+| # | 类型 | 原问题 | **实际落法（已修）** | 对应验收 |
 | --- | --- | --- | --- | --- |
-| C-1 | 改实现 + 改表述 | `ApplyRefund` 仅按 `idempotency_key` 判重，`(steam_id, external_ref)` 无唯一约束；`BUILD.md` 写成“按 `(steam_id, external_ref)` 幂等” | 加唯一键 `(steam_id, external_ref)`（空串除外）或退款前按 `external_ref` 查重；同步修正 `BUILD.md` 表述 | 退款单号是天然幂等键；换 key 重放会误撤第二笔，属于资损面 |
-| C-2 | 改实现 | 退款只改本地状态，不调 Steam `RemoveItem` | 退款路径与 `RevokeCosmetic` 对齐：先撤物，失败 `-7` 且不落状态 | 否则 Steam 侧回收后本地仍 OWNED 或反之，对账永远对不平 |
-| C-3 | 改配置/启动校验 | `internal_token` 为空时只校验 caller 名 | 生产强制非空；为空时拒绝启动或只注册只读 RPC | 现阶段任何进程填对 header 即可发放/撤销外观 |
-| C-4 | 改配置 | 8006 `dependencies` 含 Redis | 改为 `["MySQL"]` | 声明与实际不符，会误导部署与监控（S-13） |
+| C-1 | 退款幂等 | 仅按 `idempotency_key` 判重，同一退款单换 key 会再撤第二笔 | 新增迁移 `009_cosmetic_refund_ticket.sql`：`external_ref` 改可空、历史非退款动作归 `NULL`、加 `uk_cosmetic_refund_ticket (steam_id, external_ref)`；`ApplyRefund` 先走 `FindRefund(steam_id, external_ref)`，**命中即 `replayed=true` 返回首次 `grant_id`/`state`**；并发由唯一键兜底，落库冲突后再查一次首次结果，绝不再撤第二笔 | A-16、A-13 |
+| C-2 | 退款撤物 | 退款只改本地状态，Steam 侧不回收 | 撤销与退款统一走 `RemoveSteamItemFor`：**先 Steam `RemoveItem`**，失败 → `-7` 且**不落状态**（仍 OWNED）；`steam_item_id=0` 视为 Steam 无物品可撤，仅改本地镜像并告警 | A-12、A-16 |
+| C-3 | 空 token 放行 | `internal_token` 为空时只校验 `x-endless-caller` | `CosmeticCallGuard` **fail closed**：token 为空时写 RPC 一律拒绝（`PERMISSION_DENIED` / `CALLER_NOT_ALLOWED`），只读 RPC 不受影响；启动打 error 日志 | A-17、A-11 |
+| C-4 | 依赖声明 | `dependencies` 含 Redis，实现只用 MySQL | `service_config.json` 改为 `["MySQL"]`，声明与实现一致 | — |
 
-> C-1/C-2 属实现修正，本文只登记口径与判据（A-16），不改代码；C-3/C-4 为配置与启动校验项。
+> 修复提交同时更新了 `Server/BUILD.md`（退款幂等/撤物/token/依赖四处表述），旧版清单里“C-1 需同步修正 BUILD.md”一条已闭环。**残余风险只剩 §8-3（`steam_item_id=0` 无补发路径），不在 C-1–C-4 范围内。**
 
 ---
 
@@ -340,7 +343,8 @@
 | `Server/Common/proto/cosmetic.proto` | 7 RPC、`CosmeticState`、字段编号 |
 | `Server/Services/Cosmetic/**` | 实现口径（本文 S-01–S-19） |
 | `DataLayer/MySQL/migrations/008_cosmetic_service.sql` | 3 张表 |
-| `Server/BUILD.md` | 8006 实现说明（C-1 需同步修正） |
+| `DataLayer/MySQL/migrations/009_cosmetic_refund_ticket.sql` | 退款单号唯一键 `uk_cosmetic_refund_ticket`、`external_ref` 可空 |
+| `Server/BUILD.md` | 8006 实现说明（C-1–C-4 表述已对齐） |
 
 ---
 
@@ -349,3 +353,4 @@
 | 版本 | 日期 | 修订 | 作者 |
 | --- | --- | --- | --- |
 | v1.0 | 2026-12-23 | 首版：按 `e7a49bd` 实现固化 13 条最小口径（S-01–S-13）+ 6 条补充（S-14–S-19）；补调用方矩阵、三张表职责、错误码（含 `-7/-9/-43` 与 `PERMISSION_DENIED` 双风格）、目录/Steam 空缺 4 项、验收 16 项；登记 C-1–C-4 四处建议修正。不改 proto/schema | 架构 |
+| v1.1 | 2026-12-23 | 按 `4196739` 把 C-1–C-4 标为已修并写清落法：C-1 迁移 `009` 唯一键 + `FindRefund` 命中即 `replayed`；C-2 退款/撤销统一先 `RemoveItem`、失败 `-7` 不落状态；C-3 空 token fail closed；C-4 依赖只留 MySQL。同步 S-07/S-10/S-11/S-13、表职责、错误码、幂等表、参考；验收补 A-16 回归与 A-17（共 17 项）、单测 28。**§8-3（`steam_item_id=0` 无补发路径）保留为缺口并补风险说明：接 SDK 后早期发放不会自动回填** | 架构 |
