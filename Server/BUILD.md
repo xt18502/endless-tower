@@ -157,7 +157,7 @@ Server/Scripts/stop_all.sh
 | 8006 CosmeticService | `GetCosmeticCatalog`/`GetCosmeticInventory` | **已实现**（目录读 `Config/cosmetic_catalog.json`，缺失告警并返回空目录；库存走 MySQL/内存镜像，分页 + `last_synced_at`） |
 | 8006 CosmeticService | `GrantCosmetic`/`RevokeCosmetic` | **已实现**（`cosmetic_grant` 幂等键唯一，重放 `replayed=true`；状态 OWNED/REVOKED；不写 `item_instance`） |
 | 8006 CosmeticService | `SyncInventory`/`ReconcileMarket` | **已实现**（按 Steam 快照/市场窗口对账并落 `cosmetic_inventory`/`market_reconciliation`；Steam 端口未配置时 `SERVICE_UNAVAILABLE`，不伪造 0 差异） |
-| 8006 CosmeticService | `ApplyRefund` | **已实现**（按 `(steam_id, external_ref)` 幂等，最近一笔 OWNED 置 REVOKED，写审计） |
+| 8006 CosmeticService | `ApplyRefund` | **已实现**（按 `idempotency_key` 幂等；无 `grant_id` 时取最近一笔 OWNED 置 REVOKED 并写审计。`(steam_id, external_ref)` 目前只在 key 命中后比对，尚无唯一约束——见 8006 清单 C-1） |
 
 跨服务材料扣减统一走 `Common` 的 `IItemConsumer` / `GrpcItemConsumeClient`，调用 8004 时同时携带
 `x-endless-caller` 与 `x-endless-token`（取自 `security.internal_token`），8004 侧按 `reason` 做调用方绑定。
