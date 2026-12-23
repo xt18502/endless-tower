@@ -128,6 +128,9 @@ mysql -u root -p endless_tower < DataLayer/MySQL/migrations/010_season_service.s
 
 # 011：8007 本地会话表 steam_session（可重复执行）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/011_steam_session.sql
+
+# 012：8006 steam_item_id 补发状态列 + 扫描索引（可重复执行，增量于 001–011）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/012_cosmetic_steam_backfill.sql
 ```
 
 迁移脚本使用 `CREATE TABLE IF NOT EXISTS` 以及基于 `information_schema` 的
@@ -226,9 +229,30 @@ Server/Scripts/stop_all.sh
 - 8006 不写 `item_instance`/`item_ledger`，与 8004 不互写对方物品；`service_config.json` 的
   8006 `dependencies` 只声明 `MySQL`（无 Redis 引用）。
 
+### 8006 steam_item_id 补发（清单 §8-3）
+
+早期发放的 `steam_item_id=0` 行不会被 `SyncInventory` 自动回填，需要补偿任务：
+
+```bash
+# 进程内子命令：扫描一批 pending 发放，经 Steam 网关补发并回填，完成后退出
+./CosmeticService --backfill-steam-items
+# 退出码：0 = 成功扫描完成；2 = 网关未配置/补发被拒（SERVICE_UNAVAILABLE，不写任何回填）
+```
+
+- 扫描条件 `state=OWNED AND steam_item_id=0`，按 `(steam_id, grant_id)` keyset 分页（默认 100 条/批），
+  不依赖 OFFSET，边回填边扫描不会漏行或死循环。
+- 单条失败（Steam 返回 0）只记 `STEAM_BACKFILL_FAILED` 日志并写 `backfill_attempts +1`、
+  `last_backfill_at`、`last_backfill_error`（迁移 012 三列），继续处理同批其余行。
+- 回填通过 `UPDATE ... WHERE state=OWNED AND steam_item_id=0` 条件更新，并持久化 `steam_item_id`；
+  重复执行时该行不再是 pending，不会重复补发。`AddItem` 幂等键为 `backfill:<grant_id>`。
+- 补发成功后撤销/退款照常走 Steam `RemoveItem`（用回填出的 `steam_item_id`），失败返回 `-7`
+  且不落状态。
+- 迁移 012 只加列与索引，不改 001–011，不触碰 `item_instance` 与 proto。
+
 单测：`CosmeticServiceTests`（`BUILD_TESTS=ON`），覆盖目录、幂等重放/冲突（含同一退款单换 key）、
 越权（无元数据、非白名单调用方、错 token、空 token fail closed）、撤销/退款状态流转与撤物失败保留、
-对账增删差异与市场去重。
+对账增删差异与市场去重，以及补发任务（网关未配置 -7 不写、成功回填后重复执行不重复补发、
+单条失败不中断并留失败原因、补发后退款能撤物）。
 
 ### 8005 SeasonService 实现说明
 

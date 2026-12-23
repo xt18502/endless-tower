@@ -8,6 +8,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 旧的 Services/Trading 保留在仓库中，但不加入构建，也不再注册 TradingService。
 set(COSMETIC_CORE_SOURCES
     src/CosmeticServiceImpl.cpp
+    src/CosmeticBackfill.cpp
     src/CosmeticCatalog.cpp
     src/CosmeticCallGuard.cpp
     src/SteamInventoryGateway.cpp

@@ -50,6 +50,17 @@ public:
     virtual bool MarkRevoked(uint64_t steam_id, const std::string& grant_id, uint64_t now) = 0;
     virtual bool TouchSyncedAt(uint64_t steam_id, uint64_t now) = 0;
 
+    // ---------- steam_item_id 补发（迁移 012） ----------
+    // 扫描 state=OWNED 且 steam_item_id=0 的发放，按 (steam_id, grant_id) keyset 分页
+    virtual std::vector<CosmeticBackfillCandidate> ListPendingBackfill(
+        uint32_t limit, uint64_t after_steam_id, const std::string& after_grant_id) = 0;
+    // 条件回填：仅当仍为 OWNED 且 steam_item_id=0 时写入（防并发重复回填）
+    virtual bool BackfillSteamItem(uint64_t steam_id, const std::string& grant_id,
+                                   uint64_t steam_item_id, uint64_t now) = 0;
+    // 记录补发失败原因（落在库存行上，便于排查与重试）
+    virtual bool RecordBackfillFailure(uint64_t steam_id, const std::string& grant_id,
+                                       const std::string& error, uint64_t now) = 0;
+
     // 市场变化落账：同 (steam_id, steam_item_id, changed_at) 只记一次，
     // 返回 true 表示本次新记录
     virtual bool RecordMarketChange(uint64_t steam_id, const MarketChangeRecord& change,

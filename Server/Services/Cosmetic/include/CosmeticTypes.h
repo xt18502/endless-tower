@@ -45,6 +45,17 @@ struct CosmeticInventoryRecord
     uint64_t acquired_at = 0;
     uint64_t updated_at = 0;
     uint64_t last_synced_at = 0;
+    // 补发（steam_item_id 回填）状态，迁移 012；失败原因可查
+    uint32_t backfill_attempts = 0;
+    uint64_t last_backfill_at = 0;
+    std::string last_backfill_error;
+};
+
+// 补发扫描候选：库存行本身不带 steam_id（主键的一部分），扫描时一并带出
+struct CosmeticBackfillCandidate
+{
+    uint64_t steam_id = 0;
+    CosmeticInventoryRecord record;
 };
 
 // cosmetic_grant：写接口审计 + 幂等记录（幂等键唯一）
