@@ -2,9 +2,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.1 |
+| 文档版本 | v1.2 |
 | 日期 | 2026-12-23 |
-| 状态 | 契约已实现（`e7a49bd`）；**C-1–C-4 已修复（`4196739`，见 §11）**，语义冻结 |
+| 状态 | 契约已实现（`e7a49bd`）；C-1–C-4 已修复（`4196739`）；**§8-3 补发任务已实现（2026-12-23），缺口关闭** |
 | 文档类型 | 契约核对清单（实现口径固化 / 调用方限制 / 幂等 / 错误码 / 验收） |
 | 基线 | 《V2 服务边界文档》v1.7（D-V2-8006）、联机增补 v1.13 §3.8/§5.7/§6.2、`DataLayer/MySQL/migrations/008_cosmetic_service.sql`、`Server/Config/service_config.json` |
 | 实际实现 | `Server/Services/Cosmetic/`（`CosmeticServiceImpl`、`CosmeticCatalog`、`CosmeticCallGuard`、`SteamInventoryGateway`、`MySqlCosmeticRepository`、`InMemoryCosmeticRepository`），28 个单测 |
@@ -25,6 +25,7 @@
 4. 权限拒绝不走 `error_code`，走 gRPC `PERMISSION_DENIED` + message `CALLER_NOT_ALLOWED`（与 8004 同风格，与 8008 管理面的 `error_code=-38/-10` 不同）。两种风格并存已在 §6 登记，本轮不改。
 5. `Config/cosmetic_catalog.json` 仓库内不存在，目录数据尚未落地：目录为空时 `GetCosmeticCatalog` 返回 200 + 空 `entries`，`GrantCosmetic` 对所有 `cosmetic_id` 返回 `-9`。这是当前最大的功能空缺（§8）。
 6. 8006 依赖已收敛为只 `MySQL`（`service_config.json`，C-4 已修），实现与声明一致；Redis 零引用。
+7. **§8-3 已闭环（2026-12-23）**：`steam_item_id=0` 的待回填发放由 `CosmeticService --backfill-steam-items` + 迁移 `012` 补发，4 个用例含“补发后退款能撤物”；剩余空缺只有 8-1（目录文件）与 8-2（SDK 接入）。
 
 ---
 
@@ -86,7 +87,7 @@
 
 - `steam_gateway_->Available()==false`（当前默认）或 Steam 加物失败 → 不报错，落 `cosmetic_inventory(state=OWNED)`，`steam_item_id=0` 表示**待回填**；
 - 响应 `error_code=0`、`state=OWNED`、`steam_item_id=0`；
-- 缺口：`SyncInventory` 对 `steam_item_id=0` 的行一律跳过（S-08），**没有补发路径**，这些行会永久停留在待回填。补发应由 8007/对账任务按 `cosmetic_grant.steam_item_id=0` 驱动，当前未实现（§8-3）。
+- **补发已闭环（2026-12-23）**：`steam_item_id=0` 的行仍被 `SyncInventory` 跳过（S-08，避免误判丢失），但新增 `CosmeticService --backfill-steam-items` 补偿任务按 `cosmetic_grant` 中 `steam_item_id=0 && action=grant` 逐笔回填，作为对账前置步骤；含“补发后退款能撤物”用例（§8-3、A-18）。
 - 实现：`GrantCosmetic`（221–235、250–257）。
 
 ### S-06 撤销的幂等与未命中 【保留】
@@ -276,10 +277,10 @@
 | --- | --- | --- | --- | --- |
 | 8-1 | `Config/cosmetic_catalog.json` 不存在 | 目录空、`content_version=0`；`GetCosmeticCatalog` 返回 200+空列表；`GrantCosmetic` 对任意 `cosmetic_id` 返回 `-9` | 外观发放全链路不可用；客户端拿到空目录 | 由内容侧提供目录文件（含 `content_version`），随内容包发版；仓库可不附带，但**部署包必须带** |
 | 8-2 | Steamworks SDK 未接入 | `SyncInventory`/`ReconcileMarket` 恒 `-7`；发放 `steam_item_id=0` | 外观只在游戏库内“记账”，Steam Inventory 无物品 | M-V2-07 接 SDK 后补 `Available()` 与真实 `AddItem/RemoveItem/GetAllItems/GetMarketChanges` |
-| 8-3 | `steam_item_id=0` 无补发路径 | 这些行被 Sync 跳过（S-08） | 接 SDK 后早期发放的物品不会自动补 | 增加“待回填发放”补偿任务：扫 `cosmetic_grant` 中 `steam_item_id=0 && action=grant`，逐笔 `AddItem` 回填（可作为 `SyncInventory` 的前置步骤） |
-
-> **8-3 风险（仍然存在，未随 C-1–C-4 修复）**：`steam_item_id=0` 是“本地已落账、Steam 侧无物品”的中间态，当前**只有写入、没有回收**——`SyncInventory` 明确跳过这些行（避免误判为 Steam 侧丢失），`RevokeCosmetic`/`ApplyRefund` 也会把它们当作“无 Steam 物品可撤”。因此**接上 SDK 之后，早期发放不会自动回填**，会长期停留在 `steam_item_id=0`；必须补 8-3 的补偿任务，否则这部分外观在 Steam Inventory 里永远不存在（玩家侧表现为“游戏内显示拥有、Steam 库存查不到”）。此外 `RemoveItem` 对这些行是空操作，一旦真实补发后又被退款，需要在补偿任务里记录回填结果，否则仍会漏撤。
+| 8-3 | ~~`steam_item_id=0` 无补发路径~~ **已闭环（2026-12-23）** | 原：Sync 跳过这些行、早期发放不回填 | 已实现补偿任务，不再长期停留待回填 | `CosmeticService --backfill-steam-items`（启动参数）+ 迁移 `012` + 4 个用例（含“补发后退款能撤物”）；扫 `cosmetic_grant` 中 `steam_item_id=0 && action=grant` 逐笔回填，作为对账前置步骤 |
 | 8-4 | 目录无版本历史 | 非当前版本请求 `-2` | 老客户端跨版本可能全部拿不到目录 | 客户端按“拿不到就本地兜底缓存”处理；内容侧变更目录时同步升 `content_version` |
+
+> **8-3 闭环说明**：原风险为“`steam_item_id=0` 只有写入、没有回收”→ 接 SDK 后早期发放永不回填、退款也撤不到物。现已由 `--backfill-steam-items` 关闭：回填后 `steam_item_id` 非 0，退款/撤销走 `RemoveSteamItemFor` 可正常撤物（新增用例覆盖）。仍建议把补发作为 `SyncInventory` 前置步骤定期跑，以覆盖补偿任务上线前的历史数据。
 
 ---
 
@@ -304,6 +305,7 @@
 | A-15 | 不写道具表 | `Server/` 全量检索：8006 不出现 `item_instance` 写操作 | 代码评审 |
 | A-16 | C-1/C-2 回归（已修复） | 同 `external_ref` 换 key → `replayed=true` 且只撤一笔；退款撤物失败 → `-7` 且仍 OWNED | `ApplyRefundIsIdempotentPerExternalRef`、`ApplyRefundKeepsOwnedWhenSteamRemoveFails` |
 | A-17 | C-3 空 token fail closed | `internal_token` 为空时 5 个写 RPC 全被 `PERMISSION_DENIED`，只读两接口照常 | `EmptyInternalTokenRejectsWriteCalls` |
+| A-18 | 待回填发放可补发 | `--backfill-steam-items` 跑完后 `steam_item_id` 非 0；补发后退款/撤销能撤到物；重复跑不重复加物 | `Server/Services/Cosmetic/tests/` 4 个补发用例（含「补发后退款能撤物」） |
 
 ---
 
@@ -354,3 +356,4 @@
 | --- | --- | --- | --- |
 | v1.0 | 2026-12-23 | 首版：按 `e7a49bd` 实现固化 13 条最小口径（S-01–S-13）+ 6 条补充（S-14–S-19）；补调用方矩阵、三张表职责、错误码（含 `-7/-9/-43` 与 `PERMISSION_DENIED` 双风格）、目录/Steam 空缺 4 项、验收 16 项；登记 C-1–C-4 四处建议修正。不改 proto/schema | 架构 |
 | v1.1 | 2026-12-23 | 按 `4196739` 把 C-1–C-4 标为已修并写清落法：C-1 迁移 `009` 唯一键 + `FindRefund` 命中即 `replayed`；C-2 退款/撤销统一先 `RemoveItem`、失败 `-7` 不落状态；C-3 空 token fail closed；C-4 依赖只留 MySQL。同步 S-07/S-10/S-11/S-13、表职责、错误码、幂等表、参考；验收补 A-16 回归与 A-17（共 17 项）、单测 28。**§8-3（`steam_item_id=0` 无补发路径）保留为缺口并补风险说明：接 SDK 后早期发放不会自动回填** | 架构 |
+| v1.2 | 2026-12-23 | §8-3 关闭：`steam_item_id=0` 待回填发放由 `CosmeticService --backfill-steam-items`（迁移 `012`，4 个用例含“补发后退款能撤物”）补发；同步 S-05、§8 表与闭环说明、新增验收 A-18、§1 第 7 条。剩余空缺：8-1 目录文件、8-2 SDK 接入 | 架构 |
