@@ -104,9 +104,13 @@ uint32_t DBConnection::GetErrorNo() const
 std::string DBConnection::EscapeString(const std::string& str)
 {
     if (!conn_) return str;
-    char buffer[4096];
-    mysql_real_escape_string(conn_, buffer, str.c_str(), str.length());
-    return std::string(buffer);
+
+    // 按最坏情况（每个字符转义为 2 字节）预留缓冲区，避免长文本（如云存档）溢出
+    std::string escaped(str.size() * 2 + 1, '\0');
+    const unsigned long length = mysql_real_escape_string(
+        conn_, escaped.data(), str.c_str(), static_cast<unsigned long>(str.size()));
+    escaped.resize(length);
+    return escaped;
 }
 
 DatabasePool& DatabasePool::Instance()

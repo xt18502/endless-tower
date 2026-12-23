@@ -122,6 +122,12 @@ mysql -u root -p endless_tower < DataLayer/MySQL/migrations/008_cosmetic_service
 
 # 009：8006 退款单唯一键 (steam_id, external_ref)（可重复执行，增量于 008）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/009_cosmetic_refund_ticket.sql
+
+# 010：8005 赛季榜单表 season_leaderboard（可重复执行）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/010_season_service.sql
+
+# 011：8007 本地会话表 steam_session（可重复执行）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/011_steam_session.sql
 ```
 
 迁移脚本使用 `CREATE TABLE IF NOT EXISTS` 以及基于 `information_schema` 的
@@ -138,7 +144,9 @@ Server/Scripts/stop_all.sh
 - 8 个进程固定端口 8001–8008；8002 只提供 `SkillSystemService`（`SkillResonanceService` 已退役，
   `skill_resonance.proto` 已删除）；
   8003 的匹配与 Run 同进程不同 service，匹配不直连 DS；
-  8006 只提供 `CosmeticService`（`TradingService` 已退役，不再注册）。
+  8006 只提供 `CosmeticService`（`TradingService` 已退役，不再注册）；
+  8005 赛季定义读 `Config/season_config.json`；8007 未接 Steamworks SDK，平台类 RPC 返回 `-7`，
+  会话只放行已落 `steam_session` 的记录。
 - 健康检查：`ss -ltn | grep -E ':800[1-8]'`（或脚本输出的“就绪”行）。
 - 敏感配置通过环境变量注入：`ENDLESS_TOWER_MYSQL_PASSWORD`、`ENDLESS_TOWER_REDIS_PASSWORD`、
   `ENDLESS_TOWER_TCPLUS_*`、`ENDLESS_TOWER_INTERNAL_TOKEN`。
@@ -161,6 +169,8 @@ Server/Scripts/stop_all.sh
 | 8006 CosmeticService | `GrantCosmetic`/`RevokeCosmetic` | **已实现**（`cosmetic_grant` 幂等键唯一，重放 `replayed=true`；状态 OWNED/REVOKED；不写 `item_instance`） |
 | 8006 CosmeticService | `SyncInventory`/`ReconcileMarket` | **已实现**（按 Steam 快照/市场窗口对账并落 `cosmetic_inventory`/`market_reconciliation`；Steam 端口未配置时 `SERVICE_UNAVAILABLE`，不伪造 0 差异） |
 | 8006 CosmeticService | `ApplyRefund` | **已实现**（按 `(steam_id, external_ref)` 幂等并有唯一约束 009，换 key 也不会撤第二笔；先 Steam `RemoveItem`，失败 `-7` 不落状态；无 `grant_id` 时取最近一笔 OWNED 置 REVOKED） |
+| 8005 SeasonService | `GetCurrentSeason`/`GetSeasonTasks`/`CompleteTask`/`GetLeaderboard` | **已实现**（赛季/任务定义读 `Config/season_config.json`；任务进度内存 + MySQL，按 `task_id` 幂等；榜单只读 `season_leaderboard`，按 `floor_reached DESC, ranked_seed ASC` 排序） |
+| 8007 SteamService | `ValidateSession`/`UnlockAchievement`/`UpdateLeaderboard`/`SyncCloudSave` | **已实现**（可插拔 `ISteamGateway` + 本地 `steam_session`；无 SDK 时网关不可用，平台类 RPC 返回 `-7`；成就/榜/云存档落本地镜像表；写接口内部白名单） |
 
 跨服务材料扣减统一走 `Common` 的 `IItemConsumer` / `GrpcItemConsumeClient`，调用 8004 时同时携带
 `x-endless-caller` 与 `x-endless-token`（取自 `security.internal_token`），8004 侧按 `reason` 做调用方绑定。
@@ -219,6 +229,73 @@ Server/Scripts/stop_all.sh
 单测：`CosmeticServiceTests`（`BUILD_TESTS=ON`），覆盖目录、幂等重放/冲突（含同一退款单换 key）、
 越权（无元数据、非白名单调用方、错 token、空 token fail closed）、撤销/退款状态流转与撤物失败保留、
 对账增删差异与市场去重。
+
+### 8005 SeasonService 实现说明
+
+赛季与任务定义只来自 `Config/season_config.json`（可用 `ENDLESS_TOWER_SEASON_CONFIG` 覆盖路径），
+代码里不内置赛季名、时间或任务；文件缺失/解析失败时 `GetCurrentSeason` 返回
+`SERVICE_UNAVAILABLE(-7)`，不会用默认赛季兜底。
+
+```json
+{
+  "current_season_id": 1,
+  "seasons": [
+    {
+      "season_id": 1,
+      "season_name": "Season 1",
+      "start_time": 1796083200,
+      "end_time": 1803859200,
+      "is_active": true,
+      "tasks": [
+        {"task_id": 1, "task_name": "赛季任务 1", "task_type": 1, "target_value": 10}
+      ]
+    }
+  ]
+}
+```
+
+- `is_active` 对外为「配置开关打开且当前时间落在 `[start_time, end_time]`」；`start_time`/`end_time`
+  为 `0` 表示该侧不设限。`CompleteTask` 在赛季未运行时返回 `INVALID_REQUEST(-8)`。
+- `GetSeasonTasks`：`steam_id=0` 返回 `INVALID_PARAMETER(-2)`；`season_id=0` 表示当前赛季；
+  显式赛季未配置返回 `RESOURCE_NOT_FOUND(-9)`。任务列表以配置为准，进度行缺失时返回
+  `progress=0, completed=false`，不写占位数据；`season_tasks` 中存在但配置已删除的任务不返回。
+- `CompleteTask`：proto 没有幂等键，按 `(steam_id, season_id, task_id)` 幂等；首次写入
+  `completed=1, progress=target_value`，重复请求返回首次结果（同为 `SUCCESS`），不会二次改写。
+  未知 `task_id` 返回 `-9`；不写 `item_instance`、不发奖励（本契约无奖励字段）。
+- `GetLeaderboard`：只读 `season_leaderboard`（010），不提供任何写榜 RPC；按
+  `floor_reached DESC, ranked_seed ASC, steam_id ASC` 排序取前 100。响应只映射 proto 既有字段，
+  `rank` 由真实榜单行排序位置得出，`score` 原样读取，不用层数推算，也不生成任何占位玩家。
+  `ranked_seed` 只参与排序，proto 无对应字段故不输出。
+- 持久化：任务进度复用 `schema.sql` 的 `season_tasks`；榜单表 `season_leaderboard` 由 010 新增。
+  无 MySQL 时降级为内存实现（领取不持久）。TcaplusDB 客户端仓库内不存在，8005 不以它为前提，
+  `service_config.json` 的 8005 `dependencies` 收敛为 `MySQL`。
+
+单测：`SeasonServiceTests`（`BUILD_TESTS=ON`），覆盖配置加载/缺失、当前赛季、任务合并与未知赛季、
+`CompleteTask` 按 `task_id` 幂等、未激活赛季拒绝、空榜、层数 + `ranked_seed` 排序与 `score` 原样映射。
+
+### 8007 SteamService 实现说明
+
+- 平台调用统一走 `ISteamGateway`；仓库不含 Steamworks SDK，运行时 `CreateSteamGateway()` 返回
+  `UnavailableSteamGateway`。网关未配置时 `UnlockAchievement`/`UpdateLeaderboard`/`SyncCloudSave`
+  一律返回 `SERVICE_UNAVAILABLE(-7)`，不写本地表、不返回假成功。
+- `ValidateSession` 先查本地 `steam_session`（011），token 只存 SHA-256 十六进制，TTL 默认 3600 秒。
+  本地未命中且网关不可用时返回 `-7` 且 `valid=false`；网关可用但票据非法返回
+  `UNAUTHORIZED(-6)`；只有网关校验通过或本地会话有效才返回 `valid=true`，不会凭空放行。
+  网关校验通过后先落 `steam_session` 再返回成功；落库失败返回 `DATABASE_ERROR(-3)`。
+- 调用方边界：`UnlockAchievement`/`UpdateLeaderboard` 仅允许
+  `x-endless-caller ∈ {TowerClimbService, CharacterGrowthService, SeasonService, AdminTool}`
+  且 `x-endless-token` 与 `security.internal_token` 一致；客户端直连、非白名单、错 token 返回
+  `PERMISSION_DENIED("CALLER_NOT_ALLOWED")`，token 为空时 fail closed。
+  `ValidateSession`/`SyncCloudSave` 是客户端登录与偏好存档入口，不做该白名单校验。
+- 本地镜像：`player_achievements`（重复解锁保留首次时间）、`steam_leaderboards`
+  （按请求分值镜像，不做服务端排名）、`player_cloud_saves`（proto 无大小语义，最小口径限 64 KiB
+  且拒绝空串）。8007 不写 `item_instance`，不碰 Steam Inventory（归 8006）。
+- proto 未写清的语义：榜分直接采用请求值（由调用方/Steam 决定 keep-best）；云存档空串拒绝；
+  会话 TTL 固定 3600 秒（无 proto 字段）；`SyncCloudSave` 只存客户端偏好/键位，不承载进度真源。
+
+单测：`SteamServiceTests`（`BUILD_TESTS=ON`），覆盖网关未配置四 RPC 全 `-7`、非法会话不伪造
+`valid=true`、会话落库后离线仍可校验、客户端直连/非白名单/错 token/空 token 拒绝、网关失败不落库、
+云存档大小上限。
 
 旧 `Services/Trading/`（`TradingServiceImpl`/`TradingManager`/`TradingService` 目标）与
 `Common/proto/trading.proto` 保留在仓库中，但已从 `Server/CMakeLists.txt` 移除、不参与构建，

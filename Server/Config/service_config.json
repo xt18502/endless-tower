@@ -33,7 +33,7 @@
       "port": 8005,
       "host": "127.0.0.1",
       "grpc_services": ["SeasonService"],
-      "dependencies": ["MySQL", "Redis", "TcaplusDB"]
+      "dependencies": ["MySQL"]
     },
     {
       "name": "CosmeticService",
@@ -47,7 +47,7 @@
       "port": 8007,
       "host": "127.0.0.1",
       "grpc_services": ["SteamService"],
-      "dependencies": ["MySQL", "Redis"]
+      "dependencies": ["MySQL"]
     },
     {
       "name": "AntiCheatService",

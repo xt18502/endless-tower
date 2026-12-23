@@ -1,0 +1,44 @@
+{
+  "current_season_id": 1,
+  "seasons": [
+    {
+      "season_id": 1,
+      "season_name": "Season 1",
+      "start_time": 1796083200,
+      "end_time": 1803859200,
+      "is_active": true,
+      "tasks": [
+        {
+          "task_id": 1,
+          "task_name": "赛季任务 1：累计爬塔 10 层",
+          "task_type": 1,
+          "target_value": 10
+        },
+        {
+          "task_id": 2,
+          "task_name": "赛季任务 2：累计爬塔 30 层",
+          "task_type": 1,
+          "target_value": 30
+        },
+        {
+          "task_id": 3,
+          "task_name": "赛季任务 3：完成 10 次战斗",
+          "task_type": 2,
+          "target_value": 10
+        },
+        {
+          "task_id": 4,
+          "task_name": "赛季任务 4：解锁 1 个技能变体",
+          "task_type": 3,
+          "target_value": 1
+        },
+        {
+          "task_id": 5,
+          "task_name": "赛季任务 5：完成 1 次赛季塔挑战",
+          "task_type": 4,
+          "target_value": 1
+        }
+      ]
+    }
+  ]
+}

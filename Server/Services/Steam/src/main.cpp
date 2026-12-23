@@ -1,5 +1,8 @@
+#include "SteamGateway.h"
+#include "SteamRepositoryFactory.h"
 #include "SteamServiceImpl.h"
-#include "SteamManager.h"
+
+#include "../../../Common/include/Logger.h"
 #include "../../../Common/include/ServiceRunner.h"
 
 int main(int argc, char** argv)
@@ -11,14 +14,24 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    SteamManager::Instance().Initialize();
+    auto repository = CreateSteamRepository();
+    auto gateway = CreateSteamGateway();
 
-    SteamServiceImpl service;
+    if (!gateway->Available())
+    {
+        LOG_WARN("Steam gateway is unavailable: UnlockAchievement/UpdateLeaderboard/SyncCloudSave "
+                 "return SERVICE_UNAVAILABLE; ValidateSession only succeeds for sessions already "
+                 "persisted in steam_session");
+    }
+
+    if (runner.InternalToken().empty())
+    {
+        LOG_ERROR("security.internal_token is empty: UnlockAchievement/UpdateLeaderboard are "
+                  "rejected with CALLER_NOT_ALLOWED (fail closed)");
+    }
+
+    SteamServiceImpl service(repository, gateway, runner.InternalToken());
     runner.RegisterService(&service);
 
-    const int exit_code = runner.Run();
-
-    SteamManager::Instance().Shutdown();
-
-    return exit_code;
+    return runner.Run();
 }

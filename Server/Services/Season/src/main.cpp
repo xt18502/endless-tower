@@ -1,6 +1,8 @@
+#include "SeasonCatalog.h"
+#include "SeasonRepositoryFactory.h"
 #include "SeasonServiceImpl.h"
-#include "SeasonManager.h"
-#include "LeaderboardManager.h"
+
+#include "../../../Common/include/Logger.h"
 #include "../../../Common/include/ServiceRunner.h"
 
 int main(int argc, char** argv)
@@ -12,16 +14,17 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    SeasonManager::Instance().Initialize();
-    LeaderboardManager::Instance().Initialize();
+    auto catalog = std::make_shared<SeasonCatalog>(SeasonCatalog::LoadFromFile());
+    auto repository = CreateSeasonRepository();
 
-    SeasonServiceImpl service;
+    if (!catalog->HasConfig())
+    {
+        LOG_ERROR("Season config is missing or has no current season: GetCurrentSeason/"
+                  "GetSeasonTasks/CompleteTask/GetLeaderboard return SERVICE_UNAVAILABLE");
+    }
+
+    SeasonServiceImpl service(repository, catalog);
     runner.RegisterService(&service);
 
-    const int exit_code = runner.Run();
-
-    LeaderboardManager::Instance().Shutdown();
-    SeasonManager::Instance().Shutdown();
-
-    return exit_code;
+    return runner.Run();
 }
