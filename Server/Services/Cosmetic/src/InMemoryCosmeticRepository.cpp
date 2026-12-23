@@ -15,6 +15,21 @@ std::optional<CosmeticActionRecord> InMemoryCosmeticRepository::FindAction(
     return it->second;
 }
 
+std::optional<CosmeticActionRecord> InMemoryCosmeticRepository::FindRefund(
+    uint64_t steam_id, const std::string& external_ref)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& [key, record] : actions_)
+    {
+        if (record.action == COSMETIC_ACTION_REFUND && record.steam_id == steam_id &&
+            record.external_ref == external_ref)
+        {
+            return record;
+        }
+    }
+    return std::nullopt;
+}
+
 bool InMemoryCosmeticRepository::CreateGrant(const CosmeticActionRecord& action,
                                              const CosmeticInventoryRecord& inventory)
 {
@@ -36,6 +51,21 @@ bool InMemoryCosmeticRepository::ApplyStateChange(const CosmeticActionRecord& ac
     if (actions_.count(action.idempotency_key) > 0)
     {
         return false;
+    }
+
+    // 与迁移 009 的唯一键等价：同一退款单号只允许一笔退款
+    if (action.action == COSMETIC_ACTION_REFUND)
+    {
+        for (const auto& [key, existing] : actions_)
+        {
+            (void)key;
+            if (existing.action == COSMETIC_ACTION_REFUND &&
+                existing.steam_id == action.steam_id &&
+                existing.external_ref == action.external_ref)
+            {
+                return false;
+            }
+        }
     }
 
     auto it = inventory_.find({action.steam_id, action.grant_id});

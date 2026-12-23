@@ -207,6 +207,21 @@ protected:
         return stub_->RevokeCosmetic(&context, request, response);
     }
 
+    grpc::Status Refund(uint64_t steam_id, const std::string& external_ref,
+                        const std::string& idempotency_key,
+                        ::CosmeticService::ApplyRefundResponse* response,
+                        const std::string& caller = "SteamService")
+    {
+        ::CosmeticService::ApplyRefundRequest request;
+        request.set_steam_id(steam_id);
+        request.set_external_ref(external_ref);
+        request.set_idempotency_key(idempotency_key);
+
+        grpc::ClientContext context;
+        AsInternal(context, caller);
+        return stub_->ApplyRefund(&context, request, response);
+    }
+
     ::CosmeticService::GetCosmeticInventoryResponse Inventory(uint64_t steam_id)
     {
         ::CosmeticService::GetCosmeticInventoryRequest request;
@@ -686,3 +701,123 @@ TEST_F(CosmeticServiceTest, RegrantAfterRevokeCreatesNewOwnedRow)
     EXPECT_EQ(owned, 1);
     EXPECT_EQ(revoked_count, 1);
 }
+
+// C-1：退款单号 (steam_id, external_ref) 幂等，换 idempotency_key 也不能撤第二笔
+TEST_F(CosmeticServiceTest, ApplyRefundIsIdempotentPerExternalRef)
+{
+    gateway_->available = true;
+    gateway_->next_item_id = 6001;
+    ::CosmeticService::GrantCosmeticResponse first_grant;
+    ASSERT_TRUE(Grant(kSteamId, "skin_knight", "grant-1", &first_grant).ok());
+    ASSERT_EQ(first_grant.steam_item_id(), 6001U);
+
+    gateway_->next_item_id = 6002;
+    ::CosmeticService::GrantCosmeticResponse second_grant;
+    ASSERT_TRUE(Grant(kSteamId, "pet_cat", "grant-2", &second_grant).ok());
+    ASSERT_EQ(second_grant.steam_item_id(), 6002U);
+
+    ::CosmeticService::ApplyRefundResponse first_refund;
+    ASSERT_TRUE(Refund(kSteamId, "refund-1", "refund-key-a", &first_refund).ok());
+    ASSERT_EQ(first_refund.error_code(), ErrorCode::SUCCESS);
+    ASSERT_FALSE(first_refund.replayed());
+    ASSERT_FALSE(first_refund.grant_id().empty());
+
+    // 同一张退款单换 key：返回首次结果，不产生第二笔撤销
+    ::CosmeticService::ApplyRefundResponse replay;
+    ASSERT_TRUE(Refund(kSteamId, "refund-1", "refund-key-b", &replay).ok());
+    EXPECT_EQ(replay.error_code(), ErrorCode::SUCCESS);
+    EXPECT_TRUE(replay.replayed());
+    EXPECT_EQ(replay.grant_id(), first_refund.grant_id());
+
+    const auto inventory = Inventory(kSteamId);
+    ASSERT_EQ(inventory.total(), 2U);
+    int owned = 0;
+    int revoked_count = 0;
+    for (const auto& item : inventory.items())
+    {
+        if (item.state() == ::CosmeticService::COSMETIC_STATE_OWNED)
+        {
+            ++owned;
+        }
+        else if (item.state() == ::CosmeticService::COSMETIC_STATE_REVOKED)
+        {
+            ++revoked_count;
+        }
+    }
+    EXPECT_EQ(revoked_count, 1);
+    EXPECT_EQ(owned, 1);
+}
+
+// C-2：退款路径同样先撤 Steam 物品，失败返回 -7 且本地保持 OWNED
+TEST_F(CosmeticServiceTest, ApplyRefundKeepsOwnedWhenSteamRemoveFails)
+{
+    gateway_->available = true;
+    gateway_->next_item_id = 7001;
+    ::CosmeticService::GrantCosmeticResponse granted;
+    ASSERT_TRUE(Grant(kSteamId, "skin_knight", "grant-1", &granted).ok());
+    ASSERT_EQ(granted.steam_item_id(), 7001U);
+
+    gateway_->remove_fails = true;
+    ::CosmeticService::ApplyRefundResponse failed;
+    ASSERT_TRUE(Refund(kSteamId, "refund-2", "refund-key-a", &failed).ok());
+    EXPECT_EQ(failed.error_code(), ErrorCode::SERVICE_UNAVAILABLE);
+    EXPECT_FALSE(failed.replayed());
+
+    auto inventory = Inventory(kSteamId);
+    ASSERT_EQ(inventory.items_size(), 1);
+    EXPECT_EQ(inventory.items(0).state(), ::CosmeticService::COSMETIC_STATE_OWNED);
+
+    // 撤物恢复后同一退款单可正常完成（失败没有落状态，也没有占用退款单号）
+    gateway_->remove_fails = false;
+    ::CosmeticService::ApplyRefundResponse retried;
+    ASSERT_TRUE(Refund(kSteamId, "refund-2", "refund-key-b", &retried).ok());
+    EXPECT_EQ(retried.error_code(), ErrorCode::SUCCESS);
+    EXPECT_FALSE(retried.replayed());
+    inventory = Inventory(kSteamId);
+    EXPECT_EQ(inventory.items(0).state(), ::CosmeticService::COSMETIC_STATE_REVOKED);
+}
+
+// C-3：internal_token 为空时 fail closed，写 RPC 一律 CALLER_NOT_ALLOWED，只读仍可用
+TEST_F(CosmeticServiceTest, EmptyInternalTokenRejectsWriteCalls)
+{
+    auto strict_repository = std::make_shared<InMemoryCosmeticRepository>();
+    auto strict_gateway = std::make_shared<FakeSteamInventoryGateway>();
+    CosmeticServiceImpl strict_service(strict_repository, catalog_, strict_gateway, "");
+
+    grpc::ServerBuilder builder;
+    builder.RegisterService(&strict_service);
+    int port = 0;
+    builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+    auto strict_server = builder.BuildAndStart();
+    ASSERT_NE(strict_server, nullptr);
+    ASSERT_NE(port, 0);
+
+    auto channel = grpc::CreateChannel("127.0.0.1:" + std::to_string(port),
+                                       grpc::InsecureChannelCredentials());
+    auto stub = ::CosmeticService::CosmeticService::NewStub(channel);
+
+    // 只读不受影响
+    ::CosmeticService::GetCosmeticCatalogRequest catalog_request;
+    ::CosmeticService::GetCosmeticCatalogResponse catalog_response;
+    grpc::ClientContext catalog_context;
+    ASSERT_TRUE(stub->GetCosmeticCatalog(&catalog_context, catalog_request, &catalog_response).ok());
+    EXPECT_EQ(catalog_response.error_code(), ErrorCode::SUCCESS);
+    EXPECT_EQ(catalog_response.entries_size(), 2);
+
+    // 只带 caller、不带 token 的写调用被拒绝（即便 caller 在白名单内）
+    ::CosmeticService::GrantCosmeticRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_cosmetic_id("skin_knight");
+    request.set_idempotency_key("key-1");
+    ::CosmeticService::GrantCosmeticResponse response;
+    grpc::ClientContext context;
+    context.AddMetadata(CosmeticCallGuard::kCallerMetadata, "TowerClimbService");
+    const grpc::Status status = stub->GrantCosmetic(&context, request, &response);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.error_code(), grpc::StatusCode::PERMISSION_DENIED);
+    EXPECT_EQ(status.error_message(), CosmeticCallGuard::kRejectedReason);
+    EXPECT_EQ(strict_repository->FindAction("key-1").has_value(), false);
+
+    strict_server->Shutdown();
+}
+

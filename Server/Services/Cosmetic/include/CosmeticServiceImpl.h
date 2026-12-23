@@ -65,6 +65,10 @@ private:
     bool RejectIfNotAllowed(grpc::ServerContext* context, const char* method,
                             grpc::Status* status) const;
 
+    // 撤销/退款前统一走 Steam 撤物：失败返回 SERVICE_UNAVAILABLE，调用方不得落状态
+    int32_t RemoveSteamItemFor(uint64_t steam_id, const CosmeticInventoryRecord& record,
+                               const char* rpc_name);
+
     // 同步单个玩家；返回业务错误码（0 = 成功）
     int32_t SyncPlayer(uint64_t steam_id, ::CosmeticService::SyncInventoryResponse* response);
     // 批量模式：按本地已知玩家取批次

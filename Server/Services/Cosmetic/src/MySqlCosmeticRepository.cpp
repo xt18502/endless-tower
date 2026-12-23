@@ -18,6 +18,12 @@ std::string Quote(DBConnection& conn, const std::string& value)
     return "'" + conn.EscapeString(value) + "'";
 }
 
+// 非退款动作的 external_ref 落 NULL：唯一键 (steam_id, external_ref) 允许多个 NULL
+std::string NullableQuote(DBConnection& conn, const std::string& value)
+{
+    return value.empty() ? std::string("NULL") : Quote(conn, value);
+}
+
 std::string RowString(MYSQL_ROW row, unsigned int index)
 {
     return (row != nullptr && row[index] != nullptr) ? std::string(row[index]) : std::string();
@@ -56,7 +62,8 @@ std::string ActionValues(DBConnection& conn, const CosmeticActionRecord& action)
            Quote(conn, action.cosmetic_id) + ", " + Quote(conn, action.run_id) + ", " +
            Quote(conn, action.drop_uid) + ", " + std::to_string(action.steam_item_id) + ", " +
            std::to_string(action.state) + ", " + Quote(conn, action.reason) + ", " +
-           Quote(conn, action.external_ref) + ", " + std::to_string(action.created_at) + ")";
+           NullableQuote(conn, action.external_ref) + ", " +
+           std::to_string(action.created_at) + ")";
 }
 
 constexpr const char* kActionColumns =
@@ -98,6 +105,40 @@ std::optional<CosmeticActionRecord> MySqlCosmeticRepository::FindAction(
     const std::string sql = std::string("SELECT ") + kActionColumns +
                             " FROM cosmetic_grant WHERE idempotency_key = " +
                             Quote(*conn, idempotency_key) + " LIMIT 1";
+    if (!conn->Query(sql))
+    {
+        return std::nullopt;
+    }
+
+    MYSQL_RES* result = conn->GetResult();
+    if (result == nullptr)
+    {
+        return std::nullopt;
+    }
+    MYSQL_ROW row = mysql_fetch_row(result);
+    std::optional<CosmeticActionRecord> action;
+    if (row != nullptr)
+    {
+        action = ReadAction(row);
+    }
+    mysql_free_result(result);
+    return action;
+}
+
+std::optional<CosmeticActionRecord> MySqlCosmeticRepository::FindRefund(
+    uint64_t steam_id, const std::string& external_ref)
+{
+    auto conn = DatabasePool::Instance().GetConnection();
+    if (!conn)
+    {
+        return std::nullopt;
+    }
+
+    const std::string sql = std::string("SELECT ") + kActionColumns +
+                            " FROM cosmetic_grant WHERE action = '" +
+                            std::string(COSMETIC_ACTION_REFUND) + "' AND steam_id = " +
+                            std::to_string(steam_id) + " AND external_ref = " +
+                            Quote(*conn, external_ref) + " LIMIT 1";
     if (!conn->Query(sql))
     {
         return std::nullopt;

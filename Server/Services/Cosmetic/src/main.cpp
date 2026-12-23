@@ -26,6 +26,12 @@ int main(int argc, char** argv)
     LOG_WARN("Steam Inventory gateway is not configured: SyncInventory/ReconcileMarket return "
              "SERVICE_UNAVAILABLE, grants are recorded with steam_item_id=0 (pending backfill)");
 
+    if (runner.InternalToken().empty())
+    {
+        LOG_ERROR("security.internal_token is empty: write RPCs (Grant/Revoke/Sync/Reconcile/"
+                  "Refund) are rejected with CALLER_NOT_ALLOWED (fail closed)");
+    }
+
     CosmeticServiceImpl service(repository, catalog, steam_gateway, runner.InternalToken());
     runner.RegisterService(&service);
 

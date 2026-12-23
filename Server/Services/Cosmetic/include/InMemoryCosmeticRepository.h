@@ -16,6 +16,8 @@ public:
     const char* Name() const override { return "InMemory"; }
 
     std::optional<CosmeticActionRecord> FindAction(const std::string& idempotency_key) override;
+    std::optional<CosmeticActionRecord> FindRefund(uint64_t steam_id,
+                                                  const std::string& external_ref) override;
     bool CreateGrant(const CosmeticActionRecord& action,
                      const CosmeticInventoryRecord& inventory) override;
     bool ApplyStateChange(const CosmeticActionRecord& action, int32_t new_state,

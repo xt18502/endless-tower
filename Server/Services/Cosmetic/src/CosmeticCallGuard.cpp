@@ -52,8 +52,8 @@ bool CosmeticCallGuard::IsAllowedCall(grpc::ServerContext* context) const
 
     if (internal_token_.empty())
     {
-        // 未配置 token（开发环境）：仅校验调用方名称，生产环境必须配置
-        return true;
+        // 未配置内部令牌时 fail closed：写接口一律拒绝，不能只凭可伪造的 x-endless-caller 放行
+        return false;
     }
 
     if (context == nullptr)

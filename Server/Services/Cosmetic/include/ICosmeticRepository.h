@@ -20,6 +20,10 @@ public:
     // ---------- 幂等动作（grant/revoke/refund） ----------
     virtual std::optional<CosmeticActionRecord> FindAction(const std::string& idempotency_key) = 0;
 
+    // 退款单号幂等：同一 (steam_id, external_ref) 只允许一笔退款（迁移 009 唯一约束）
+    virtual std::optional<CosmeticActionRecord> FindRefund(uint64_t steam_id,
+                                                          const std::string& external_ref) = 0;
+
     // 原子写：动作记录 + 首笔库存镜像；幂等键已存在或写入失败返回 false
     virtual bool CreateGrant(const CosmeticActionRecord& action,
                              const CosmeticInventoryRecord& inventory) = 0;

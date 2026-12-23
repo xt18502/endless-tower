@@ -40,7 +40,7 @@
       "port": 8006,
       "host": "127.0.0.1",
       "grpc_services": ["CosmeticService"],
-      "dependencies": ["MySQL", "Redis"]
+      "dependencies": ["MySQL"]
     },
     {
       "name": "SteamService",

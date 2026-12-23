@@ -119,6 +119,9 @@ mysql -u root -p endless_tower < DataLayer/MySQL/migrations/007_anticheat_admin.
 
 # 008：8006 外观库存镜像 cosmetic_inventory / cosmetic_grant / market_reconciliation（可重复执行）
 mysql -u root -p endless_tower < DataLayer/MySQL/migrations/008_cosmetic_service.sql
+
+# 009：8006 退款单唯一键 (steam_id, external_ref)（可重复执行，增量于 008）
+mysql -u root -p endless_tower < DataLayer/MySQL/migrations/009_cosmetic_refund_ticket.sql
 ```
 
 迁移脚本使用 `CREATE TABLE IF NOT EXISTS` 以及基于 `information_schema` 的
@@ -157,7 +160,7 @@ Server/Scripts/stop_all.sh
 | 8006 CosmeticService | `GetCosmeticCatalog`/`GetCosmeticInventory` | **已实现**（目录读 `Config/cosmetic_catalog.json`，缺失告警并返回空目录；库存走 MySQL/内存镜像，分页 + `last_synced_at`） |
 | 8006 CosmeticService | `GrantCosmetic`/`RevokeCosmetic` | **已实现**（`cosmetic_grant` 幂等键唯一，重放 `replayed=true`；状态 OWNED/REVOKED；不写 `item_instance`） |
 | 8006 CosmeticService | `SyncInventory`/`ReconcileMarket` | **已实现**（按 Steam 快照/市场窗口对账并落 `cosmetic_inventory`/`market_reconciliation`；Steam 端口未配置时 `SERVICE_UNAVAILABLE`，不伪造 0 差异） |
-| 8006 CosmeticService | `ApplyRefund` | **已实现**（按 `idempotency_key` 幂等；无 `grant_id` 时取最近一笔 OWNED 置 REVOKED 并写审计。`(steam_id, external_ref)` 目前只在 key 命中后比对，尚无唯一约束——见 8006 清单 C-1） |
+| 8006 CosmeticService | `ApplyRefund` | **已实现**（按 `(steam_id, external_ref)` 幂等并有唯一约束 009，换 key 也不会撤第二笔；先 Steam `RemoveItem`，失败 `-7` 不落状态；无 `grant_id` 时取最近一笔 OWNED 置 REVOKED） |
 
 跨服务材料扣减统一走 `Common` 的 `IItemConsumer` / `GrpcItemConsumeClient`，调用 8004 时同时携带
 `x-endless-caller` 与 `x-endless-token`（取自 `security.internal_token`），8004 侧按 `reason` 做调用方绑定。
@@ -186,29 +189,36 @@ Server/Scripts/stop_all.sh
 }
 ```
 
-持久化（`008_cosmetic_service.sql`，可重复执行）：
+持久化（`008_cosmetic_service.sql` + `009_cosmetic_refund_ticket.sql`，均可重复执行）：
 
 | 表 | 用途 |
 | --- | --- |
 | `cosmetic_inventory` | 库存镜像，主键 `(steam_id, grant_id)`；`steam_item_id=0` 表示 Steam 侧尚未回填；`state` 1=OWNED 2=REVOKED |
-| `cosmetic_grant` | 发放/撤销/退款审计与幂等，`idempotency_key` 唯一，`action` 取 `grant`/`revoke`/`refund` |
+| `cosmetic_grant` | 发放/撤销/退款审计与幂等，`idempotency_key` 唯一，`action` 取 `grant`/`revoke`/`refund`；009 增加唯一键 `uk_cosmetic_refund_ticket (steam_id, external_ref)`，非退款动作 `external_ref` 落 `NULL` |
 | `market_reconciliation` | 市场归属变化，主键 `(steam_id, steam_item_id, changed_at)`，只记变化后的持有人 |
 
 - 写接口（`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund`）要求
   `x-endless-caller` 属于 `TowerClimbService`/`SteamService`/`AdminTool`，并按 `security.internal_token`
   校验 `x-endless-token`；客户端直连返回 `PERMISSION_DENIED("CALLER_NOT_ALLOWED")`。只读接口不校验。
+  **`internal_token` 为空时 fail closed**：写接口一律 `CALLER_NOT_ALLOWED`（启动日志报 error），
+  不再只凭调用方名字放行。
 - 幂等：同一 `idempotency_key` 重放返回首次结果且 `replayed=true`；同 key 换请求体返回
   `IDEMPOTENCY_CONFLICT(-43)`；撤销已撤销的发放返回 `revoked=true, replayed=true`，不重复写审计。
+  退款额外按 `(steam_id, external_ref)` 幂等：同一退款单换 key 返回首次 `grant_id` 且 `replayed=true`，
+  唯一约束兜底并发。
 - Steam 边界：仓库不含 Steamworks SDK，`ISteamInventoryGateway` 默认不可用。`SyncInventory`/
   `ReconcileMarket` 在不可用时返回 `SERVICE_UNAVAILABLE(-7)`，不返回“0 差异”冒充成功；
   `GrantCosmetic` 仍在本地落账，`steam_item_id=0` 表示待回填（对账任务在接入 SDK 后补齐）。
-- `ApplyRefund` 的 proto 未给 `grant_id`，最小口径为：按 `(steam_id, external_ref)` 幂等，
-  撤销该玩家最近一笔 OWNED 发放（`acquired_at` 最大、同秒按 `grant_id` 倒序），不改战力/榜单，
-  不回收已装备表现。
-- 8006 不写 `item_instance`/`item_ledger`，与 8004 不互写对方物品。
+- 撤销/退款统一先调 Steam `RemoveItem`：失败返回 `SERVICE_UNAVAILABLE(-7)` 且本地保持 OWNED；
+  `steam_item_id=0`（尚未回填）时无 Steam 物品可撤，只改本地镜像并留告警日志。
+- `ApplyRefund` 的 proto 未给 `grant_id`，最小口径为：撤销该玩家最近一笔 OWNED 发放
+  （`acquired_at` 最大、同秒按 `grant_id` 倒序），不改战力/榜单，不回收已装备表现。
+- 8006 不写 `item_instance`/`item_ledger`，与 8004 不互写对方物品；`service_config.json` 的
+  8006 `dependencies` 只声明 `MySQL`（无 Redis 引用）。
 
-单测：`CosmeticServiceTests`（`BUILD_TESTS=ON`），覆盖目录、幂等重放/冲突、越权（无元数据、
-非白名单调用方、错 token）、撤销/退款状态流转与失败保留、对账增删差异与市场去重。
+单测：`CosmeticServiceTests`（`BUILD_TESTS=ON`），覆盖目录、幂等重放/冲突（含同一退款单换 key）、
+越权（无元数据、非白名单调用方、错 token、空 token fail closed）、撤销/退款状态流转与撤物失败保留、
+对账增删差异与市场去重。
 
 旧 `Services/Trading/`（`TradingServiceImpl`/`TradingManager`/`TradingService` 目标）与
 `Common/proto/trading.proto` 保留在仓库中，但已从 `Server/CMakeLists.txt` 移除、不参与构建，

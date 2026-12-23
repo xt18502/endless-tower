@@ -81,6 +81,35 @@ bool CosmeticServiceImpl::RejectIfNotAllowed(grpc::ServerContext* context, const
     return true;
 }
 
+int32_t CosmeticServiceImpl::RemoveSteamItemFor(uint64_t steam_id,
+                                                const CosmeticInventoryRecord& record,
+                                                const char* rpc_name)
+{
+    // steam_item_id=0 表示 Steam 侧尚未回填，没有可撤对象；只改本地镜像并留日志
+    if (record.steam_item_id == 0)
+    {
+        LOG_WARN("{}: steam_item_id=0 (not backfilled), skip Steam remove, steam_id={}, grant_id={}",
+                 rpc_name, steam_id, record.grant_id);
+        return 0;
+    }
+
+    if (!steam_gateway_ || !steam_gateway_->Available())
+    {
+        LOG_ERROR("{}: Steam Inventory unavailable, cannot remove item, steam_id={}, grant_id={}",
+                  rpc_name, steam_id, record.grant_id);
+        return ErrorCode::SERVICE_UNAVAILABLE;
+    }
+
+    std::string error;
+    if (!steam_gateway_->RemoveItem(steam_id, record.steam_item_id, &error))
+    {
+        LOG_ERROR("{}: Steam remove failed, steam_id={}, grant_id={}, error={}", rpc_name,
+                  steam_id, record.grant_id, error);
+        return ErrorCode::SERVICE_UNAVAILABLE;
+    }
+    return 0;
+}
+
 void CosmeticServiceImpl::FillInventory(const CosmeticInventoryRecord& record,
                                         ::CosmeticService::CosmeticItem* target)
 {
@@ -348,17 +377,14 @@ grpc::Status CosmeticServiceImpl::RevokeCosmetic(
         return grpc::Status::OK;
     }
 
-    if (steam_gateway_ && steam_gateway_->Available() && inventory->steam_item_id != 0)
+    // C-2：撤销前先调 Steam 撤物，失败则不落状态（steam_item_id=0 表示无 Steam 物品可撤）
+    const int32_t remove_error = RemoveSteamItemFor(request->steam_id(), *inventory,
+                                                    "RevokeCosmetic");
+    if (remove_error != 0)
     {
-        std::string error;
-        if (!steam_gateway_->RemoveItem(request->steam_id(), inventory->steam_item_id, &error))
-        {
-            LOG_ERROR("RevokeCosmetic: Steam remove failed, steam_id={}, grant_id={}, error={}",
-                      request->steam_id(), grant_id, error);
-            response->set_error_code(ErrorCode::SERVICE_UNAVAILABLE);
-            response->set_revoked(false);
-            return grpc::Status::OK;
-        }
+        response->set_error_code(remove_error);
+        response->set_revoked(false);
+        return grpc::Status::OK;
     }
 
     const uint64_t now = GetCurrentTimestamp();
@@ -632,11 +658,33 @@ grpc::Status CosmeticServiceImpl::ApplyRefund(
         return grpc::Status::OK;
     }
 
+    // C-1：退款单号 (steam_id, external_ref) 天然幂等，换 idempotency_key 也只返回首次结果
+    if (auto ticket = repository_->FindRefund(request->steam_id(), external_ref);
+        ticket.has_value())
+    {
+        LOG_INFO("ApplyRefund: replayed by external_ref, steam_id={}, external_ref={}, key={}",
+                 request->steam_id(), external_ref, idempotency_key);
+        response->set_error_code(ErrorCode::SUCCESS);
+        response->set_grant_id(ticket->grant_id);
+        response->set_state(static_cast<::CosmeticService::CosmeticState>(ticket->state));
+        response->set_replayed(true);
+        return grpc::Status::OK;
+    }
+
     // 最小口径：proto 未给 grant_id，退款按该玩家最近一笔 OWNED 发放执行
     const auto latest = repository_->LatestOwned(request->steam_id());
     if (!latest.has_value())
     {
         response->set_error_code(ErrorCode::RESOURCE_NOT_FOUND);
+        return grpc::Status::OK;
+    }
+
+    // C-2：与 RevokeCosmetic 对齐，先调 Steam 撤物，失败返回 SERVICE_UNAVAILABLE 且不落状态
+    const int32_t remove_error =
+        RemoveSteamItemFor(request->steam_id(), *latest, "ApplyRefund");
+    if (remove_error != 0)
+    {
+        response->set_error_code(remove_error);
         return grpc::Status::OK;
     }
 
@@ -655,6 +703,17 @@ grpc::Status CosmeticServiceImpl::ApplyRefund(
 
     if (!repository_->ApplyStateChange(action, COSMETIC_STATE_REVOKED, now))
     {
+        // 并发下同一退款单被抢占：读回首次结果，绝不再撤第二笔
+        if (auto ticket = repository_->FindRefund(request->steam_id(), external_ref);
+            ticket.has_value())
+        {
+            response->set_error_code(ErrorCode::SUCCESS);
+            response->set_grant_id(ticket->grant_id);
+            response->set_state(static_cast<::CosmeticService::CosmeticState>(ticket->state));
+            response->set_replayed(true);
+            return grpc::Status::OK;
+        }
+
         LOG_ERROR("ApplyRefund: persist failed, steam_id={}, external_ref={}", request->steam_id(),
                   external_ref);
         response->set_error_code(ErrorCode::DATABASE_ERROR);
