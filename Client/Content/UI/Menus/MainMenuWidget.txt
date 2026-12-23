@@ -10,7 +10,6 @@ Root: CanvasPanel
   CharacterButton: Button
   SkillsButton: Button
   TowerButton: Button
-  TradeButton: Button
   SeasonButton: Button
   SettingsButton: Button
   ExitButton: Button

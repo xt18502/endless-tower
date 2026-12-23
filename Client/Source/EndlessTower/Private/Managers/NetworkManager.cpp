@@ -11,7 +11,6 @@ THIRD_PARTY_INCLUDES_START
 #include "skill_system.grpc.pb.h"
 #include "steam.grpc.pb.h"
 #include "tower_climb.grpc.pb.h"
-#include "trading.grpc.pb.h"
 THIRD_PARTY_INCLUDES_END
 
 #include "Async/Async.h"
@@ -433,30 +432,6 @@ void UNetworkManager::CompleteFloor(uint64 SteamID, int32 FloorNumber, bool Vict
     if (Callback)
     {
         Callback(MakePendingResult(TEXT("TowerClimbService.CompleteFloor")), 0, 0);
-    }
-}
-
-void UNetworkManager::GetListings(TFunction<void(const FNetworkResult&, const TArray<FListingInfo>&)> Callback)
-{
-    if (Callback)
-    {
-        Callback(MakePendingResult(TEXT("TradingService.GetListings(已由 CosmeticService 取代)")), TArray<FListingInfo>());
-    }
-}
-
-void UNetworkManager::CreateListing(uint64 SellerID, uint32 ItemID, uint32 Price, TFunction<void(const FNetworkResult&, uint64)> Callback)
-{
-    if (Callback)
-    {
-        Callback(MakePendingResult(TEXT("TradingService.CreateListing(已由 CosmeticService 取代)")), 0);
-    }
-}
-
-void UNetworkManager::PurchaseItem(uint64 ListingID, uint64 BuyerID, uint32 Price, TFunction<void(const FNetworkResult&, uint32)> Callback)
-{
-    if (Callback)
-    {
-        Callback(MakePendingResult(TEXT("TradingService.PurchaseItem(已由 CosmeticService 取代)")), 0);
     }
 }
 

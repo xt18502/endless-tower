@@ -20,7 +20,6 @@ public:
     void ShowCharacterScreen();
     void ShowSkillScreen();
     void ShowTowerScreen();
-    void ShowTradeScreen();
     void ShowSeasonScreen();
     void ShowSettingsScreen();
     void ShowLoadingScreen();

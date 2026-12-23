@@ -40,12 +40,6 @@ void UUIManager::ShowTowerScreen()
     UE_LOG(LogTemp, Log, TEXT("Tower screen shown"));
 }
 
-void UUIManager::ShowTradeScreen()
-{
-    // TODO: Create and show trade screen widget
-    UE_LOG(LogTemp, Log, TEXT("Trade screen shown"));
-}
-
 void UUIManager::ShowSeasonScreen()
 {
     // TODO: Create and show season screen widget
