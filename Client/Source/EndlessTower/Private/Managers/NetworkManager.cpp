@@ -2268,8 +2268,8 @@ void UNetworkManager::GetLeaderboard(TFunction<void(const FNetworkResult&, const
 }
 
 // ---------------------------------------------------------------------------
-// Cosmetic（8006）：7 个 RPC。服务端当前一律 UNIMPLEMENTED，
-// 客户端经 MapUnaryResult 透传成 ServiceUnimplemented(-1009)，不产出任何外观数据。
+// Cosmetic（8006）：7 个 RPC。客户端界面只用只读的 GetCosmeticCatalog / GetCosmeticInventory；
+// 服务端未实现该 RPC 时经 MapUnaryResult 透传成 ServiceUnimplemented(-1009)，不产出任何外观数据。
 // ---------------------------------------------------------------------------
 
 void UNetworkManager::GetCosmeticCatalog(uint32 ContentVersion,

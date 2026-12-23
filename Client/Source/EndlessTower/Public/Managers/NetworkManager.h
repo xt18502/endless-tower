@@ -168,11 +168,11 @@ public:
 
     // -----------------------------------------------------------------------
     // Cosmetic（8006）：cosmetic.proto 的 7 个 RPC 全部接上。
-    // 服务端目前一律返回 gRPC UNIMPLEMENTED，客户端原样透传成
-    // NetworkError::ServiceUnimplemented(-1009)，不返回任何伪造外观数据；
-    // 外观页在 8006 上线前仍显示“未开放”。
-    // 契约备注：Grant/Revoke/Sync/Reconcile/Refund 在 proto 里标注为仅内部服务与 Steam 回调，
-    // 客户端直连会被拒绝，这里接上只是为了如实反映服务端状态，不作为玩法入口。
+    // 客户端界面只用只读的 GetCosmeticCatalog / GetCosmeticInventory；
+    // Grant/Revoke/Sync/Reconcile/Refund 在 proto 里标注为仅内部服务与 Steam 回调，
+    // 不作为玩法入口，客户端直连会被服务端拒绝（状态如实透传）。
+    // 服务端未实现时 gRPC UNIMPLEMENTED 透传成 NetworkError::ServiceUnimplemented(-1009)，
+    // 界面据此显示“未开放”，不伪造任何外观数据。
     // -----------------------------------------------------------------------
     void GetCosmeticCatalog(uint32 ContentVersion,
         TFunction<void(const FNetworkResult&, const FCosmeticCatalog&)> Callback);

@@ -309,10 +309,17 @@ C++ 类都在 `Client/Source/EndlessTower/Public/UI/`，**没有任何 .uasset**
    | `TowerStoneTabButton` / `ConsumableTabButton` / `MaterialTabButton` / `CosmeticTabButton` | Button ×4 |
    | `EntryList` | ScrollBox（建议内套 VerticalBox） |
    | `StatusText` | TextBlock |
-3. `WBP_InventoryPanel` 的 Class Defaults：`EntryWidgetClass` = `WBP_InventoryEntry`，`PageSize` 保持 50。
+   外观页还需要一个套装条目 `WBP_CosmeticSetEntry`（父类 `CosmeticSetEntryWidget`）：
+   `SetNameText`、`RarityText` 必需（BindWidget），`PartsText` 可选（BindWidgetOptional）。
+3. `WBP_InventoryPanel` 的 Class Defaults：`EntryWidgetClass` = `WBP_InventoryEntry`，
+   `CosmeticSetWidgetClass` = `WBP_CosmeticSetEntry`，`PageSize` 保持 50。
 4. 四个按钮不需要在蓝图里连事件（`NativeConstruct` 里已 C++ 绑定）。
 5. 预期：打开面板显示“加载中…”→ 有数据时显示“共 N 条 · 占用 x/y 格”；无数据显示“暂无道具”；
-   点击“外观”页显示“外观：未开放（8006 CosmeticService 尚未接入）”，且**不应**发起 8006 请求。
+   点击“外观”页会发 8006 的 `GetCosmeticCatalog` + `GetCosmeticInventory`，按 `set_id` 成套显示
+   套装/稀有度/部位，库存 OWNED/REVOKED 分别显示“已拥有/已撤销”，目录里有但库存没有的显示“未拥有”，
+   库存里有但目录里没有的单独归到“目录未登记”；
+   库存为空显示“外观：库存为空（未拥有任何外观）…”，目录为空显示“外观目录为空…”，
+   接口失败显示错误码（`-1009` → “外观：未开放”，其他码原样透传），两种情况都不会塞占位条目。
 
 **(b) 邮件 `UMailboxWidget`**
 
@@ -362,8 +369,9 @@ C++ 类都在 `Client/Source/EndlessTower/Public/UI/`，**没有任何 .uasset**
 2. **UMG 运行时未验证**：控件树、`CreateWidget`、按钮点击、ScrollBox 排版都没在编辑器里跑过。
 3. **线程语义未验证**：`NetworkManager` 把阻塞 stub 放到线程池、回调切回 game thread，这一点在验证环境里是同步执行的，
    真实引擎下的时序（尤其面板在请求飞行中被销毁）需要实际观察。
-4. **8006 服务端一律 UNIMPLEMENTED**：客户端会把 gRPC `UNIMPLEMENTED` 透传为 `NetworkError::ServiceUnimplemented(-1009)`，
-   外观页仍是“未开放”。等 8006 实现后要回头改这段。
+4. **外观页的 8006 数据未在引擎里跑过**：只读接口 `GetCosmeticCatalog` / `GetCosmeticInventory` 已接，
+   目录/库存映射用真实 8006 回包验证过；写成 gRPC `UNIMPLEMENTED` 时客户端仍透传成
+   `NetworkError::ServiceUnimplemented(-1009)`，外观页显示“未开放”。
 5. **`CompleteTask` 没有幂等键**：`season.proto` 的请求里没有 `idempotency_key` 字段，客户端没有私自加，重复领取由服务端按 `task_id` 判定。
 6. **`Client/Config/DefaultEngine.ini` 不存在**（只有 `DefaultGame.ini`）：默认 GameMode/GameInstance 可能不是 `AEndlessTowerGameMode` /
    `UEndlessTowerGameInstance`，需要你们确认并补配置，否则第 5.2 节的连接逻辑不会被调用。
@@ -390,7 +398,7 @@ C++ 类都在 `Client/Source/EndlessTower/Public/UI/`，**没有任何 .uasset**
 | UBT 报 `Could not find definition for module 'Niagara'/'FMODStudio'/'ShaderCore'` | 插件未启用 / 引擎版本无此模块 | 第 4.2、4.3 节 |
 | 客户端 `ConnectToServer` 返回 false | 传了带端口的地址，或服务没起 | 第 5.2 节；日志会打印“只传主机地址”的提示 |
 | 面板一直“加载中…” | 通道建了但服务没实现/没起；或 WBP 没设置 `EntryWidgetClass`（会显示另一条提示） | 第 5.1、5.3 节 |
-| 外观页显示“未开放” | 预期行为（8006 未实现） | 第 6.4 条 |
+| 外观页显示“未开放” | 8006 返回 gRPC `UNIMPLEMENTED`（`-1009`），或 WBP 没设置 `CosmeticSetWidgetClass`（会显示另一条提示） | 先确认 8006 已启动、再核对 Class Defaults |
 
 ---
 
