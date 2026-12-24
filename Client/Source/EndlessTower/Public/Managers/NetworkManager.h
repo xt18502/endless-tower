@@ -36,15 +36,6 @@ struct FFloorInfo
     TArray<uint32> ItemIDs;
 };
 
-struct FListingInfo
-{
-    uint64 ListingID = 0;
-    uint64 SellerID = 0;
-    uint32 ItemID = 0;
-    uint32 Price = 0;
-    int32 Status = 0;
-};
-
 UCLASS()
 class ENDLESSTOWER_API UNetworkManager : public UObject
 {
@@ -94,12 +85,6 @@ public:
     void CompleteFloor(uint64 SteamID, int32 FloorNumber, bool Victory, TFunction<void(const FNetworkResult&, int32, int32)> Callback);
 
     // Season（8005）
-
-    // 交易相关：服务端 8006 已由 TradingService 换成 CosmeticService，
-    // trading.proto 仅保留契约定义，这里的方法先留签名，等与架构师确认去留。
-    void GetListings(TFunction<void(const FNetworkResult&, const TArray<FListingInfo>&)> Callback);
-    void CreateListing(uint64 SellerID, uint32 ItemID, uint32 Price, TFunction<void(const FNetworkResult&, uint64)> Callback);
-    void PurchaseItem(uint64 ListingID, uint64 BuyerID, uint32 Price, TFunction<void(const FNetworkResult&, uint32)> Callback);
 
     // Anti-cheat（8008）
     void ReportPlayerAction(uint64 SteamID, const FString& ActionType, uint32 Value, TFunction<void(const FNetworkResult&, bool)> Callback);
