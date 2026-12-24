@@ -46,7 +46,7 @@
 │   │   ├── TowerClimb/        # 8003 爬塔玩法服务
 │   │   ├── Item/              # 8004 道具/背包服务（V2 新增）
 │   │   ├── Season/            # 8005 赛季制服务
-│   │   ├── Trading/           # 8006 自由交易服务
+│   │   ├── Cosmetic/          # 8006 Steam 外观库存与市场服务
 │   │   ├── Steam/             # 8007 Steam平台适配服务
 │   │   └── AntiCheat/         # 8008 反作弊服务
 │   ├── Common/             # 公共代码（日志/配置/数据层/启动骨架）与 proto 契约
@@ -107,7 +107,7 @@ Server/Scripts/stop_all.sh
 | 8003 | TowerClimbService | TowerClimbService |
 | 8004 | ItemService | ItemService（V2 由 SkillResonanceService 改为道具服务） |
 | 8005 | SeasonService | SeasonService |
-| 8006 | TradingService | TradingService |
+| 8006 | CosmeticService | CosmeticService |
 | 8007 | SteamService | SteamService |
 | 8008 | AntiCheatService | AntiCheatService |
 
