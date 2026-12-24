@@ -1,0 +1,2 @@
+/usr/bin/ar qc libCommon.a CMakeFiles/Common.dir/src/Logger.cpp.o CMakeFiles/Common.dir/src/ConfigManager.cpp.o CMakeFiles/Common.dir/src/DatabasePool.cpp.o CMakeFiles/Common.dir/src/RedisPool.cpp.o CMakeFiles/Common.dir/src/GrpcClient.cpp.o CMakeFiles/Common.dir/src/ServiceClient.cpp.o CMakeFiles/Common.dir/src/ServiceRunner.cpp.o CMakeFiles/Common.dir/src/ErrorCode.cpp.o CMakeFiles/Common.dir/src/JsonHelper.cpp.o CMakeFiles/Common.dir/src/GrpcItemConsumeClient.cpp.o
+/usr/bin/ranlib libCommon.a

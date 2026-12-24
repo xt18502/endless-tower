@@ -1,0 +1,2 @@
+/usr/bin/ar qc libSeasonCore.a CMakeFiles/SeasonCore.dir/src/SeasonServiceImpl.cpp.o CMakeFiles/SeasonCore.dir/src/SeasonCatalog.cpp.o CMakeFiles/SeasonCore.dir/src/InMemorySeasonRepository.cpp.o CMakeFiles/SeasonCore.dir/src/MySqlSeasonRepository.cpp.o CMakeFiles/SeasonCore.dir/src/SeasonRepositoryFactory.cpp.o
+/usr/bin/ranlib libSeasonCore.a

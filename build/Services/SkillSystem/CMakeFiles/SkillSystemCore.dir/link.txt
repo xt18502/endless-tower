@@ -1,0 +1,2 @@
+/usr/bin/ar qc libSkillSystemCore.a CMakeFiles/SkillSystemCore.dir/src/SkillSystemServiceImpl.cpp.o CMakeFiles/SkillSystemCore.dir/src/SkillManager.cpp.o CMakeFiles/SkillSystemCore.dir/src/SkillProficiencyManager.cpp.o CMakeFiles/SkillSystemCore.dir/src/ResonanceManager.cpp.o CMakeFiles/SkillSystemCore.dir/src/InMemorySkillVariantRepository.cpp.o CMakeFiles/SkillSystemCore.dir/src/MySqlSkillVariantRepository.cpp.o CMakeFiles/SkillSystemCore.dir/src/SkillVariantRepositoryFactory.cpp.o CMakeFiles/SkillSystemCore.dir/src/VariantCatalog.cpp.o
+/usr/bin/ranlib libSkillSystemCore.a

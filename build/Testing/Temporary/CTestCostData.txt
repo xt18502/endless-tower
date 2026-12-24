@@ -1,0 +1,9 @@
+CharacterGrowthServiceTests 1 0.0416529
+SkillSystemServiceTests 1 0.0354022
+MatchmakingServiceTests 1 0.082058
+ItemServiceTests 1 0.15815
+SeasonServiceTests 1 0.0771133
+CosmeticServiceTests 1 0.151389
+SteamServiceTests 1 0.0707109
+AntiCheatServiceTests 1 0.071949
+---

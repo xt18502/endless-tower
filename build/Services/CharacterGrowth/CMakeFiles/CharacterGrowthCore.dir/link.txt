@@ -1,0 +1,2 @@
+/usr/bin/ar qc libCharacterGrowthCore.a CMakeFiles/CharacterGrowthCore.dir/src/CharacterGrowthServiceImpl.cpp.o CMakeFiles/CharacterGrowthCore.dir/src/CharacterGrowthHandler.cpp.o CMakeFiles/CharacterGrowthCore.dir/src/LevelManager.cpp.o CMakeFiles/CharacterGrowthCore.dir/src/AttributeManager.cpp.o CMakeFiles/CharacterGrowthCore.dir/src/InMemoryBreakthroughRepository.cpp.o CMakeFiles/CharacterGrowthCore.dir/src/MySqlBreakthroughRepository.cpp.o CMakeFiles/CharacterGrowthCore.dir/src/BreakthroughRepositoryFactory.cpp.o
+/usr/bin/ranlib libCharacterGrowthCore.a

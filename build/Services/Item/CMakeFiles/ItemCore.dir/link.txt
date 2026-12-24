@@ -1,0 +1,2 @@
+/usr/bin/ar qc libItemCore.a CMakeFiles/ItemCore.dir/src/ItemServiceImpl.cpp.o CMakeFiles/ItemCore.dir/src/ItemCallGuard.cpp.o CMakeFiles/ItemCore.dir/src/ItemSigner.cpp.o CMakeFiles/ItemCore.dir/src/InMemoryItemRepository.cpp.o CMakeFiles/ItemCore.dir/src/MySqlItemRepository.cpp.o CMakeFiles/ItemCore.dir/src/ItemRepositoryFactory.cpp.o
+/usr/bin/ranlib libItemCore.a

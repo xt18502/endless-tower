@@ -1,0 +1,2 @@
+/usr/bin/ar qc libCosmeticCore.a CMakeFiles/CosmeticCore.dir/src/CosmeticServiceImpl.cpp.o CMakeFiles/CosmeticCore.dir/src/CosmeticBackfill.cpp.o CMakeFiles/CosmeticCore.dir/src/CosmeticCatalog.cpp.o CMakeFiles/CosmeticCore.dir/src/CosmeticCallGuard.cpp.o CMakeFiles/CosmeticCore.dir/src/SteamInventoryGateway.cpp.o CMakeFiles/CosmeticCore.dir/src/InMemoryCosmeticRepository.cpp.o CMakeFiles/CosmeticCore.dir/src/MySqlCosmeticRepository.cpp.o CMakeFiles/CosmeticCore.dir/src/CosmeticRepositoryFactory.cpp.o
+/usr/bin/ranlib libCosmeticCore.a
