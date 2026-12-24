@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.7 |
+| 文档版本 | v1.8 |
 | 日期 | 2026-12-24 |
 | 状态 | 核对清单（已与实际 proto 完全对齐；不改代码） |
 | 基线 | 《V2 服务边界文档》v1.5（D-V2-8004 / D-V2-8006 / D-MM-01 / D-V2-8008-01）、联机增补 v1.10 §3.8/§5.2/§5.8/§6.2、`DataLayer/MySQL/schema.sql` |
@@ -69,7 +69,7 @@
 | 14 | `ClaimMail` | 客户端（经网关） | `steam_id`、`mail_id`、`idempotency_key` | `error_code`、`granted_instance_ids[]`、`total_item_count`、`replayed` | **全有或全无**；背包满返回 `INVENTORY_FULL`，邮件保持未领取 |
 | 15 | `RevokeMail` | 运营 | `steam_id`、`mail_id`、`reason`、`idempotency_key` | `error_code`、`revoked`、`replayed` | 仅未领取可撤回；已领取只能走补偿 |
 | 16 | `GetTowerGateStatus` | 客户端/8003 | `steam_id`、`tower_id` | `error_code`、`gates[]`（`TowerGateStatus`：`gate_id`/`required_fragments`/`current_fragments`/`unlocked`/`unlocked_at`） | 塔门开启状态；复合主键 `(steam_id, tower_id, gate_id)` |
-| 17 | `UnlockTowerGate` | 客户端（经网关） | `steam_id`、`tower_id`、`gate_id`、`idempotency_key` | `error_code`、`gate`（`TowerGateStatus`）、`replayed` | 校验碎片数量与 `gate_id`；写 `tower_gate_unlock`；幂等 |
+| 17 | `UnlockTowerGate` | 客户端（经网关） | `steam_id`、`tower_id`、`gate_id`、`idempotency_key` | `error_code`、`gate`（`TowerGateStatus`）、`replayed` | 按 `tower_id` 查配置门号：`gate_id` 与映射不一致或该塔未收录返回 `GATE_NOT_OWNED_BY_TOWER(-44)`，**不落库、不扣碎片**；通过后校验碎片数量与 `gate_id`；写 `tower_gate_unlock`；幂等 |
 | 18 | `ConsumeItems` | 8001/8002（内部） | `steam_id`、`items[]`（`instance_id`/`item_id`/`count`）、`reason`（`ConsumeReason`）、`idempotency_key` | `error_code`、`result_sig`、`replayed` | **按实例批量原子扣减**；供突破/变体解锁；不做客户端调用；不足则全失败 |
 
 > 合计 **17 个 P0**（§2.1 的 11 个，其中 `GrantByMail` 已含在 #10，本节不重复；§2.3 新增 6 个，含 `ConsumeItems`）+ 1 个 P1。`GrantByMail` 的 30 天过期与审计要求见 §3.2。
@@ -121,7 +121,7 @@
 - `error_code`：统一使用 `int32`；禁止用 `UNIMPLEMENTED` 作为业务错误。
 - `bound`：**请求体不得携带**；8004 在入库事务内按 `item_type` 强制写 `true`；任何解绑请求返回 `ITEM_BOUND`。
 - `loot_scope`：`PERSONAL` 时 `drop_uid` 必须含 `steam_id`，`PickupEvent.owner_steam_id` 必须与之一致；`TEAM` 时全队一份，`owner_steam_id` 由 DS 分配。
-- `gate_id`：仅塔门碎片使用；`(steam_id, tower_id, gate_id)` 唯一；重复获得按配置折算为塔之石碎片并写 `GATE_SHARD_CONVERTED`。**门归属按 `tower_id` 映射、配置表驱动**：8004 启动加载塔门配置，开门时校验 `gate_id` 属于该 `tower_id`，不属于返回 `GATE_SHARD_MISMATCH`；`GetTowerGateStatus`/`UnlockTowerGate` 已带 `tower_id`/`gate_id`，**proto 不动**（详见《V2 服务边界文档》§2.6）。
+- `gate_id`：仅塔门碎片使用；`(steam_id, tower_id, gate_id)` 唯一；重复获得按配置折算为塔之石碎片并写 `GATE_SHARD_CONVERTED`。**门归属按 `tower_id` 映射、配置表驱动**：8004 启动加载塔门配置，解锁时按 `tower_id` 查配置门号，请求 `gate_id` 与映射不一致、或该塔未收录 → 返回 **`GATE_NOT_OWNED_BY_TOWER(-44)`**，**不落库、不扣碎片**；`GATE_SHARD_MISMATCH(-21)` 仍只表示碎片实例与目标塔门不符/跨塔使用。`GetTowerGateStatus`/`UnlockTowerGate` 已带 `tower_id`/`gate_id`，**proto 不动**（详见《V2 服务边界文档》§2.6）。
 - `expires_at`：`MailSummary`/`item_mail` 为 `created_at + 30d`；`MailAttachment.expires_at` 独立过期，不随邮件折算；`ClaimMail` 校验服务端时间，过期返回 `MAIL_EXPIRED`。
 - **材料堆叠语义（最终口径）**：单实例可堆叠 **999**；`GetInventory` 返回真实 `count`（不是 1）；`ConsumeItems` 按 `instance_id + count` 扣减，扣到 0 删实例。`item.proto` 中“逐实例 count=1”的旧注释作废，服务端需同步改注释（本轮不改 proto）。
 - **外观不在本契约**：`COSMETIC` 类物品不得出现于 `GetInventory`/`CommitRunDrops`；外观由 8006 `CosmeticService` 与 Steam Inventory 承载。
@@ -142,8 +142,9 @@
 | `LOADOUT_VERSION_CONFLICT` | 装备版本冲突 | 并发改装备 |
 | `RUN_NOT_SETTLED` | Run 未到可结算状态 | 提前提交 |
 | `CALLER_NOT_ALLOWED` | 调用方无权限 | 客户端直连写接口 |
-| `GATE_SHARD_MISMATCH` | 塔门碎片与目标 `tower_id`/`gate_id` 不符 | 跨塔使用 |
-| `GATE_ALREADY_UNLOCKED` | 塔门已开启 | 重复开门 |
+| `GATE_SHARD_MISMATCH(-21)` | 塔门碎片与目标 `tower_id`/`gate_id` 不符 | 跨塔使用（碎片实例层面，非配置映射） |
+| `GATE_NOT_OWNED_BY_TOWER(-44)` | 请求 `gate_id` 与 `tower_id` 的配置门号不一致，或该塔未收录 | 8004 解锁时按 `tower_id` 查配置失败；**不落库、不扣碎片** |
+| `GATE_ALREADY_UNLOCKED(-22)` | 塔门已开启 | 重复开门 |
 | `MAIL_EXPIRED` | 邮件已过期 | 超期领取 |
 | `MAIL_ALREADY_CLAIMED` | 邮件已领取 | 重复领取 |
 
@@ -171,7 +172,7 @@
 | D-16 | 无测试/指标 | 契约、幂等、并发、故障注入 | 上线即资损风险 | 按 §5 验收 |
 | D-17 | 无邮件模型 | 邮件列表/领取/补发/撤回 + 30 天过期 | 赛季奖励与补偿无法触达；过期争议 | 补 §2.3 邮件 RPC + `item_mail`/`mail_attachment` |
 | D-18 | 无绑定策略 | 塔之石/碎片/消耗品/塔门碎片全部绑定，无解绑 | 道具可被转移/交易，破坏经济 | `bound` 入库强制 true；错误码 `ITEM_BOUND` |
-| D-19 | 无塔门碎片类型与唯一约束 | 新增 `TOWER_GATE_SHARD`；`(steam_id, tower_id, gate_id)` 唯一 | 重复获得/跨塔复用导致塔门被绕过 | 条件唯一索引 + `GATE_SHARD_MISMATCH` |
+| D-19 | 无塔门碎片类型与唯一约束 | 新增 `TOWER_GATE_SHARD`；`(steam_id, tower_id, gate_id)` 唯一 | 重复获得/跨塔复用导致塔门被绕过 | 条件唯一索引 + `GATE_SHARD_MISMATCH`；解锁按 `tower_id` 查配置门号，不匹配返回 `GATE_NOT_OWNED_BY_TOWER(-44)` |
 | D-20 | 掉落为全队口径 | 联机个人掉落按玩家独立快照 | 同队抢掉落/重复发放 | `loot_scope` + `owner_steam_id` + `drop_uid` 含 `steam_id` |
 | D-21 | 无外观边界 | 外观（`COSMETIC`）不得进入 8004 | 8004/8006 双写，资损无法归因 | 契约声明外观归 8006；MP-12 门禁 |
 | D-22 | 无三类材料 | `HEART_CORE`/`SKILL_TOME`/`SEASON_MATERIAL` 与独立材料页 | 突破/变体/赛季玩法无载体；材料挤占 20/100 格 | 加枚举 + `container` 字段；`GetInventory` 过滤 |
@@ -552,3 +553,4 @@
 | v1.5 | 2026-12-22 | **与实际 proto 完全对齐**（10:02 版本）：`ItemType` 固化 5/6/7；`ItemStack` 写死 9 字段，其余列后续候选本轮不做；材料语义 A（逐实例 `count=1`、前端合并、按 `instance_id` 扣）；`MatchmakingService`/`RespondMatchFound`/票据 4 字段/`party_size` 1–4；邮件 5 RPC + 003 三表（`item_mail`/`mail_attachment`/`tower_gate_unlock` 复合主键）；`LootEntry` 四字段语义；`ConsumeReason` 三值；新增 §9.7“19 个已注册 UNIMPLEMENTED RPC”状态表（18 P0 + 1 P1，R1–R5）。不改代码/proto | 架构 |
 | v1.6 | 2026-12-22 | **材料语义改定稿**：单实例堆叠 999、`GetInventory` 返回真实 `count`、`ConsumeItems` 按 `instance_id + count` 扣；v1.5 的“逐实例 count=1”作废，proto 字段不变、注释待改。新增 §9.10 三项结论：材料容器 200 堆（配置化）、`GrantByMail` 改为只建邮件（领取走 `ClaimMail`）、`inventory_version` 初始 1 且 0 仅表示读/不校验。不改代码/proto/schema | 架构 |
 | v1.7 | 2026-12-24 | 塔门归属口径落文：按 `tower_id` 映射、配置表驱动，8004 校验 `gate_id` 属于该塔，不属于返回 `GATE_SHARD_MISMATCH`；两个塔门 RPC 已带 `tower_id`/`gate_id`，**proto 不动**（V2 服务边界 §2.6） | 架构 |
+| v1.8 | 2026-12-24 | 落地口径补齐：新增 **`GATE_NOT_OWNED_BY_TOWER(-44)`**——解锁时按 `tower_id` 查配置门号，`gate_id` 与映射不一致或该塔未收录即返回，**不落库、不扣碎片**；`GATE_SHARD_MISMATCH(-21)` 收敛为“碎片实例与目标塔门不符/跨塔使用”；§2.3 的 `UnlockTowerGate` 与 §3.2/§3.3/D-19 同步 | 架构 |

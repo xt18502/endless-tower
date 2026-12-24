@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.9 |
+| 文档版本 | v1.10 |
 | 日期 | 2026-12-24 |
 | 状态 | 已确认（8004 / 8006 边界决策；8008 运营管理面已定契约；塔门映射与配置占位口径已登记；契约份数 8 已对齐） |
 | 文档类型 | 架构基线（服务边界 / 端口 / 契约归属 / 迁移顺序） |
@@ -188,13 +188,16 @@ PENDING ──► IN_REVIEW ──► RESOLVED ──► APPEALING ──► UPH
 | --- | --- | --- |
 | 映射键 | 塔门定义**按 `tower_id` 分组**；`gate_id` 只在所属塔内唯一，不跨塔复用 | 已确认 |
 | 数据来源 | **配置表驱动**：塔门清单随内容/配置包下发，由 8004 启动时加载；代码不得写死 `gate_id` 集合或塔门数量 | 已确认 |
-| 归属校验 | `GetTowerGateStatus` / `UnlockTowerGate` 都以 `(steam_id, tower_id, gate_id)` 为键；8004 必须校验 `gate_id` 属于该 `tower_id`，不属于则拒绝（沿用 `GATE_SHARD_MISMATCH`，**不新增错误码**） | 已确认 |
+| 归属校验（8004） | 解锁时按 `tower_id` 查配置门号；请求 `gate_id` 与该映射不一致、或该塔未收录 → 返回 **`GATE_NOT_OWNED_BY_TOWER(-44)`**，**不落库、不扣碎片**。`GATE_SHARD_MISMATCH(-21)` 仍只表示“碎片实例与目标塔门不符/跨塔使用”，两者不混用 | 已确认 |
+| 8003 解析（`IsGateOpen` / `SeedGate`） | 两者都按 `tower_id` 解析配置门号，**删除写死的 `gate_id = 1`**；配置缺失或解析失败时 **fail-closed**：`IsGateOpen` 返回未开启，`SeedGate` 不写入任何行 | 已确认 |
 | 数据落点 | `tower_gate_unlock` 的复合主键 `(steam_id, tower_id, gate_id)` 不变；唯一性与跨塔约束沿用联机增补 B-3/B-4 | 已确认 |
 | 契约 | **proto 不动**：两个塔门 RPC 已带 `tower_id`/`gate_id`，不新增字段、不新增 RPC、不改消息号 | 已确认 |
 | schema | **不改** `DataLayer/MySQL/schema.sql`；配置表是内容侧静态配置，不新增 MySQL 表结构 | 已确认 |
 | 启动自检 | 配置缺失、同一 `tower_id` 下 `gate_id` 重复、或 `tower_id` 不在塔目录中 → 启动自检报错，不允许带病提供服务 | 已确认 |
 
 **边界**：8004 只回答“这个塔门对这个玩家是否已开启、能否用碎片开启”；塔门配置的内容正确性由内容门禁保证，8004 不反向推断塔结构，也不改 8003 的进度事实。跨塔使用仍返回 `GATE_SHARD_MISMATCH`。
+
+**错误码编号**：`GATE_NOT_OWNED_BY_TOWER = -44`，接在现有最大号 -43 之后；属 8004 道具域，不占管理面 `-38~-43` 区间，也不复用 `GATE_SHARD_MISMATCH(-21)`/`GATE_ALREADY_UNLOCKED(-22)`/`GATE_SHARD_INSUFFICIENT(-23)` 的语义。`UnlockTowerGate` 命中 -44 时必须在任何写操作前返回：**不写 `tower_gate_unlock`、不扣碎片、不记成功流水**。
 
 ### 2.7 配置占位与启动告警（D-V2-CFG-01，2026-12-24）
 
@@ -333,7 +336,7 @@ PENDING ──► IN_REVIEW ──► RESOLVED ──► APPEALING ──► UPH
 | V2-R15 | 8008 举报与 8003 拉黑/冷却职责渗透，出现越权封禁或绕过冷却 | 8008 只写 `matchmaking_restriction`，8003 只读执行；`player_blocklist` 归 8003；调用矩阵与代码评审；见 §2.4 |
 | V2-R16 | 三类材料过期/突破扣减跨服务不一致（8001 与 8004 双写） | 规则在 8001、扣减在 8004 `ConsumeItems`；幂等键 + 失败回滚；赛季材料过期审计；见联机增补 §3.8.7 |
 | V2-R17 | 8008 管理面被越权调用（token 泄露、白名单误加、网关透传 admin 头），导致任意封禁或改工单 | token 与 IP 双条件、独立 interceptor、token 不入消息体不进日志；白名单变更走双人审批；管理面与对外 service 分端口路由/分网段；调用方审计与告警；见 §2.5 |
-| V2-R18 | 塔门配置漏项/`gate_id` 重复/`tower_id` 不在塔目录，导致塔门错配或跨塔开启 | 8004 启动自检阻断；配置表按 `tower_id` 分组校验唯一性；开门时再校验归属；见 §2.6 |
+| V2-R18 | 塔门配置漏项/`gate_id` 重复/`tower_id` 不在塔目录，导致塔门错配或跨塔开启 | 8004 解锁按 `tower_id` 查配置，不匹配返回 `GATE_NOT_OWNED_BY_TOWER(-44)` 且不落库不扣碎片；8003 `IsGateOpen`/`SeedGate` 按 `tower_id` 解析、删除写死 `gate_id=1`，配置缺失 fail-closed；启动自检阻断；见 §2.6 |
 | V2-R19 | `season_config.json` / `skill_variants.json` 占位被误当正式配置发布，赛季节奏与变体解锁失真 | 启动必须打 warning 并带 T-8 回填标识；T-4 门禁要求 warning 清零；D-11 同批回填；见 §2.7 |
 
 ---
@@ -352,3 +355,4 @@ PENDING ──► IN_REVIEW ──► RESOLVED ──► APPEALING ──► UPH
 | v1.7 | 2026-12-22 | 契约清账（fix/contract-inventory）：`cosmetic.proto` 已补（7 RPC + `CosmeticState`），`skill_resonance.proto` 已删除且 8002 不再注册 `SkillResonanceService`；基线份数由“8 份契约”改为**9 份**（新增 cosmetic、删除 skill_resonance）。§2.2 现状表、§3 8002 行、§4 契约表同步 | 架构 |
 | v1.8 | 2026-12-24 | **交易能力下线落文**：§0 基线由 9 份契约改回 **8 份**（`anti_cheat / character_growth / cosmetic / item / season / skill_system / steam / tower_climb`），`trading.proto` 与 `Server/Services/Trading/` 已删除；§3 退役说明保持“V2 不做玩家交易”口径，不写“待实现” | 架构 |
 | v1.9 | 2026-12-24 | 登记两条工程取舍：**§2.6 D-V2-GATE-01** 塔门按 `tower_id` 映射、配置表驱动、8004 校验门归属该塔、proto/schema 不动；**§2.7 D-V2-CFG-01** `season_config.json`/`skill_variants.json` 占位与 D-11 同批在 T-8 回填，其间 8005/8002 启动打 warning、T-4 要求清零。同步 §4 契约表与 V2-R18/R19 | 架构 |
+| v1.10 | 2026-12-24 | §2.6 补落地口径：新增 **`GATE_NOT_OWNED_BY_TOWER(-44)`**（8004 解锁时 `gate_id` 与 `tower_id` 映射不一致或该塔未收录，不落库、不扣碎片）；8003 `IsGateOpen`/`SeedGate` 按 `tower_id` 解析、删除写死 `gate_id=1`、配置缺失 fail-closed；同步 V2-R18 | 架构 |
