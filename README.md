@@ -30,7 +30,6 @@
 │   │       │   ├── Tower Climb/       # 爬塔玩法模块
 │   │       │   ├── Skill Resonance/   # 技能共鸣模块
 │   │       │   ├── Season/            # 赛季制模块
-│   │       │   ├── Trading/           # 自由交易模块
 │   │       │   ├── Steam/             # Steam平台适配模块
 │   │       │   ├── UI/                # UI与操作模块
 │   │       │   └── Audio/             # 音频与视觉模块
