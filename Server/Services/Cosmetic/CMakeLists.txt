@@ -5,7 +5,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # 8006：业务实现抽成静态库，供进程与单元测试共用。
-# 旧的 Services/Trading 保留在仓库中，但不加入构建，也不再注册 TradingService。
 set(COSMETIC_CORE_SOURCES
     src/CosmeticServiceImpl.cpp
     src/CosmeticBackfill.cpp

@@ -15,7 +15,7 @@ namespace ServicePort
     // V2：8004 由 SkillResonanceService 改为 ItemService；共鸣 RPC 待 skill_system.proto 扩展回归
     constexpr uint16_t ITEM = 8004;
     constexpr uint16_t SEASON = 8005;
-    // V2：8006 由 TradingService 改为 CosmeticService（Steam 外观库存与市场，不做玩家交易）
+    // 8006：CosmeticService（Steam 外观库存与市场，不做玩家交易）
     constexpr uint16_t COSMETIC = 8006;
     constexpr uint16_t STEAM = 8007;
     constexpr uint16_t ANTI_CHEAT = 8008;

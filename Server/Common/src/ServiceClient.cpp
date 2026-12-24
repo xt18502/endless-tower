@@ -18,7 +18,7 @@ void ServiceClient::Initialize()
         // V2：8004 改为道具服务；SkillResonanceService 已退役（skill_resonance.proto 已删除）
         {"ItemService", "127.0.0.1:8004"},
         {"SeasonService", "127.0.0.1:8005"},
-        // V2：8006 改为外观服务；TradingService 已退役（trading.proto 冻结）
+        // V2：8006 为外观服务（Steam 外观库存与市场），玩家交易已下线
         {"CosmeticService", "127.0.0.1:8006"},
         {"SteamService", "127.0.0.1:8007"},
         {"AntiCheatService", "127.0.0.1:8008"}

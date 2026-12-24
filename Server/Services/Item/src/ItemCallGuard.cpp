@@ -5,12 +5,11 @@
 
 namespace
 {
-const std::array<const char*, 8> kAllowedCallers = {
+const std::array<const char*, 7> kAllowedCallers = {
     "CharacterGrowthService",
     "SkillSystemService",
     "TowerClimbService",
     "SeasonService",
-    "TradingService",
     "SteamService",
     "AntiCheatService",
     "AdminTool",

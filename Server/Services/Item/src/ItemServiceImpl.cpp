@@ -636,8 +636,8 @@ bool ConsumeCallerAllowed(int32_t reason, const std::string& caller)
             return caller == "SkillSystemService";
         case CONSUME_REASON_OTHER:
             return caller == "TowerClimbService" || caller == "SeasonService" ||
-                   caller == "TradingService" || caller == "SteamService" ||
-                   caller == "AntiCheatService" || caller == "AdminTool";
+                   caller == "SteamService" || caller == "AntiCheatService" ||
+                   caller == "AdminTool";
         default:
             return false;
     }

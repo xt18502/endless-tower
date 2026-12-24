@@ -28,7 +28,7 @@ cd build && ctest --output-on-failure
 
 ### proto 增量（V2）
 
-`Common/proto/*.proto` 由 CMake 中的 `protoc` 规则全量生成到
+`Common/proto/*.proto` 共 **8 份**契约，由 CMake 中的 `protoc` 规则全量生成到
 `build/Common/generated/`（`*.pb.cc`、`*.grpc.pb.cc`），无需手工执行。
 新增/改动后的契约文件：
 
@@ -39,7 +39,7 @@ cd build && ctest --output-on-failure
 | `anti_cheat.proto` | `SubmitReport`/`GetReportStatus`/`SubmitAppeal`；`ReportTicket`/`ReportEvidenceRef` |
 | `character_growth.proto` | `Breakthrough` |
 | `skill_system.proto` | `UnlockVariant` |
-| `cosmetic.proto`（新增） | 8006 `CosmeticService` 契约：`GetCosmeticCatalog`/`GetCosmeticInventory`/`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund` + `CosmeticState`；不含玩家交易。8006 已按契约实现（`Services/Cosmetic/`）：目录读配置文件，库存/发放/撤销落 MySQL（无库降级内存），依赖 Steam 的对账类 RPC 在未接入 SDK 时明确返回 `SERVICE_UNAVAILABLE`；旧的 `Services/Trading/` 与 `TradingService` 目标保留源码但不再构建、不再注册 |
+| `cosmetic.proto`（新增） | 8006 `CosmeticService` 契约：`GetCosmeticCatalog`/`GetCosmeticInventory`/`GrantCosmetic`/`RevokeCosmetic`/`SyncInventory`/`ReconcileMarket`/`ApplyRefund` + `CosmeticState`；不含玩家交易。8006 已按契约实现（`Services/Cosmetic/`）：目录读配置文件，库存/发放/撤销落 MySQL（无库降级内存），依赖 Steam 的对账类 RPC 在未接入 SDK 时明确返回 `SERVICE_UNAVAILABLE`；玩家交易能力 V2 已下线，源码与契约一并移除，8006 不再注册相关服务 |
 | `skill_resonance.proto`（已删除） | 8002 不再注册 `SkillResonanceService`；共鸣能力按 `skill_system.proto` 扩展方案回归，届时以新 RPC 提供 |
 
 材料堆叠语义（V2 定稿，与实现一致）：
@@ -147,7 +147,7 @@ Server/Scripts/stop_all.sh
 - 8 个进程固定端口 8001–8008；8002 只提供 `SkillSystemService`（`SkillResonanceService` 已退役，
   `skill_resonance.proto` 已删除）；
   8003 的匹配与 Run 同进程不同 service，匹配不直连 DS；
-  8006 只提供 `CosmeticService`（`TradingService` 已退役，不再注册）；
+  8006 只提供 `CosmeticService`（玩家交易已下线，不再注册对应服务）；
   8005 赛季定义读 `Config/season_config.json`；8007 未接 Steamworks SDK，平台类 RPC 返回 `-7`，
   会话只放行已落 `steam_session` 的记录。
 - 健康检查：`ss -ltn | grep -E ':800[1-8]'`（或脚本输出的“就绪”行）。
@@ -320,7 +320,3 @@ Server/Scripts/stop_all.sh
 单测：`SteamServiceTests`（`BUILD_TESTS=ON`），覆盖网关未配置四 RPC 全 `-7`、非法会话不伪造
 `valid=true`、会话落库后离线仍可校验、客户端直连/非白名单/错 token/空 token 拒绝、网关失败不落库、
 云存档大小上限。
-
-旧 `Services/Trading/`（`TradingServiceImpl`/`TradingManager`/`TradingService` 目标）与
-`Common/proto/trading.proto` 保留在仓库中，但已从 `Server/CMakeLists.txt` 移除、不参与构建，
-也不在 8006 注册；是否删除待 M-V2-09 归档决策。
