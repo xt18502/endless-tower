@@ -60,6 +60,8 @@ public:
     static constexpr int32_t TICKET_STATE_CONFLICT = -41;
     static constexpr int32_t PUNISHMENT_CONFLICT = -42;
     static constexpr int32_t IDEMPOTENCY_CONFLICT = -43;
+    // 8004 塔门归属
+    static constexpr int32_t GATE_NOT_OWNED_BY_TOWER = -44;
 
     static std::string GetErrorMessage(int32_t error_code);
     static int32_t FromGrpcStatus(grpc::StatusCode code);

@@ -1,4 +1,5 @@
 {
+  "placeholder": true,
   "variants": [
     { "variant_id": 3, "season_id": null },
     { "variant_id": 4, "season_id": null },

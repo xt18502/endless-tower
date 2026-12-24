@@ -62,6 +62,7 @@ set(COMMON_SOURCES
     src/ErrorCode.cpp
     src/JsonHelper.cpp
     src/GrpcItemConsumeClient.cpp
+    src/TowerGateCatalog.cpp
 )
 
 set(COMMON_HEADERS
@@ -77,6 +78,7 @@ set(COMMON_HEADERS
     include/CommonDef.h
     include/IItemConsumer.h
     include/GrpcItemConsumeClient.h
+    include/TowerGateCatalog.h
 )
 
 add_library(Common STATIC ${COMMON_SOURCES} ${COMMON_HEADERS})

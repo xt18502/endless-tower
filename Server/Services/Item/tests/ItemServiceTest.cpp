@@ -4,21 +4,27 @@
 #include "ItemCallGuard.h"
 #include "ItemServiceImpl.h"
 #include "ItemSigner.h"
+#include "TowerGateCatalog.h"
 #include "../../../Common/include/CommonDef.h"
 #include "../../../Common/include/ErrorCode.h"
 
 #include <grpcpp/grpcpp.h>
 
 #include <atomic>
+#include <cstdio>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace
 {
 constexpr uint64_t kSteamId = 76561198000000001ULL;
 constexpr const char* kInternalToken = "test-internal-token";
+constexpr const char* kTowerId = "T_FROST_01";
+constexpr uint32_t kTowerGateId = 1;
 
 class ItemServiceTest : public ::testing::Test
 {
@@ -26,7 +32,9 @@ protected:
     void SetUp() override
     {
         repository_ = std::make_shared<InMemoryItemRepository>();
-        service_ = std::make_unique<ItemServiceImpl>(repository_, kInternalToken);
+        gate_catalog_ = std::make_shared<const TowerGateCatalog>(
+            std::unordered_map<std::string, uint32_t>{{kTowerId, kTowerGateId}});
+        service_ = std::make_unique<ItemServiceImpl>(repository_, kInternalToken, gate_catalog_);
 
         grpc::ServerBuilder builder;
         builder.RegisterService(service_.get());
@@ -131,6 +139,7 @@ protected:
     }
 
     std::shared_ptr<InMemoryItemRepository> repository_;
+    std::shared_ptr<const TowerGateCatalog> gate_catalog_;
     std::unique_ptr<ItemServiceImpl> service_;
     std::unique_ptr<grpc::Server> server_;
     std::shared_ptr<grpc::Channel> channel_;
@@ -1014,12 +1023,12 @@ TEST_F(ItemServiceTest, RevokeMailOnlyBeforeClaim)
 
 TEST_F(ItemServiceTest, GetTowerGateStatusReturnsSeededShards)
 {
-    repository_->AddGateFragments(kSteamId, "tower_main", 1, 2);
-    repository_->AddGateFragments(kSteamId, "tower_main", 2, 3);
+    repository_->AddGateFragments(kSteamId, kTowerId, 1, 2);
+    repository_->AddGateFragments(kSteamId, kTowerId, 2, 3);
 
     ::ItemService::GetTowerGateStatusRequest request;
     request.set_steam_id(kSteamId);
-    request.set_tower_id("tower_main");
+    request.set_tower_id(kTowerId);
     ::ItemService::GetTowerGateStatusResponse response;
     grpc::ClientContext context;
     const auto status = stub_->GetTowerGateStatus(&context, request, &response);
@@ -1033,13 +1042,13 @@ TEST_F(ItemServiceTest, GetTowerGateStatusReturnsSeededShards)
 
 TEST_F(ItemServiceTest, UnlockTowerGateRequiresThreeShards)
 {
-    repository_->AddGateFragments(kSteamId, "tower_main", 1, 2);
+    repository_->AddGateFragments(kSteamId, kTowerId, kTowerGateId, 2);
 
     auto unlock = [&](uint32_t reported, const std::string& key) {
         ::ItemService::UnlockTowerGateRequest request;
         request.set_steam_id(kSteamId);
-        request.set_tower_id("tower_main");
-        request.set_gate_id(1);
+        request.set_tower_id(kTowerId);
+        request.set_gate_id(kTowerGateId);
         request.set_collected_fragments(reported);
         request.set_idempotency_key(key);
         ::ItemService::UnlockTowerGateResponse response;
@@ -1055,7 +1064,7 @@ TEST_F(ItemServiceTest, UnlockTowerGateRequiresThreeShards)
     const auto mismatched = unlock(5, "gate-key-2");
     EXPECT_EQ(mismatched.second.error_code(), ErrorCode::GATE_SHARD_MISMATCH);
 
-    repository_->AddGateFragments(kSteamId, "tower_main", 1, 1);
+    repository_->AddGateFragments(kSteamId, kTowerId, kTowerGateId, 1);
     const auto success = unlock(3, "gate-key-3");
     EXPECT_TRUE(success.first.ok());
     EXPECT_EQ(success.second.error_code(), 0);
@@ -1066,15 +1075,64 @@ TEST_F(ItemServiceTest, UnlockTowerGateRequiresThreeShards)
     EXPECT_EQ(again.second.error_code(), ErrorCode::GATE_ALREADY_UNLOCKED);
 }
 
+TEST_F(ItemServiceTest, UnlockTowerGateRejectsGateNotOwnedByTower)
+{
+    // 配置里 T_FROST_01 只对应 gate 1；上报 gate 2 说明目标门不归属该塔
+    repository_->AddGateFragments(kSteamId, kTowerId, 2, 3);
+
+    ::ItemService::UnlockTowerGateRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_tower_id(kTowerId);
+    request.set_gate_id(2);
+    request.set_collected_fragments(3);
+    request.set_idempotency_key("gate-wrong-owner");
+    ::ItemService::UnlockTowerGateResponse response;
+    grpc::ClientContext context;
+    AsInternal(context);
+    ASSERT_TRUE(stub_->UnlockTowerGate(&context, request, &response).ok());
+
+    EXPECT_EQ(response.error_code(), ErrorCode::GATE_NOT_OWNED_BY_TOWER);
+    EXPECT_FALSE(response.gate().unlocked());
+
+    ::ItemService::GetTowerGateStatusRequest status_request;
+    status_request.set_steam_id(kSteamId);
+    status_request.set_tower_id(kTowerId);
+    ::ItemService::GetTowerGateStatusResponse status_response;
+    grpc::ClientContext status_context;
+    stub_->GetTowerGateStatus(&status_context, status_request, &status_response);
+    ASSERT_EQ(status_response.gates_size(), 1);
+    EXPECT_EQ(status_response.gates(0).gate_id(), 2u);
+    EXPECT_FALSE(status_response.gates(0).unlocked());
+    EXPECT_EQ(status_response.gates(0).current_fragments(), 3u);
+}
+
+TEST_F(ItemServiceTest, UnlockTowerGateRejectsTowerMissingFromGateMap)
+{
+    repository_->AddGateFragments(kSteamId, "T_UNKNOWN_01", 1, 3);
+
+    ::ItemService::UnlockTowerGateRequest request;
+    request.set_steam_id(kSteamId);
+    request.set_tower_id("T_UNKNOWN_01");
+    request.set_gate_id(1);
+    request.set_collected_fragments(3);
+    request.set_idempotency_key("gate-unknown-tower");
+    ::ItemService::UnlockTowerGateResponse response;
+    grpc::ClientContext context;
+    AsInternal(context);
+    ASSERT_TRUE(stub_->UnlockTowerGate(&context, request, &response).ok());
+
+    EXPECT_EQ(response.error_code(), ErrorCode::GATE_NOT_OWNED_BY_TOWER);
+}
+
 TEST_F(ItemServiceTest, UnlockTowerGateReplaysIdempotentRequest)
 {
-    repository_->AddGateFragments(kSteamId, "tower_main", 7, 3);
+    repository_->AddGateFragments(kSteamId, kTowerId, kTowerGateId, 3);
 
     auto unlock = [&]() {
         ::ItemService::UnlockTowerGateRequest request;
         request.set_steam_id(kSteamId);
-        request.set_tower_id("tower_main");
-        request.set_gate_id(7);
+        request.set_tower_id(kTowerId);
+        request.set_gate_id(kTowerGateId);
         request.set_collected_fragments(3);
         request.set_idempotency_key("gate-idem-key");
         ::ItemService::UnlockTowerGateResponse response;
@@ -1224,4 +1282,68 @@ TEST_F(ItemServiceTest, UseItemRejectsClientCaller)
     grpc::ClientContext context;  // 无内部调用方 metadata
     const auto status = stub_->UseItem(&context, request, &response);
     EXPECT_EQ(status.error_code(), grpc::StatusCode::PERMISSION_DENIED);
+}
+
+// ---------------- 塔门映射配置（Config/tower_gate_map.json） ----------------
+
+TEST(TowerGateCatalogTest, LoadsTowerGateMapFromFile)
+{
+    const std::string path = "/tmp/endless_tower_gate_map_test.json";
+    {
+        std::ofstream stream(path);
+        ASSERT_TRUE(stream.is_open());
+        stream << R"({
+  "content_version": 1,
+  "towers": [
+    {"tower_id": "T_FROST_01", "gate_id": 1},
+    {"tower_id": "T_RUST_03", "gate_id": 3}
+  ]
+})";
+    }
+
+    const TowerGateCatalog catalog = TowerGateCatalog::LoadFromFile(path);
+    EXPECT_EQ(catalog.Size(), 2u);
+
+    uint32_t gate_id = 0;
+    ASSERT_TRUE(catalog.FindGateId("T_RUST_03", &gate_id));
+    EXPECT_EQ(gate_id, 3u);
+    EXPECT_TRUE(catalog.Owns("T_RUST_03", 3));
+    EXPECT_FALSE(catalog.Owns("T_RUST_03", 1));
+
+    EXPECT_FALSE(catalog.FindGateId("T_FROST_02", &gate_id));
+    EXPECT_FALSE(catalog.Owns("T_FROST_02", 1));
+    std::remove(path.c_str());
+}
+
+TEST(TowerGateCatalogTest, SkipsInvalidAndDuplicateEntries)
+{
+    const std::string path = "/tmp/endless_tower_gate_map_invalid_test.json";
+    {
+        std::ofstream stream(path);
+        ASSERT_TRUE(stream.is_open());
+        stream << R"({
+  "towers": [
+    {"tower_id": "T_FROST_01", "gate_id": 1},
+    {"tower_id": "T_FROST_01", "gate_id": 2},
+    {"tower_id": "", "gate_id": 1},
+    {"tower_id": "T_FROST_02", "gate_id": 0},
+    {"gate_id": 3}
+  ]
+})";
+    }
+
+    const TowerGateCatalog catalog = TowerGateCatalog::LoadFromFile(path);
+    ASSERT_EQ(catalog.Size(), 1u);
+    uint32_t gate_id = 0;
+    ASSERT_TRUE(catalog.FindGateId("T_FROST_01", &gate_id));
+    EXPECT_EQ(gate_id, 1u);
+    std::remove(path.c_str());
+}
+
+TEST(TowerGateCatalogTest, MissingFileYieldsEmptyCatalog)
+{
+    const TowerGateCatalog catalog =
+        TowerGateCatalog::LoadFromFile("/nonexistent/tower_gate_map.json");
+    EXPECT_TRUE(catalog.Empty());
+    EXPECT_FALSE(catalog.Owns("T_FROST_01", 1));
 }

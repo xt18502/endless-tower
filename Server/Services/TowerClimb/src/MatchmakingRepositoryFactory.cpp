@@ -5,12 +5,15 @@
 #include "../../../Common/include/DatabasePool.h"
 #include "../../../Common/include/Logger.h"
 
-std::shared_ptr<IMatchmakingRepository> CreateMatchmakingRepository()
+#include <utility>
+
+std::shared_ptr<IMatchmakingRepository> CreateMatchmakingRepository(
+    std::shared_ptr<const TowerGateCatalog> gate_catalog)
 {
     if (DatabasePool::Instance().IsInitialized())
     {
         LOG_INFO("Matchmaking repository: MySQL");
-        return std::make_shared<MySqlMatchmakingRepository>();
+        return std::make_shared<MySqlMatchmakingRepository>(std::move(gate_catalog));
     }
 
     LOG_WARN("MySQL unavailable, Matchmaking uses in-memory repository (queue is not durable)");

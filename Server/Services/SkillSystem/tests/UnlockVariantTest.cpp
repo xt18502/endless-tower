@@ -9,6 +9,8 @@
 
 #include <grpcpp/grpcpp.h>
 
+#include <cstdio>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -167,4 +169,44 @@ TEST_F(UnlockVariantTest, MissingConfigFallsBackToVariantIdRange)
     EXPECT_EQ(consumer_->last_lines[0].item_id, VARIANT_SEASON_MATERIAL_ITEM_ID);
     EXPECT_EQ(consumer_->last_lines[0].count, VARIANT_SEASON_MATERIAL_COST);
 }
+}
+
+TEST(VariantCatalogTest, PlaceholderConfigIsFlagged)
+{
+    const std::string path = "/tmp/endless_tower_variant_placeholder_config.json";
+    {
+        std::ofstream stream(path);
+        ASSERT_TRUE(stream.is_open());
+        stream << R"({
+  "placeholder": true,
+  "variants": [
+    {"variant_id": 3, "season_id": null},
+    {"variant_id": 1001, "season_id": 1}
+  ]
+})";
+    }
+
+    const VariantCatalog catalog = VariantCatalog::LoadFromFile(path);
+    EXPECT_TRUE(catalog.IsPlaceholder());
+    EXPECT_FALSE(catalog.IsSeasonVariant(3));
+    EXPECT_TRUE(catalog.IsSeasonVariant(1001));
+    std::remove(path.c_str());
+}
+
+TEST(VariantCatalogTest, WithoutPlaceholderFlagIsNotFlagged)
+{
+    const std::string path = "/tmp/endless_tower_variant_live_config.json";
+    {
+        std::ofstream stream(path);
+        ASSERT_TRUE(stream.is_open());
+        stream << R"({
+  "variants": [
+    {"variant_id": 1001, "season_id": 1}
+  ]
+})";
+    }
+
+    const VariantCatalog catalog = VariantCatalog::LoadFromFile(path);
+    EXPECT_FALSE(catalog.IsPlaceholder());
+    std::remove(path.c_str());
 }

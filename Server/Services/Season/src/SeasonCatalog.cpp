@@ -137,8 +137,11 @@ std::vector<SeasonTaskDefinition> ParseTasks(const Json& season_node, const std:
 }
 }
 
-SeasonCatalog::SeasonCatalog(std::vector<SeasonDefinition> seasons, uint32_t current_season_id)
-    : seasons_(std::move(seasons)), current_season_id_(current_season_id)
+SeasonCatalog::SeasonCatalog(std::vector<SeasonDefinition> seasons, uint32_t current_season_id,
+                             bool placeholder)
+    : seasons_(std::move(seasons)),
+      current_season_id_(current_season_id),
+      placeholder_(placeholder)
 {
 }
 
@@ -180,6 +183,10 @@ SeasonCatalog SeasonCatalog::LoadFromFile(const std::string& explicit_path)
         LOG_WARN("Season config '{}' parse failed ({}), no season is served", path, error.what());
         return {};
     }
+
+    const bool placeholder =
+        root.contains("placeholder") && root["placeholder"].is_boolean() &&
+        root["placeholder"].get<bool>();
 
     uint32_t current_season_id = 0;
     if (!ReadUint32(root, "current_season_id", &current_season_id))
@@ -228,7 +235,19 @@ SeasonCatalog SeasonCatalog::LoadFromFile(const std::string& explicit_path)
         }
     }
 
-    SeasonCatalog catalog(std::move(seasons), current_season_id);
+    SeasonCatalog catalog(std::move(seasons), current_season_id, placeholder);
+    if (placeholder)
+    {
+        size_t task_count = 0;
+        for (const auto& season : catalog.Seasons())
+        {
+            task_count += season.tasks.size();
+        }
+        LOG_WARN("Season config '{}' is PLACEHOLDER content ({} tasks): do not treat it as live data; "
+                 "remove \"placeholder\" after the real season content is filled in",
+                 path, task_count);
+    }
+
     if (!catalog.HasConfig())
     {
         LOG_WARN("Season config '{}' current_season_id={} is not defined", path, current_season_id);

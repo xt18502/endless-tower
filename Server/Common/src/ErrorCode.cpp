@@ -45,7 +45,8 @@ std::map<int32_t, std::string> ErrorCode::error_messages_ = {
     {TICKET_NOT_FOUND, "Report ticket not found"},
     {TICKET_STATE_CONFLICT, "Report ticket state conflict"},
     {PUNISHMENT_CONFLICT, "Punishment is still active"},
-    {IDEMPOTENCY_CONFLICT, "Idempotency key reused with a different request"}
+    {IDEMPOTENCY_CONFLICT, "Idempotency key reused with a different request"},
+    {GATE_NOT_OWNED_BY_TOWER, "Tower gate does not belong to the specified tower"}
 };
 
 std::string ErrorCode::GetErrorMessage(int32_t error_code)

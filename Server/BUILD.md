@@ -66,6 +66,26 @@ cd build && ctest --output-on-failure
 判定顺序：配置中收录该 `variant_id` 时以配置为准（常驻扣 1 本技能秘典 2001，赛季扣 5 个赛季材料 2002）；
 配置文件缺失、解析失败或未收录该变体时，回退 `variant_id >= 1000` 的号段规则。
 
+该文件当前是**占位配置**（4 条占位变体），顶层带 `"placeholder": true`；8002 启动加载时会打 WARN
+明确标注「占位内容，不得当线上数据」，正式变体回填后必须删除该字段。
+
+### 塔门映射配置（8003 / 8004）
+
+配置文件：`Config/tower_gate_map.json`（8003/8004 启动时按 `Config/` → `../Config/` → `../../Config/`
+查找，可用环境变量 `ENDLESS_TOWER_GATE_CONFIG` 覆盖）。
+
+| 字段 | 含义 |
+| --- | --- |
+| `tower_id` | 塔 ID，与 Doc「世界与塔内容基线」的 `T_<THEME>_<NN>` 一致（当前录入 8 章 × 4 塔共 32 条） |
+| `gate_id` | 该塔门的门号（按主题/章内序号 1–4），与 Doc「每章 4 座塔门」口径一致 |
+
+- 8004 `UnlockTowerGate`：先按 `tower_id` 查配置拿到该塔的门号，再与请求里的 `gate_id` 比对；
+  不一致或 `tower_id` 未收录一律返回 `GATE_NOT_OWNED_BY_TOWER(-44)`，不落库、不扣碎片。
+- 8003 `IsGateOpen` / `SeedGate`：按 `tower_id` 查 `gate_id` 后再读写 `tower_gate_unlock`，
+  不再固定 `gate_id = 1`；未收录的塔按门未开处理（`CreateMatchTicket` 返回 `MATCH_GATE_NOT_OPEN`）。
+- 配置文件缺失、解析失败或条目为空时启动打 WARN/ERROR，塔门解锁与匹配校验全部拒绝（fail-closed）。
+- 无 MySQL 时 8003 降级 `InMemoryMatchmakingRepository`，塔门按 `(steam_id, tower_id)` 记录，不涉及门号。
+
 ### 8008 管理面配置
 
 `Config/service_config.json` 的 `anticheat.admin` 节点：
@@ -160,7 +180,7 @@ Server/Scripts/stop_all.sh
 | --- | --- | --- |
 | 8004 ItemService | `ConsumeItems` | **已实现**（内存 + MySQL，幂等/版本冲突/整单回滚） |
 | 8004 ItemService | `GetMailbox`/`ClaimMail`/`RevokeMail` | **已实现**（分页/过期过滤/容量预检/材料堆叠 999） |
-| 8004 ItemService | `GetTowerGateStatus`/`UnlockTowerGate` | **已实现**（3 片解锁、版本核对、原子扣减、幂等） |
+| 8004 ItemService | `GetTowerGateStatus`/`UnlockTowerGate` | **已实现**（3 片解锁、门归属按 `Config/tower_gate_map.json` 校验、版本核对、原子扣减、幂等） |
 | 8003 MatchmakingService | `CreateMatchTicket`/`CancelMatchTicket`/`GetMatchStatus`/`RespondMatchFound` | **已实现**（内存 + MySQL，60s 超时/10s 重试/30s 冷却、满员开、拉黑过滤） |
 | 8003 TowerClimbService | `BlockPlayer`/`UnblockPlayer`/`GetBlocklist` | **已实现**（`player_blocklist`，双向拉黑不进同队） |
 | 8008 AntiCheatService | `SubmitReport`/`GetReportStatus`/`SubmitAppeal` | **已实现**（内存 + MySQL；四类受理、只收 DS 事件流/战斗日志、同局同人幂等、72h 反馈时限、7 天申诉窗口、确认挂机才给匹配冷却） |
@@ -280,6 +300,8 @@ Server/Scripts/stop_all.sh
 
 - `is_active` 对外为「配置开关打开且当前时间落在 `[start_time, end_time]`」；`start_time`/`end_time`
   为 `0` 表示该侧不设限。`CompleteTask` 在赛季未运行时返回 `INVALID_REQUEST(-8)`。
+- 当前 `Config/season_config.json` 是**占位配置**（5 条占位任务），顶层带 `"placeholder": true`；
+  8005 启动加载时打 WARN 明确标注「占位内容，不得当线上数据」，正式赛季内容回填后必须删除该字段。
 - `GetSeasonTasks`：`steam_id=0` 返回 `INVALID_PARAMETER(-2)`；`season_id=0` 表示当前赛季；
   显式赛季未配置返回 `RESOURCE_NOT_FOUND(-9)`。任务列表以配置为准，进度行缺失时返回
   `progress=0, completed=false`，不写占位数据；`season_tasks` 中存在但配置已删除的任务不返回。
@@ -294,7 +316,7 @@ Server/Scripts/stop_all.sh
   无 MySQL 时降级为内存实现（领取不持久）。TcaplusDB 客户端仓库内不存在，8005 不以它为前提，
   `service_config.json` 的 8005 `dependencies` 收敛为 `MySQL`。
 
-单测：`SeasonServiceTests`（`BUILD_TESTS=ON`），覆盖配置加载/缺失、当前赛季、任务合并与未知赛季、
+单测：`SeasonServiceTests`（`BUILD_TESTS=ON`），覆盖配置加载/缺失、占位标记、当前赛季、任务合并与未知赛季、
 `CompleteTask` 按 `task_id` 幂等、未激活赛季拒绝、空榜、层数 + `ranked_seed` 排序与 `score` 原样映射。
 
 ### 8007 SteamService 实现说明

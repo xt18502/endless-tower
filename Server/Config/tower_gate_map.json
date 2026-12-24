@@ -1,0 +1,44 @@
+{
+  "content_version": 1,
+  "towers": [
+    { "tower_id": "T_FROST_01", "gate_id": 1 },
+    { "tower_id": "T_FROST_02", "gate_id": 2 },
+    { "tower_id": "T_FROST_03", "gate_id": 3 },
+    { "tower_id": "T_FROST_04", "gate_id": 4 },
+
+    { "tower_id": "T_RUST_01", "gate_id": 1 },
+    { "tower_id": "T_RUST_02", "gate_id": 2 },
+    { "tower_id": "T_RUST_03", "gate_id": 3 },
+    { "tower_id": "T_RUST_04", "gate_id": 4 },
+
+    { "tower_id": "T_MIRE_01", "gate_id": 1 },
+    { "tower_id": "T_MIRE_02", "gate_id": 2 },
+    { "tower_id": "T_MIRE_03", "gate_id": 3 },
+    { "tower_id": "T_MIRE_04", "gate_id": 4 },
+
+    { "tower_id": "T_FLESH_01", "gate_id": 1 },
+    { "tower_id": "T_FLESH_02", "gate_id": 2 },
+    { "tower_id": "T_FLESH_03", "gate_id": 3 },
+    { "tower_id": "T_FLESH_04", "gate_id": 4 },
+
+    { "tower_id": "T_STONE_01", "gate_id": 1 },
+    { "tower_id": "T_STONE_02", "gate_id": 2 },
+    { "tower_id": "T_STONE_03", "gate_id": 3 },
+    { "tower_id": "T_STONE_04", "gate_id": 4 },
+
+    { "tower_id": "T_EMBER_01", "gate_id": 1 },
+    { "tower_id": "T_EMBER_02", "gate_id": 2 },
+    { "tower_id": "T_EMBER_03", "gate_id": 3 },
+    { "tower_id": "T_EMBER_04", "gate_id": 4 },
+
+    { "tower_id": "T_TIDE_01", "gate_id": 1 },
+    { "tower_id": "T_TIDE_02", "gate_id": 2 },
+    { "tower_id": "T_TIDE_03", "gate_id": 3 },
+    { "tower_id": "T_TIDE_04", "gate_id": 4 },
+
+    { "tower_id": "T_MIRROR_01", "gate_id": 1 },
+    { "tower_id": "T_MIRROR_02", "gate_id": 2 },
+    { "tower_id": "T_MIRROR_03", "gate_id": 3 },
+    { "tower_id": "T_MIRROR_04", "gate_id": 4 }
+  ]
+}

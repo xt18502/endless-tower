@@ -40,8 +40,9 @@ std::string ResolvePath(const std::string& explicit_path)
 }
 }
 
-VariantCatalog::VariantCatalog(std::unordered_map<uint32_t, uint32_t> season_by_variant)
-    : season_by_variant_(std::move(season_by_variant))
+VariantCatalog::VariantCatalog(std::unordered_map<uint32_t, uint32_t> season_by_variant,
+                               bool placeholder)
+    : season_by_variant_(std::move(season_by_variant)), placeholder_(placeholder)
 {
 }
 
@@ -80,6 +81,10 @@ VariantCatalog VariantCatalog::LoadFromFile(const std::string& explicit_path)
         return {};
     }
 
+    const bool placeholder =
+        root.contains("placeholder") && root["placeholder"].is_boolean() &&
+        root["placeholder"].get<bool>();
+
     std::unordered_map<uint32_t, uint32_t> entries;
     if (root.contains("variants") && root["variants"].is_array())
     {
@@ -108,6 +113,15 @@ VariantCatalog VariantCatalog::LoadFromFile(const std::string& explicit_path)
         }
     }
 
-    LOG_INFO("Variant catalog loaded from '{}': {} entries", path, entries.size());
-    return VariantCatalog(std::move(entries));
+    if (placeholder)
+    {
+        LOG_WARN("Variant config '{}' is PLACEHOLDER content ({} variants): do not treat it as live "
+                 "data; remove \"placeholder\" after the real variants are filled in",
+                 path, entries.size());
+    }
+    else
+    {
+        LOG_INFO("Variant catalog loaded from '{}': {} entries", path, entries.size());
+    }
+    return VariantCatalog(std::move(entries), placeholder);
 }

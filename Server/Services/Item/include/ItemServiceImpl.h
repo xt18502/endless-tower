@@ -4,6 +4,7 @@
 
 #include "IItemRepository.h"
 #include "ItemCallGuard.h"
+#include "TowerGateCatalog.h"
 
 #include <memory>
 #include <string>
@@ -15,7 +16,8 @@
 class ItemServiceImpl final : public ::ItemService::ItemService::Service
 {
 public:
-    ItemServiceImpl(std::shared_ptr<IItemRepository> repository, std::string internal_token);
+    ItemServiceImpl(std::shared_ptr<IItemRepository> repository, std::string internal_token,
+                    std::shared_ptr<const TowerGateCatalog> gate_catalog);
     ~ItemServiceImpl() override = default;
 
     grpc::Status GetInventory(grpc::ServerContext* context,
@@ -82,6 +84,8 @@ private:
 
     std::shared_ptr<IItemRepository> repository_;
     ItemCallGuard guard_;
+    // tower_id -> gate_id 映射：塔门解锁按 tower_id 查门并校验归属，不信任客户端自带的门号
+    std::shared_ptr<const TowerGateCatalog> gate_catalog_;
 
     grpc::Status ConsumeItems(
         grpc::ServerContext* context,

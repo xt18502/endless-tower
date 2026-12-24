@@ -255,11 +255,42 @@ TEST(SeasonCatalogTest, LoadsConfigFile)
 
     const SeasonCatalog catalog = SeasonCatalog::LoadFromFile(path);
     ASSERT_TRUE(catalog.HasConfig());
+    EXPECT_FALSE(catalog.IsPlaceholder());
     ASSERT_EQ(catalog.Current()->season_id, 3U);
     EXPECT_EQ(catalog.Current()->season_name, "Configured Season");
     ASSERT_EQ(catalog.Current()->tasks.size(), 1U);
     EXPECT_EQ(catalog.Current()->tasks[0].task_id, 11U);
     EXPECT_EQ(catalog.Current()->tasks[0].target_value, 5U);
+    std::remove(path.c_str());
+}
+
+TEST(SeasonCatalogTest, PlaceholderConfigIsFlagged)
+{
+    const std::string path = "/tmp/endless_tower_season_placeholder_config.json";
+    {
+        std::ofstream stream(path);
+        ASSERT_TRUE(stream.is_open());
+        stream << R"({
+  "placeholder": true,
+  "current_season_id": 1,
+  "seasons": [
+    {
+      "season_id": 1,
+      "season_name": "Season 1",
+      "start_time": 0,
+      "end_time": 0,
+      "is_active": true,
+      "tasks": [
+        {"task_id": 1, "task_name": "Placeholder", "task_type": 1, "target_value": 10}
+      ]
+    }
+  ]
+})";
+    }
+
+    const SeasonCatalog catalog = SeasonCatalog::LoadFromFile(path);
+    ASSERT_TRUE(catalog.HasConfig());
+    EXPECT_TRUE(catalog.IsPlaceholder());
     std::remove(path.c_str());
 }
 

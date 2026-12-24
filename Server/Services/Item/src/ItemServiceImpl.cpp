@@ -32,8 +32,12 @@ uint32_t NormalizeLimit(uint32_t limit, uint32_t default_value, uint32_t max_val
 }
 }
 
-ItemServiceImpl::ItemServiceImpl(std::shared_ptr<IItemRepository> repository, std::string internal_token)
-    : repository_(std::move(repository)), guard_(std::move(internal_token))
+ItemServiceImpl::ItemServiceImpl(std::shared_ptr<IItemRepository> repository,
+                                 std::string internal_token,
+                                 std::shared_ptr<const TowerGateCatalog> gate_catalog)
+    : repository_(std::move(repository)),
+      guard_(std::move(internal_token)),
+      gate_catalog_(std::move(gate_catalog))
 {
 }
 
@@ -907,6 +911,22 @@ grpc::Status ItemServiceImpl::UnlockTowerGate(
         !ValidateId(request->idempotency_key()))
     {
         response->set_error_code(ErrorCode::INVALID_PARAMETER);
+        return grpc::Status::OK;
+    }
+
+    // 门归属校验：塔门只能按配置里的 tower_id -> gate_id 解锁，
+    // 未收录的塔与门号不符的请求一律拒绝（fail-closed），不依客户端自报的门号落库。
+    uint32_t mapped_gate_id = 0;
+    const bool tower_known =
+        gate_catalog_ && gate_catalog_->FindGateId(request->tower_id(), &mapped_gate_id);
+    if (!tower_known || mapped_gate_id != request->gate_id())
+    {
+        const std::string configured_gate =
+            tower_known ? std::to_string(mapped_gate_id) : std::string("<tower not configured>");
+        LOG_WARN("UnlockTowerGate rejected: steam_id={}, tower='{}', gate_id={}, configured_gate={} "
+                 "(GATE_NOT_OWNED_BY_TOWER)",
+                 request->steam_id(), request->tower_id(), request->gate_id(), configured_gate);
+        response->set_error_code(ErrorCode::GATE_NOT_OWNED_BY_TOWER);
         return grpc::Status::OK;
     }
 

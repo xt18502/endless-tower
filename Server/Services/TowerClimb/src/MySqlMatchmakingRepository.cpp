@@ -9,6 +9,7 @@
 #include <atomic>
 #include <memory>
 #include <sstream>
+#include <utility>
 
 namespace
 {
@@ -194,6 +195,12 @@ bool BlockedBetween(DBConnection* conn, uint64_t a, uint64_t b)
     }
     return count > 0;
 }
+}
+
+MySqlMatchmakingRepository::MySqlMatchmakingRepository(
+    std::shared_ptr<const TowerGateCatalog> gate_catalog)
+    : gate_catalog_(std::move(gate_catalog))
+{
 }
 
 TicketResult MySqlMatchmakingRepository::CreateTicket(const CreateTicketParams& params)
@@ -700,6 +707,15 @@ std::vector<BlockRecord> MySqlMatchmakingRepository::GetBlocklist(uint64_t steam
 
 bool MySqlMatchmakingRepository::IsGateOpen(uint64_t steam_id, const std::string& tower_id)
 {
+    // 门号只认配置：未收录的塔没有可用塔门，按未开处理
+    uint32_t gate_id = 0;
+    if (!gate_catalog_ || !gate_catalog_->FindGateId(tower_id, &gate_id))
+    {
+        LOG_WARN("IsGateOpen: tower='{}' is not in the tower gate map, treat gate as closed",
+                 tower_id);
+        return false;
+    }
+
     auto conn = DatabasePool::Instance().GetConnection();
     if (!conn)
     {
@@ -708,7 +724,8 @@ bool MySqlMatchmakingRepository::IsGateOpen(uint64_t steam_id, const std::string
 
     const std::string sql =
         "SELECT unlocked FROM tower_gate_unlock WHERE steam_id = " + std::to_string(steam_id) +
-        " AND tower_id = " + Escape(conn.get(), tower_id) + " AND gate_id = 1";
+        " AND tower_id = " + Escape(conn.get(), tower_id) +
+        " AND gate_id = " + std::to_string(gate_id);
     if (!conn->Query(sql))
     {
         return false;
@@ -758,6 +775,13 @@ bool MySqlMatchmakingRepository::IsSeasonOpen(const std::string& tower_id)
 
 void MySqlMatchmakingRepository::SeedGate(uint64_t steam_id, const std::string& tower_id, bool open)
 {
+    uint32_t gate_id = 0;
+    if (!gate_catalog_ || !gate_catalog_->FindGateId(tower_id, &gate_id))
+    {
+        LOG_WARN("SeedGate: tower='{}' is not in the tower gate map, skip seeding", tower_id);
+        return;
+    }
+
     auto conn = DatabasePool::Instance().GetConnection();
     if (!conn)
     {
@@ -768,8 +792,8 @@ void MySqlMatchmakingRepository::SeedGate(uint64_t steam_id, const std::string& 
     std::ostringstream sql;
     sql << "INSERT INTO tower_gate_unlock (steam_id, tower_id, gate_id, current_fragments, "
            "required_fragments, unlocked, unlocked_at, updated_at) VALUES ("
-        << steam_id << ", " << Escape(conn.get(), tower_id) << ", 1, 0, 3, " << (open ? 1 : 0)
-        << ", " << (open ? now : 0) << ", " << now << ") "
+        << steam_id << ", " << Escape(conn.get(), tower_id) << ", " << gate_id << ", 0, 3, "
+        << (open ? 1 : 0) << ", " << (open ? now : 0) << ", " << now << ") "
         << "ON DUPLICATE KEY UPDATE unlocked = VALUES(unlocked), "
         << "unlocked_at = VALUES(unlocked_at), updated_at = VALUES(updated_at)";
     conn->Execute(sql.str());
