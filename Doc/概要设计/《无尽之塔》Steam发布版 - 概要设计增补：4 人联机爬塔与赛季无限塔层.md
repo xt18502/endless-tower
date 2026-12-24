@@ -2,11 +2,11 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.17 |
+| 文档版本 | v1.18 |
 | 日期 | 2026-12-22 |
 | 状态 | 待评审 |
 | 文档类型 | 概要设计增补（架构决策 + 服务边界 + 契约变更方案） |
-| 基线 | V2 服务边界：8 个业务进程（8001–8008）、`Server/Common/proto` 9 份契约、`Server/Config/service_config.json`、`DataLayer/MySQL/schema.sql`、UE5.3 客户端 |
+| 基线 | V2 服务边界：8 个业务进程（8001–8008）、`Server/Common/proto` 8 份契约（`trading.proto` 已下线）、`Server/Config/service_config.json`、`DataLayer/MySQL/schema.sql`、UE5.3 客户端 |
 | 关联基线 | 《V2 服务边界文档》v1.2：**D-V2-8004 已确认**（8004 = ItemService，共鸣并入 8002，端口不变；迁移 M-V2-01–05）；**D-V2-8006 已确认**（8006 = CosmeticService，Steam 外观库存与市场，不做玩家交易；迁移 M-V2-06–09） |
 | 权威模型 | **DS 是运行时布局、战斗、掉落的唯一权威；客户端只做输入与表现；Python core 只做离线生产与校验**（v1.1 决策，见 §3） |
 | 无限塔生成 | **普通模式 per-run 种子链（含 `run_id`），同队一致；每周 ranked 模式全服同周同图（`ranked_seed`）；DS 从预烘焙模块库拼装；无限塔不按层预烘焙；固定塔仍全量预烘焙**（v1.3 决策，见 §4.2） |
@@ -1510,7 +1510,7 @@ sequenceDiagram
 | `item.proto` | **P-14 档位规则** | `LootEntry` 加 `tier`（BLUE/PURPLE/GOLD/RED）、`whole_stone_rate_bp`（300/120/0/0）、`whole_stone_allowed`、`pity_pool`、`pity_threshold`；`LootSnapshotResponse` 加 `tier_rules[]`；`CommitDropsResponse` 加 `rejection_reasons[].rule=WHOLE_STONE_FORBIDDEN` | 加法；金/红 `whole_stone_allowed=false` 为硬约束 |
 | `item.proto` | 邮件与塔门碎片 | `Mail`/`MailAttachment`（`expire_at` 30 天）、`TowerGateShard`（唯一 `steam_id+tower_id+gate_id`）、`UnlockTowerGate` | 加法 |
 | `cosmetic.proto`（新增，替代 `trading.proto`） | 新 service `CosmeticService` | `GetCosmeticCatalog`、`GetCosmeticInventory`、`GrantCosmetic`、`RevokeCosmetic`、`SyncInventory`、`ReconcileMarket`、`ApplyRefund` | 全新；8006 由 Trading 改为外观库存与市场（D-V2-8006），端口不变 |
-| `trading.proto` | 退役 | 不再提供挂单/成交/玩家交易 RPC | 冻结新增调用方；一个赛季兼容窗口后归档 |
+| `trading.proto` | **已删除（交易能力 V2 不做）** | 不再提供挂单/成交/玩家交易 RPC；文件与 `Server/Services/Trading/` 一并下线 | 不设兼容窗口、不保留 RPC 别名 |
 | `skill_system.proto` | 扩展 8002 技能/共鸣/组合技/战斗规则 | `GetSkillConfig`、`GetResonanceConfig`、`GetComboConfig`、`GetCombatRules`、`ValidateLoadout`、`ResolveCombatSettlement`；旧共鸣 RPC 保留兼容窗口 | 加法；8002 成为配置与赛后结算权威 |
 | `anti_cheat.proto` | 扩展 | `ReportRunSummary`、`CheckRunEligibility`、`ReportCombatMetrics`、`CombatReplay`（含 `combat_digest`/`combo_summary`/`events[]`） | 加法；仅 DS/8003 上报 |
 | `tower_climb.proto` | 塔前匹配（8003 内新 service） | `MatchmakingService`：`CreateMatchTicket`、`CancelMatchTicket`、`GetMatchStatus`、`RespondMatchFound`；`MatchTicket{party_id, leader_steam_id, tower_id, mode, tier, party_size, start_floor, state, lease_expires_at}` | 同 8003 进程/端口；`MatchmakingService` 与 `TowerClimbService` 同进程同端口 8003；无限塔与 DLC 塔不入队 |
@@ -1994,3 +1994,4 @@ lb:ranked:{season_id}:{YYYY-Www}:{tower_id}:coop:4:{N|H|NM}
 | v1.15 | 2026-12-23 | **D-02/D-03/D-04 已确认**：①组队榜只收预组队（`party_origin=PRE_MADE`），匹配队伍不进榜，分榜数固定 12 主榜 + 12 周榜；②首期只对赛季无限塔开榜，主线/DLC/有限塔不做速通榜，反作弊面收敛到无限塔榜；③未拾取掉落不补发、不转邮件，P-14 掉率按 roll 概率表述并记录拾取放弃率。同步 §1.3、§2.2、§2.3.1、§3.1、§3.x 资格表、§3.8.3、§3.8.4 与 Q-4/Q-5/Q-7 | 架构 |
 | v1.16 | 2026-12-23 | **D-07/D-08 已确认**：赛季热修不重置主榜、成绩按 Run 冻结版本标注（旧 Run 不重算）；周内紧急热修当周周榜作废、不补发、不换 `ranked_seed`、不顺延。§4.7 三条口径加确认标记，Q-8/Q-10 标已确认；运营日历 v1.1 新增 §2.3 与公告 24 h 时限 | 架构 |
 | v1.17 | 2026-12-23 | **D-09/D-10 已确认**：首发只承诺 Win64 DS（Linux DS 第二阶段、不入首发验收，§7.2 补平台承诺汇总）；周榜周一 00:00 UTC 全球同刻换图、界面只做本地时区展示换算、不做分时区切换。A-04、Q-6、Q-9 与 §4.7 生效行同步 | 架构 |
+| v1.18 | 2026-12-24 | **契约份数回调为 8**：§0 基线由 9 份改为 8 份（`trading.proto` 已随交易能力下线删除）；§5.7、§6.2 的 “`trading.proto` 退役” 表述保持，V2 不做玩家交易，不写成待实现 | 架构 |
