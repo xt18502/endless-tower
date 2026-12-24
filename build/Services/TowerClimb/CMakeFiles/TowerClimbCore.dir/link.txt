@@ -1,2 +1,0 @@
-/usr/bin/ar qc libTowerClimbCore.a CMakeFiles/TowerClimbCore.dir/src/TowerClimbServiceImpl.cpp.o CMakeFiles/TowerClimbCore.dir/src/MatchmakingServiceImpl.cpp.o CMakeFiles/TowerClimbCore.dir/src/TowerGenerator.cpp.o CMakeFiles/TowerClimbCore.dir/src/TowerProgressManager.cpp.o CMakeFiles/TowerClimbCore.dir/src/InMemoryMatchmakingRepository.cpp.o CMakeFiles/TowerClimbCore.dir/src/MySqlMatchmakingRepository.cpp.o CMakeFiles/TowerClimbCore.dir/src/MatchmakingRepositoryFactory.cpp.o
-/usr/bin/ranlib libTowerClimbCore.a

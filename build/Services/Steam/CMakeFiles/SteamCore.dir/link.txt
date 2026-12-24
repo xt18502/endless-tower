@@ -1,2 +1,0 @@
-/usr/bin/ar qc libSteamCore.a CMakeFiles/SteamCore.dir/src/SteamServiceImpl.cpp.o CMakeFiles/SteamCore.dir/src/SteamCallGuard.cpp.o CMakeFiles/SteamCore.dir/src/SteamGateway.cpp.o CMakeFiles/SteamCore.dir/src/InMemorySteamRepository.cpp.o CMakeFiles/SteamCore.dir/src/MySqlSteamRepository.cpp.o CMakeFiles/SteamCore.dir/src/SteamRepositoryFactory.cpp.o
-/usr/bin/ranlib libSteamCore.a
