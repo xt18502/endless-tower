@@ -175,7 +175,7 @@ Client\ThirdParty\gRPC\Win64\bin\grpc_cpp_plugin.exe --version
 
 - 位置：`Client/Source/EndlessTower/EndlessTower.Build.cs` 构造函数第 62 行调用 `GenerateProtoSources(...)`，
   即**模块规则加载阶段**（UBT 收集源文件之前）就调用 `protoc`，这样首次构建就能扫到新生成的 `.pb.cc`。
-- 源：仓库内的 `Server/Common/proto/*.proto`（**9 份**，客户端不复制、不手写结构体）。
+- 源：仓库内的 `Server/Common/proto/*.proto`（**8 份**，`trading.proto` 已下线；客户端不复制、不手写结构体）。
 - 生成物目录：`Client/Source/EndlessTower/Private/Generated/Proto/`（第 60 行），已加入
   `PrivateIncludePaths`（第 63 行），并且被 `.gitignore` 忽略（`.gitignore` 第 32 行）。
 - 增量判据：以 `*.grpc.pb.cc` 的存在 + `proto` 文件 mtime 比较（第 99–113 行）；**没有**过期文件就直接返回、不要求 protoc 存在。
@@ -184,20 +184,20 @@ Client\ThirdParty\gRPC\Win64\bin\grpc_cpp_plugin.exe --version
 ### 3.2 首次构建的判据
 
 1. 构建前 `Client/Source/EndlessTower/Private/Generated/Proto/` **不存在或为空**。
-2. 构建日志里出现一行 `[EndlessTower] 生成 proto 代码 -> ... : anti_cheat.proto, character_growth.proto, ...`（9 个名字全在）。
-3. 构建后该目录下 **36 个文件** = 9 × 4：
+2. 构建日志里出现一行 `[EndlessTower] 生成 proto 代码 -> ... : anti_cheat.proto, character_growth.proto, ...`（8 个名字全在）。
+3. 构建后该目录下 **32 个文件** = 8 × 4：
    ```text
    anti_cheat.pb.h        anti_cheat.pb.cc        anti_cheat.grpc.pb.h        anti_cheat.grpc.pb.cc
    character_growth.pb.h  ...                     ...
-   cosmetic.*  item.*  season.*  skill_system.*  steam.*  tower_climb.*  trading.*
+   cosmetic.*  item.*  season.*  skill_system.*  steam.*  tower_climb.*
    ```
    核对命令（PowerShell）：
    ```powershell
-   (Get-ChildItem Client\Source\EndlessTower\Private\Generated\Proto).Count   # 期望 36
+   (Get-ChildItem Client\Source\EndlessTower\Private\Generated\Proto).Count   # 期望 32
    ```
 4. `.obj` 里能看到 `anti_cheat.pb.obj` 之类的生成物被编译（在 `Intermediate/Build/.../EndlessTower/` 下）。
 
-如果只有 27 个文件（缺 `*.grpc.pb.cc`）：说明 `grpc_cpp_plugin` 没被正确调用，检查第 1.5 节的版本与路径。
+如果只有 24 个文件（缺 `*.grpc.pb.cc`）：说明 `grpc_cpp_plugin` 没被正确调用，检查第 1.5 节的版本与路径。
 
 ### 3.3 增量是否生效
 
@@ -267,7 +267,7 @@ Client\ThirdParty\gRPC\Win64\bin\grpc_cpp_plugin.exe --version
 | 8007 | SteamService | `Server/Services/Steam` |
 | 8008 | AntiCheatService | `Server/Services/AntiCheat` |
 
-- 构建与启动方式见 `Doc/工程规范/05-环境搭建指南.md`（CMake 多进程工程）；`Trading` 服务不在客户端连接列表内。
+- 构建与启动方式见 `Doc/工程规范/05-环境搭建指南.md`（CMake 多进程工程）；`Trading` 服务已下线（`Server/Services/Trading/` 与 `trading.proto` 已删除），不在客户端连接列表内。
 - 起服务后核对监听：
   ```powershell
   Test-NetConnection 127.0.0.1 -Port 8004
@@ -434,3 +434,5 @@ powershell -Command "8001..8008 | %% { Test-NetConnection 127.0.0.1 -Port $_ -In
 | 5.1 八端口监听 |  |  |  |
 | 5.2 客户端连接 |  |  |  |
 | 5.3 三个面板接线 |  |  |  |
+
+> 修订：2026-12-24 契约份数由 9 回调为 8（`trading.proto` 已下线），本清单的 proto 数量、生成文件数（32 = 8 × 4）与缺 grpc 时的数量（24）同步修正。

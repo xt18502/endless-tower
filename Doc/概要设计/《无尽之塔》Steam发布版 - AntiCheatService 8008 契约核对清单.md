@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.0 |
+| 文档版本 | v1.1 |
 | 日期 | 2026-12-22 |
 | 状态 | 管理面契约已落 `anti_cheat.proto`；对外 V2 RPC 仍为方案；服务端待按本文实现 |
 | 文档类型 | 契约核对清单（调用方限制 / 状态流转 / 幂等 / 错误码） |
@@ -271,7 +271,7 @@
 ## 11. 不改动的范围
 
 - 不改 `DataLayer/MySQL/schema.sql`；`report_ticket`、`report_evidence`、`matchmaking_restriction`、`admin_idempotency` 建表按联机增补 §6.3 另行评审。
-- 不改其他 8 份 proto；对外 `AntiCheatService` 的 V2 RPC 仍按联机增补 §6.2 推进。
+- 不改其他 **7 份** proto（`anti_cheat.proto` 之外共 8 份，其中 `trading.proto` 已下线不计入）；对外 `AntiCheatService` 的 V2 RPC 仍按联机增补 §6.2 推进。
 - 8003/8005/8007 只读 8008 事实的约束不变，本文不新增跨服务写路径。
 
 ---
@@ -292,3 +292,4 @@
 | 版本 | 日期 | 修订 | 作者 |
 | --- | --- | --- | --- |
 | v1.0 | 2026-12-22 | 初稿：8008 管理面契约定稿——`AntiCheatAdminService` 2 RPC（改工单状态、施加处罚）、`ReportTicketStatus`/`PunishmentType` 枚举、6 个新错误码（**-38~-43**：现有实现已用到 -37，-14/-15 被 `VERSION_CONFLICT`/`ITEMS_INSUFFICIENT` 占用，故不插空复用）；写明调用方矩阵、token + IP 白名单、状态流转、幂等与审计、验收与不做项。契约已落 `anti_cheat.proto`；不改 schema 与其他 proto | 架构 |
+| v1.1 | 2026-12-24 | 契约份数回调为 8：§11 由“不改其他 8 份 proto”改为“不改其他 7 份”（`trading.proto` 已下线）；管理面契约与错误码不变 | 架构 |
