@@ -2,8 +2,8 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v1.6 |
-| 日期 | 2026-12-22 |
+| 文档版本 | v1.7 |
+| 日期 | 2026-12-24 |
 | 状态 | 核对清单（已与实际 proto 完全对齐；不改代码） |
 | 基线 | 《V2 服务边界文档》v1.5（D-V2-8004 / D-V2-8006 / D-MM-01 / D-V2-8008-01）、联机增补 v1.10 §3.8/§5.2/§5.8/§6.2、`DataLayer/MySQL/schema.sql` |
 | 实际 proto | `origin/trae/agent-73464e69d090190b`（2026-12-22 10:02）：`item.proto`、`tower_climb.proto`、`skill_system.proto`、`character_growth.proto`、`anti_cheat.proto`；迁移 `001`/`002`/`003`；`main` 尚未合入，以该分支为实际契约 |
@@ -121,7 +121,7 @@
 - `error_code`：统一使用 `int32`；禁止用 `UNIMPLEMENTED` 作为业务错误。
 - `bound`：**请求体不得携带**；8004 在入库事务内按 `item_type` 强制写 `true`；任何解绑请求返回 `ITEM_BOUND`。
 - `loot_scope`：`PERSONAL` 时 `drop_uid` 必须含 `steam_id`，`PickupEvent.owner_steam_id` 必须与之一致；`TEAM` 时全队一份，`owner_steam_id` 由 DS 分配。
-- `gate_id`：仅塔门碎片使用；`(steam_id, tower_id, gate_id)` 唯一；重复获得按配置折算为塔之石碎片并写 `GATE_SHARD_CONVERTED`。
+- `gate_id`：仅塔门碎片使用；`(steam_id, tower_id, gate_id)` 唯一；重复获得按配置折算为塔之石碎片并写 `GATE_SHARD_CONVERTED`。**门归属按 `tower_id` 映射、配置表驱动**：8004 启动加载塔门配置，开门时校验 `gate_id` 属于该 `tower_id`，不属于返回 `GATE_SHARD_MISMATCH`；`GetTowerGateStatus`/`UnlockTowerGate` 已带 `tower_id`/`gate_id`，**proto 不动**（详见《V2 服务边界文档》§2.6）。
 - `expires_at`：`MailSummary`/`item_mail` 为 `created_at + 30d`；`MailAttachment.expires_at` 独立过期，不随邮件折算；`ClaimMail` 校验服务端时间，过期返回 `MAIL_EXPIRED`。
 - **材料堆叠语义（最终口径）**：单实例可堆叠 **999**；`GetInventory` 返回真实 `count`（不是 1）；`ConsumeItems` 按 `instance_id + count` 扣减，扣到 0 删实例。`item.proto` 中“逐实例 count=1”的旧注释作废，服务端需同步改注释（本轮不改 proto）。
 - **外观不在本契约**：`COSMETIC` 类物品不得出现于 `GetInventory`/`CommitRunDrops`；外观由 8006 `CosmeticService` 与 Steam Inventory 承载。
@@ -551,3 +551,4 @@
 | v1.4 | 2026-12-22 | **与实际 proto 对齐**（`origin/trae/agent-73464e69d090190b`）：`ItemType` 5/6/7、`ItemContainer` 0–3、`ItemStack` 1–9 均不用改；`GetInventory` `stacks=6` 认可并补 4 条语义；匹配 RPC 以实际命名为准，建议 `ConfirmMatchFound`→`RespondMatchFound` 并补 `tower_id/start_floor/mode/party_id`；确认邮件/塔门 5 个 P0 未落地、P-14 档位字段未入 `LootEntry`；新增 §9 实际 proto 对照表；§8 子节编号修正为 8.1–8.5 | 架构 |
 | v1.5 | 2026-12-22 | **与实际 proto 完全对齐**（10:02 版本）：`ItemType` 固化 5/6/7；`ItemStack` 写死 9 字段，其余列后续候选本轮不做；材料语义 A（逐实例 `count=1`、前端合并、按 `instance_id` 扣）；`MatchmakingService`/`RespondMatchFound`/票据 4 字段/`party_size` 1–4；邮件 5 RPC + 003 三表（`item_mail`/`mail_attachment`/`tower_gate_unlock` 复合主键）；`LootEntry` 四字段语义；`ConsumeReason` 三值；新增 §9.7“19 个已注册 UNIMPLEMENTED RPC”状态表（18 P0 + 1 P1，R1–R5）。不改代码/proto | 架构 |
 | v1.6 | 2026-12-22 | **材料语义改定稿**：单实例堆叠 999、`GetInventory` 返回真实 `count`、`ConsumeItems` 按 `instance_id + count` 扣；v1.5 的“逐实例 count=1”作废，proto 字段不变、注释待改。新增 §9.10 三项结论：材料容器 200 堆（配置化）、`GrantByMail` 改为只建邮件（领取走 `ClaimMail`）、`inventory_version` 初始 1 且 0 仅表示读/不校验。不改代码/proto/schema | 架构 |
+| v1.7 | 2026-12-24 | 塔门归属口径落文：按 `tower_id` 映射、配置表驱动，8004 校验 `gate_id` 属于该塔，不属于返回 `GATE_SHARD_MISMATCH`；两个塔门 RPC 已带 `tower_id`/`gate_id`，**proto 不动**（V2 服务边界 §2.6） | 架构 |

@@ -28,7 +28,7 @@
     {
       "floor_index": 1,
       "branch_id": "main",
-      "floor_seed": 104827361,
+      "floor_seed": 12932399831696506606,
       "depth_ratio": 0.0,
       "area_m2": 1800.0,
       "morpheme_plan": { "圆厅": 1, "直廊": 2, "折廊": 1 },
@@ -136,7 +136,7 @@
     {
       "floor_index": 4,
       "branch_id": "f4_vault",
-      "floor_seed": 66271804,
+      "floor_seed": 2017134168621302293,
       "depth_ratio": 0.333,
       "area_m2": 500.0,
       "morpheme_plan": { "密室": 1, "竖井": 1 },
